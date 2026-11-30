@@ -122,8 +122,13 @@ jobs:
           apksigner="$(find "$android_sdk/build-tools" -type f -name apksigner -print | sort -V | tail -n 1)"
           aapt="$(find "$android_sdk/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
           [[ -x "$apksigner" && -x "$aapt" ]] || { echo 'apksigner or aapt is missing from Android build-tools' >&2; exit 1; }
-          signature_info="$("$apksigner" verify --verbose --print-certs "$apk")"
-          actual_cert_sha256="$(printf '%s\n' "$signature_info" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print tolower($2); exit}')"
+          signature_info="$("$apksigner" verify --verbose --print-certs "$apk" 2>&1)"
+          actual_cert_sha256="$(printf '%s\n' "$signature_info" | awk -F': ' 'tolower($1) ~ /signer #1 certificate sha-256 digest/ {gsub(/[^[:xdigit:]]/, "", $2); print tolower($2); exit}')"
+          if [[ -z "$actual_cert_sha256" ]]; then
+            echo 'apksigner did not report the signing certificate SHA-256 digest; output follows:' >&2
+            printf '%s\n' "$signature_info" >&2
+            exit 1
+          fi
           expected_cert_sha256='7a79bed859e5aad1bbc25a077d087ac0f1a1310837d161e1de6470e9d62faad9'
           [[ "$actual_cert_sha256" == "$expected_cert_sha256" ]] || { echo "APK signing certificate changed: $actual_cert_sha256" >&2; exit 1; }
           badging="$("$aapt" dump badging "$apk")"
