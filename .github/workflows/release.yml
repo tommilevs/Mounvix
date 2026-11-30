@@ -123,7 +123,7 @@ jobs:
           aapt="$(find "$android_sdk/build-tools" -type f -name aapt -print | sort -V | tail -n 1)"
           [[ -x "$apksigner" && -x "$aapt" ]] || { echo 'apksigner or aapt is missing from Android build-tools' >&2; exit 1; }
           signature_info="$("$apksigner" verify --verbose --print-certs "$apk" 2>&1)"
-          actual_cert_sha256="$(printf '%s\n' "$signature_info" | awk -F': ' 'tolower($1) ~ /signer #1 certificate sha-256 digest/ {gsub(/[^[:xdigit:]]/, "", $2); print tolower($2); exit}')"
+          actual_cert_sha256="$(printf '%s\n' "$signature_info" | awk -F': ' 'tolower($0) ~ /certificate sha-256 digest/ {digest=$NF; gsub(/[^[:xdigit:]]/, "", digest); print tolower(digest); exit}')"
           if [[ -z "$actual_cert_sha256" ]]; then
             echo 'apksigner did not report the signing certificate SHA-256 digest; output follows:' >&2
             printf '%s\n' "$signature_info" >&2
