@@ -34,6 +34,7 @@ Architecture: ${D}
 Maintainer: tommilevs <tommilevs@gmail.com>
 Description: Mounvix NAS server - lightweight NAS web UI and WebDAV
 EOF
+printf '/etc/mounvix/config.json\n' > "$W/DEBIAN/conffiles"
 cat > "$W/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
