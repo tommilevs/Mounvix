@@ -1,6 +1,5 @@
 #!/bin/sh
 # Mounvix server init script for Entware (Keenetic).
-# Place at /opt/etc/init.d/S99mounvix
 ENABLED=yes
 BIN=/opt/bin/mounvix-server
 NEW=/opt/bin/mounvix-server.new
@@ -9,51 +8,98 @@ PID=/opt/var/run/mounvix.pid
 LOG=/opt/var/log/mounvix.log
 ADDR=${MOUNVIX_ADDR:-:48100}
 CONFIG=${MOUNVIX_CONFIG:-/opt/etc/mounvix/config.json}
+LOCK=$PID.lock
+
+# Match the executable, not an arbitrary command line. Also finds the old
+# inode after opkg replaced the binary, even if a stale start lost PID.
+server_pids() {
+    for proc in /proc/[0-9]*/exe; do
+        exe=$(readlink "$proc" 2>/dev/null) || continue
+        case "$exe" in
+            "$BIN"|"$BIN (deleted)")
+                n=${proc#/proc/}; echo "${n%/exe}" ;;
+        esac
+    done
+}
 
 start() {
-    [ -x "$BIN" ] || { echo "$BIN not executable"; exit 1; }
-    echo "starting mounvix-server"
+    [ -x "$BIN" ] || { echo "$BIN not executable"; return 1; }
+    [ -z "$(server_pids)" ] || { echo alive; return 0; }
+    if ! mkdir "$LOCK" 2>/dev/null; then
+        owner=$(cat "$LOCK/supervisor" 2>/dev/null)
+        if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+            echo alive
+            return 0
+        fi
+        # A concurrent start can own the directory before recording its PID.
+        if [ ! -f "$LOCK/supervisor" ]; then
+            echo 'start already in progress'
+            return 0
+        fi
+        rm -f "$LOCK/supervisor" "$LOCK/stopping"
+        rmdir "$LOCK" || return 1
+        mkdir "$LOCK" || return 1
+    fi
     (
-        while :; do
+        trap 'rm -f "$PID" "$LOCK/supervisor" "$LOCK/stopping"; rmdir "$LOCK" 2>/dev/null' EXIT
+        while [ ! -f "$LOCK/stopping" ]; do
             "$BIN" -addr "$ADDR" -config "$CONFIG" >>"$LOG" 2>&1 &
-            echo $! > "$PID"
-            wait $!; rc=$?
-            rm -f "$PID"
+            child=$!
+            echo "$child" > "$PID"
+            wait "$child"; rc=$?
+            [ ! -f "$LOCK/stopping" ] || break
             if [ "$rc" -eq 75 ]; then
                 if [ -x "$NEW" ]; then
-                    cp -f "$BIN" "$PREV" 2>/dev/null || true
-                    chmod +x "$NEW" && mv -f "$NEW" "$BIN"
-                    echo "mounvix: updated binary, restarting"
-                else
-                    echo "mounvix: update requested without $NEW; restarting current"
+                    cp -f "$BIN" "$PREV" || break
+                    chmod +x "$NEW" && mv -f "$NEW" "$BIN" || break
                 fi
                 continue
             fi
             if [ "$rc" -ne 0 ] && [ -x "$PREV" ]; then
-                echo "mounvix: rc=$rc, restoring $PREV"
-                cp -f "$PREV" "$BIN"
+                cp -f "$PREV" "$BIN" || break
                 rm -f "$PREV"
                 continue
             fi
-            echo "mounvix: exited rc=$rc"
             break
         done
     ) >>"$LOG" 2>&1 &
-    echo "started (pid $!)"
+    echo $! > "$LOCK/supervisor"
+    echo 'started'
 }
 
 stop() {
-    [ -f "$PID" ] && kill "$(cat "$PID")" 2>/dev/null
-    pkill -f mounvix-server 2>/dev/null
+    [ ! -d "$LOCK" ] || : > "$LOCK/stopping"
+    for n in $(server_pids); do kill -TERM "$n" 2>/dev/null || true; done
+    count=0
+    while [ -n "$(server_pids)" ]; do
+        count=$((count + 1))
+        if [ "$count" -ge 10 ]; then
+            echo 'server did not stop; refusing restart' >&2
+            return 1
+        fi
+        sleep 1
+    done
+    # Let the supervisor finish before a new start acquires its lock.
+    count=0
+    while [ -d "$LOCK" ]; do
+        owner=$(cat "$LOCK/supervisor" 2>/dev/null)
+        if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then
+            rm -f "$LOCK/supervisor" "$LOCK/stopping"
+            rmdir "$LOCK" 2>/dev/null || return 1
+            break
+        fi
+        count=$((count + 1))
+        [ "$count" -lt 10 ] || return 1
+        sleep 1
+    done
     rm -f "$PID"
-    echo "stopped"
+    echo stopped
 }
 
 case "$1" in
-    start) [ "$ENABLED" = yes ] && start ;;
+    start) [ "$ENABLED" != yes ] || start ;;
     stop) stop ;;
-    restart) stop; sleep 1; start ;;
-    status) pgrep -f mounvix-server >/dev/null && echo alive || echo dead ;;
+    restart) stop && start ;;
+    status) if [ -n "$(server_pids)" ]; then echo alive; else echo dead; exit 1; fi ;;
     *) echo "usage: $0 {start|stop|restart|status}"; exit 1 ;;
 esac
-exit 0
