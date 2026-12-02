@@ -98,7 +98,7 @@ class WebDavStorageSourceTest {
     }
 
     @Test
-    fun uploadSendsPutWithBodyAndProgress() {
+    fun uploadSendsBasicAuthPutWithBodyAndProgress() {
         server.enqueue(MockResponse().setResponseCode(201))
         val tmp = File.createTempFile("mvx-upload", ".txt")
         tmp.writeText("hello-upload")
@@ -113,6 +113,7 @@ class WebDavStorageSourceTest {
         }
         val req = server.takeRequest()
         assertEquals("PUT", req.method)
+        assertEquals("Basic YWRtaW46MTIzNDU2Nzg5MA==", req.getHeader("Authorization"))
         assertEquals(12L, req.bodySize)
         assertEquals("hello-upload", req.body.readUtf8())
         assertEquals(12L, progress.last())

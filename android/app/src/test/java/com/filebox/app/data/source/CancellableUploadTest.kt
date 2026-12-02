@@ -49,6 +49,27 @@ class CancellableUploadTest {
     }
 
     @Test
+    fun cancellationClosesRemoteBeforeSourceStream() {
+        val closeOrder = mutableListOf<String>()
+        val signal = CancellationSignal()
+        val input = object : ByteArrayInputStream(byteArrayOf()) {
+            override fun close() {
+                closeOrder += "input"
+                super.close()
+            }
+        }
+        val upload = CancellableUpload(input, signal) { closeOrder += "remote" }
+
+        try {
+            signal.cancel()
+        } finally {
+            upload.close()
+        }
+
+        assertEquals(listOf("remote", "input"), closeOrder)
+    }
+
+    @Test
     fun rejectsShortInputInsteadOfReportingAPartialTransferAsSuccess() {
         val input = CountingInputStream(byteArrayOf(1, 2))
         val upload = CancellableUpload(input, CancellationSignal()) { }

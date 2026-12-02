@@ -133,11 +133,11 @@ internal class CancellableUpload(
     private fun closeActiveResources() {
         if (!resourcesClosed.compareAndSet(false, true)) return
         try {
-            input.close()
+            closeRemote()
         } catch (_: Exception) {
         }
         try {
-            closeRemote()
+            input.close()
         } catch (_: Exception) {
         }
     }

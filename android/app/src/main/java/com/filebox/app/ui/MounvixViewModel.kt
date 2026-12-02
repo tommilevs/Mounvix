@@ -30,6 +30,8 @@ import com.mounvix.app.data.source.SmbStorageSource
 import com.mounvix.app.data.source.StorageSource
 import com.mounvix.app.data.source.WebDavServer
 import com.mounvix.app.data.source.WebDavStorageSource
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,10 +46,14 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
-class MounvixViewModel(private val appContext: Context) : ViewModel() {
+class MounvixViewModel(
+    private val appContext: Context,
+    ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    initialSource: StorageSource? = null,
+) : ViewModel() {
 
-    private var source: StorageSource? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var source: StorageSource? = initialSource
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
 
     private val db by lazy { AppDatabase.get(appContext) }
     private val favoriteRepo by lazy { FavoriteRepository(db.favoritesDao()) }
@@ -480,20 +486,40 @@ class MounvixViewModel(private val appContext: Context) : ViewModel() {
         return target to src
     }
 
-    fun newFolder(name: String): Boolean {
-        val t = targetPathFor(name.trim()) ?: run { showToast("Недопустимое имя"); return false }
-        if (t.second.exists(t.first)) { showToast("«${name}» уже существует в этой папке"); return false }
-        val ok = try { t.second.createDir(t.first) } catch (e: Exception) { false }
-        if (!ok) showToast("Не удалось создать папку") else refresh()
-        return ok
+    fun newFolder(name: String) {
+        val t = targetPathFor(name.trim()) ?: run { showToast("Недопустимое имя"); return }
+        scope.launch {
+            val ok = try {
+                if (t.second.exists(t.first)) {
+                    showToast("«${name}» уже существует в этой папке")
+                    return@launch
+                }
+                t.second.createDir(t.first)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) showToast("Не удалось создать папку") else refresh()
+        }
     }
 
-    fun newFile(name: String): Boolean {
-        val t = targetPathFor(name.trim()) ?: run { showToast("Недопустимое имя"); return false }
-        if (t.second.exists(t.first)) { showToast("«${name}» уже существует в этой папке"); return false }
-        val ok = try { t.second.createFile(t.first) } catch (e: Exception) { false }
-        if (!ok) showToast("Не удалось создать файл") else refresh()
-        return ok
+    fun newFile(name: String) {
+        val t = targetPathFor(name.trim()) ?: run { showToast("Недопустимое имя"); return }
+        scope.launch {
+            val ok = try {
+                if (t.second.exists(t.first)) {
+                    showToast("«${name}» уже существует в этой папке")
+                    return@launch
+                }
+                t.second.createFile(t.first)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) showToast("Не удалось создать файл") else refresh()
+        }
     }
 
     /** Короткое сообщение об операции; баннер исчезает через 3 секунды. */
