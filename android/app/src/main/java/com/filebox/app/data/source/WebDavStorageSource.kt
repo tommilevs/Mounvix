@@ -161,7 +161,11 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
                 }
             }
         }
-        val req = Request.Builder().url(buildUrl(path, false)).put(body).build()
+        val req = Request.Builder()
+            .url(buildUrl(path, false))
+            .put(body)
+            .apply { addAuth(this) }
+            .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw java.io.IOException("PUT ${resp.code}")
         }

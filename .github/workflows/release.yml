@@ -17,6 +17,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate release tag
         id: release-version
@@ -103,7 +105,19 @@ jobs:
           android_version="$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
           android_version_code="$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts)"
           [[ "$android_version" == "$VERSION" ]] || { echo "Android versionName=$android_version does not match tag $VERSION" >&2; exit 1; }
-          [[ "$android_version_code" == "4" ]] || { echo "Expected Android versionCode=4 for v0.2.0; found $android_version_code" >&2; exit 1; }
+          [[ "$android_version_code" =~ ^[1-9][0-9]*$ ]] || { echo "Android versionCode must be a positive decimal integer; found $android_version_code" >&2; exit 1; }
+
+          previous_tag="$(git tag --list 'v*' --sort=-version:refname | awk -v current="v${VERSION}" '
+            /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && $0 != current { print; exit }
+          ')"
+          if [[ -n "$previous_tag" ]]; then
+            previous_version_code="$(git show "${previous_tag}:android/app/build.gradle.kts" | sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p')"
+            [[ "$previous_version_code" =~ ^[1-9][0-9]*$ ]] || { echo "Could not read positive Android versionCode from ${previous_tag}" >&2; exit 1; }
+            (( android_version_code > previous_version_code )) || { echo "Android versionCode=$android_version_code must exceed ${previous_tag} versionCode=$previous_version_code" >&2; exit 1; }
+            echo "Android versionCode $android_version_code exceeds prior stable tag $previous_tag ($previous_version_code)"
+          else
+            echo "No previous stable release tag found; Android versionCode=$android_version_code is a positive integer"
+          fi
 
           umask 077
           keystore_path="$(mktemp "$RUNNER_TEMP/mounvix-keystore.XXXXXX")"
@@ -132,7 +146,7 @@ jobs:
           expected_cert_sha256='7a79bed859e5aad1bbc25a077d087ac0f1a1310837d161e1de6470e9d62faad9'
           [[ "$actual_cert_sha256" == "$expected_cert_sha256" ]] || { echo "APK signing certificate changed: $actual_cert_sha256" >&2; exit 1; }
           badging="$("$aapt" dump badging "$apk")"
-          [[ "$badging" == *"package: name='com.mounvix.app' versionCode='4' versionName='$VERSION'"* ]] || { echo 'APK manifest package/version does not match the release tag' >&2; exit 1; }
+          [[ "$badging" == *"package: name='com.mounvix.app' versionCode='${android_version_code}' versionName='$VERSION'"* ]] || { echo 'APK manifest package/version does not match the release tag or Gradle versionCode' >&2; exit 1; }
           mkdir -p ../dist
           cp "$apk" "../dist/mounvix-android-${VERSION}.apk"
 

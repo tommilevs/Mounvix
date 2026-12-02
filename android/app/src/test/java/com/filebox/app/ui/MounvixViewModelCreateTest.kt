@@ -1,0 +1,102 @@
+package com.mounvix.app.ui
+
+import android.content.Context
+import androidx.lifecycle.ViewModelStore
+import androidx.test.core.app.ApplicationProvider
+import com.mounvix.app.data.source.WebDavServer
+import com.mounvix.app.data.source.WebDavStorageSource
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.util.concurrent.TimeUnit
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+class MounvixViewModelCreateTest {
+    private val ioDispatcher = StandardTestDispatcher()
+    private lateinit var server: MockWebServer
+    private lateinit var viewModel: MounvixViewModel
+    private lateinit var store: ViewModelStore
+
+    @Before
+    fun setUp() {
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when {
+                request.method == "PROPFIND" &&
+                    (request.path?.contains("/m2-folder") == true || request.path?.contains("/m2-file.txt") == true) ->
+                    MockResponse().setResponseCode(404)
+                request.method == "MKCOL" || request.method == "PUT" ->
+                    MockResponse().setResponseCode(201)
+                request.method == "PROPFIND" ->
+                    MockResponse().setResponseCode(207).setBody("<D:multistatus xmlns:D=\"DAV:\"/>")
+                else -> MockResponse().setResponseCode(405)
+            }
+        }
+        server.start()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("mounvix_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val source = WebDavStorageSource(
+            WebDavServer(
+                baseUrl = server.url("/dav/share/").toString(),
+                user = "admin",
+                password = "1234567890",
+                trustAll = false,
+            )
+        )
+        viewModel = MounvixViewModel(context, ioDispatcher, source)
+        store = ViewModelStore().also { it.put("mounvix", viewModel) }
+    }
+
+    @After
+    fun tearDown() {
+        if (::store.isInitialized) store.clear()
+        if (::server.isInitialized) server.shutdown()
+    }
+
+    @Test
+    fun newFolderRunsWebDavRequestsOnInjectedIoDispatcher() = runTest(ioDispatcher) {
+        viewModel.newFolder("m2-folder")
+
+        assertEquals("folder WebDAV requests must not run inline on the caller", 0, server.requestCount)
+        runCurrent()
+
+        val requests = takeRequests(3)
+        assertEquals(listOf("PROPFIND", "MKCOL", "PROPFIND"), requests.map { it.method })
+        assertEquals("/dav/share/m2-folder/", requests[1].path)
+        assertEquals("Basic YWRtaW46MTIzNDU2Nzg5MA==", requests[1].getHeader("Authorization"))
+        assertNull(viewModel.state.value.toast)
+    }
+
+    @Test
+    fun newFileRunsWebDavRequestsOnInjectedIoDispatcher() = runTest(ioDispatcher) {
+        viewModel.newFile("m2-file.txt")
+
+        assertEquals("file WebDAV requests must not run inline on the caller", 0, server.requestCount)
+        runCurrent()
+
+        val requests = takeRequests(3)
+        assertEquals(listOf("PROPFIND", "PUT", "PROPFIND"), requests.map { it.method })
+        assertEquals("/dav/share/m2-file.txt", requests[1].path)
+        assertEquals("Basic YWRtaW46MTIzNDU2Nzg5MA==", requests[1].getHeader("Authorization"))
+        assertNull(viewModel.state.value.toast)
+    }
+
+    private fun takeRequests(count: Int): List<RecordedRequest> = (0 until count).map { index ->
+        server.takeRequest(1, TimeUnit.SECONDS)
+            ?: error("expected WebDAV request $index of $count")
+    }
+}
