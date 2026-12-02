@@ -30,6 +30,8 @@ printf '%s\n' "$DEB_FILES" | grep -Fq './usr/share/doc/mounvix-server/NOTICE' ||
 echo "== tar build =="
 ./scripts/package-tar.sh amd64 "$VERSION"
 tar -tzf "dist/tar/mounvix-server_${VERSION}_linux_amd64.tar.gz"
+echo "== init lifecycle QA =="
+python3 ./scripts/test-init-lifecycle.py
 echo "== deployment safety QA =="
 ./scripts/qa-deploy-safety.sh
 
