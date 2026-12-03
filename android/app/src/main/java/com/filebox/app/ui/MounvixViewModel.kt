@@ -534,25 +534,42 @@ class MounvixViewModel(
     fun renameEntry(path: String, newName: String): Boolean {
         val src = source ?: return false
         if (FileNameRules.validate(newName.trim()) != null) { showToast("Недопустимое имя"); return false }
-        val ok = try { src.rename(path, newName.trim()) } catch (e: Exception) { false }
-        if (ok) {
-            _state.update { it.copy(selection = emptySet()) }
-            refresh()
-        } else showToast("Не удалось переименовать")
-        return ok
+        scope.launch {
+            val ok = try {
+                src.rename(path, newName.trim())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) {
+                _state.update { it.copy(selection = emptySet()) }
+                refresh()
+            } else showToast("Не удалось переименовать")
+        }
+        return true
     }
 
     fun deleteSelected(): Int {
         val src = source ?: return 0
         val sel = _state.value.selection.toList()
-        var ok = 0
-        for (p in sel.sortedByDescending { it.length }) {
-            val r = try { src.delete(p) } catch (e: Exception) { false }
-            if (r) ok++
+        if (sel.isEmpty()) return 0
+        scope.launch {
+            var ok = 0
+            for (p in sel.sortedByDescending { it.length }) {
+                val r = try {
+                    src.delete(p)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    false
+                }
+                if (r) ok++
+            }
+            _state.update { it.copy(selection = emptySet()) }
+            if (ok > 0) refresh() else showToast("Не удалось удалить")
         }
-        _state.update { it.copy(selection = emptySet()) }
-        if (ok > 0) refresh() else showToast("Не удалось удалить")
-        return ok
+        return sel.size
     }
 
     fun copySelected() {
