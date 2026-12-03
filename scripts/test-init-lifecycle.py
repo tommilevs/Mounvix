@@ -111,6 +111,17 @@ class Lifecycle(unittest.TestCase):
         self.wait_count(0)
         self.assertTrue((self.root/'prev').exists(), 'intentional stop consumed rollback')
 
+    def test_stale_lock_is_recovered_without_signalling_unrelated_pid(self):
+        lock = self.root/'pid.lock'
+        lock.mkdir()
+        (lock/'supervisor').write_text('999999999\n')
+        (self.root/'pid').write_text(str(os.getpid()))
+        self.assertEqual(self.run_init('start').returncode, 0)
+        self.wait_count(1)
+        self.assertEqual(self.run_init('stop').returncode, 0)
+        self.wait_count(0)
+        self.assertFalse(lock.exists())
+
     def test_parallel_start_creates_only_one_server(self):
         processes = [subprocess.Popen(['/bin/sh', str(self.script), 'start'],
                      env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
