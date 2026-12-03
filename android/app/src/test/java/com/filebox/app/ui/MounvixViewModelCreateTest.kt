@@ -38,7 +38,7 @@ class MounvixViewModelCreateTest {
                 request.method == "PROPFIND" &&
                     (request.path?.contains("/m2-folder") == true || request.path?.contains("/m2-file.txt") == true) ->
                     MockResponse().setResponseCode(404)
-                request.method == "MKCOL" || request.method == "PUT" ->
+                request.method == "MKCOL" || request.method == "PUT" || request.method == "MOVE" || request.method == "DELETE" ->
                     MockResponse().setResponseCode(201)
                 request.method == "PROPFIND" ->
                     MockResponse().setResponseCode(207).setBody("<D:multistatus xmlns:D=\"DAV:\"/>")
@@ -92,6 +92,33 @@ class MounvixViewModelCreateTest {
         assertEquals(listOf("PROPFIND", "PUT", "PROPFIND"), requests.map { it.method })
         assertEquals("/dav/share/m2-file.txt", requests[1].path)
         assertEquals("Basic YWRtaW46MTIzNDU2Nzg5MA==", requests[1].getHeader("Authorization"))
+        assertNull(viewModel.state.value.toast)
+    }
+
+    @Test
+    fun renameRunsWebDavRequestsOnInjectedIoDispatcher() = runTest(ioDispatcher) {
+        viewModel.renameEntry("original.txt", "renamed.txt")
+        assertEquals("rename must not perform network I/O inline", 0, server.requestCount)
+        runCurrent()
+        val requests = takeRequests(2)
+        assertEquals(listOf("MOVE", "PROPFIND"), requests.map { it.method })
+        assertEquals("/dav/share/original.txt", requests[0].path)
+        assertEquals(server.url("/dav/share/renamed.txt").toString(), requests[0].getHeader("Destination"))
+        assertEquals("Basic YWRtaW46MTIzNDU2Nzg5MA==", requests[0].getHeader("Authorization"))
+        assertNull(viewModel.state.value.toast)
+    }
+
+    @Test
+    fun deleteRunsWebDavRequestsOnInjectedIoDispatcher() = runTest(ioDispatcher) {
+        viewModel.toggleSelect("delete-qa.txt")
+        val queued = viewModel.deleteSelected()
+        assertEquals(1, queued)
+        assertEquals("delete must not perform network I/O inline", 0, server.requestCount)
+        runCurrent()
+        val requests = takeRequests(2)
+        assertEquals(listOf("DELETE", "PROPFIND"), requests.map { it.method })
+        assertEquals("/dav/share/delete-qa.txt", requests[0].path)
+        assertEquals("Basic YWRtaW46MTIzNDU2Nzg5MA==", requests[0].getHeader("Authorization"))
         assertNull(viewModel.state.value.toast)
     }
 
