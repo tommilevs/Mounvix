@@ -11,6 +11,7 @@ import com.mounvix.app.data.feed.FeedWorker
 import com.mounvix.app.data.feed.ServerEventNotifier
 import com.mounvix.app.data.feed.ServerEventScheduler
 import com.mounvix.app.data.feed.ServerEventStatusStore
+import com.mounvix.app.data.source.WebDavCertificatePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,7 @@ class MounvixApp : Application() {
         } catch (_: Exception) {
         }
         val prefs = getSharedPreferences("mounvix_prefs", MODE_PRIVATE)
+        WebDavCertificatePolicy.migrateLegacyTrustSetting(prefs)
         if (prefs.getBoolean("autoupload_enabled", false)) {
             applicationIoScope.launch {
                 val database = AppDatabase.get(this@MounvixApp)

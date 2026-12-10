@@ -44,7 +44,7 @@ data class WebDavServer(
     val user: String = "",
     val password: String = "",
     val name: String = "WebDAV",
-    val trustAll: Boolean = true,
+    val trustAll: Boolean = false,
 )
 
 /**
