@@ -10,7 +10,11 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** Клиент OpenAI-совместимого vision API (chat/completions с image_url). */
-class AiRecognizer(private val client: OkHttpClient = defaultClient()) {
+class AiRecognizer(client: OkHttpClient = defaultClient()) {
+    private val client = client.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun describe(
         baseUrl: String,
@@ -31,7 +35,8 @@ class AiRecognizer(private val client: OkHttpClient = defaultClient()) {
             .put("model", model)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
             .toString()
-        val url = baseUrl.trimEnd('/') + "/v1/chat/completions"
+        val base = baseUrl.trimEnd('/')
+        val url = if (base.endsWith("/v1")) "$base/chat/completions" else "$base/v1/chat/completions"
         val req = Request.Builder()
             .url(url)
             .post(body.toRequestBody("application/json".toMediaType()))

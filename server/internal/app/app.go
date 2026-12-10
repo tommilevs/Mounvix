@@ -59,6 +59,8 @@ type App struct {
 	catalogMu              sync.RWMutex
 	catalogSource          plugins.CatalogSource
 	pluginOperationMu      sync.Mutex
+	videoSelectionMu       sync.Mutex
+	videoSelectionBusy     bool
 	ctx                    context.Context
 	cancel                 context.CancelFunc
 	background             sync.WaitGroup
@@ -464,6 +466,8 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/stats", a.requireAuth(a.handleStats))
 	a.mux.HandleFunc("/dav/", a.handleDAV)
 	a.mux.HandleFunc("/media", a.requireAuth(a.handleMediaPage))
+	a.mux.HandleFunc("/api/v1/media/capabilities", a.handleMediaCapabilities)
+	a.mux.HandleFunc("/api/v1/thumbs/select", a.handleVideoPreviewSelection)
 	a.mux.HandleFunc("/api/v1/thumbs", a.handleThumb)
 	a.mux.HandleFunc("/api/v1/file", a.handleFileStream)
 	a.mux.HandleFunc("/shares", a.requireAuth(a.handleSharesPage))

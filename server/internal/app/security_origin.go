@@ -22,6 +22,13 @@ func (a *App) routePath(path string) string {
 }
 
 func (a *App) originRequestAllowed(r *http.Request, path string) bool {
+	if path == "/api/v1/ai/describe" && r.Method == http.MethodPost {
+		return a.sameOrigin(r)
+	}
+	if path == "/api/v1/thumbs" && r.Method == http.MethodPut ||
+		path == "/api/v1/thumbs/select" && r.Method == http.MethodPost {
+		return a.sameOrigin(r)
+	}
 	if path == "/api/v1/notifications" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return a.sameOriginOrBrowserRead(r)
 	}

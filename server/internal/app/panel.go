@@ -477,7 +477,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="gallery">
 {{range .Entries}}
 <a class="item" href="{{.FileURL}}" target="_blank">
-{{if .IsVideo}}<div class="thumb vid">🎬</div>{{else}}<img class="thumb" src="{{.ThumbURL}}" loading="lazy" alt="{{.Name}}">{{end}}
+{{if and .IsVideo .ThumbURL}}<img class="thumb" src="{{.ThumbURL}}" loading="lazy" alt="{{.Name}}">{{else if .IsVideo}}<div class="thumb vid">🎬</div>{{else}}<img class="thumb" src="{{.ThumbURL}}" loading="lazy" alt="{{.Name}}">{{end}}
 <div class="cap"><span>{{.Name}}</span></div>
 </a>{{end}}
 </div>

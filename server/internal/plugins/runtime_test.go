@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -147,6 +148,31 @@ func TestRuntimeOneShotProcessLifecycle(t *testing.T) {
 	if len(entries) != 0 {
 		t.Fatalf("runtime socket leaked: %v", entries)
 	}
+}
+
+func TestLimitedOutputSnapshotCanRaceWithStdoutAndStderrWrites(t *testing.T) {
+	stdout := &limitedOutput{}
+	stderr := &limitedOutput{}
+	start := make(chan struct{})
+	var writers sync.WaitGroup
+	for _, output := range []*limitedOutput{stdout, stderr} {
+		writers.Add(1)
+		go func(output *limitedOutput) {
+			defer writers.Done()
+			<-start
+			for i := 0; i < 2000; i++ {
+				if _, err := output.Write([]byte("plugin-output\n")); err != nil {
+					t.Errorf("Write(): %v", err)
+					return
+				}
+			}
+		}(output)
+	}
+	close(start)
+	for i := 0; i < 2000; i++ {
+		_ = outputBytes(stdout, stderr)
+	}
+	writers.Wait()
 }
 
 func TestRuntimeRejectsIdentityAndAPIMismatch(t *testing.T) {

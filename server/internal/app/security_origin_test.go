@@ -46,6 +46,28 @@ func TestSameOriginRejectsMultipleOriginHeaders(t *testing.T) {
 	}
 }
 
+func TestVideoPreviewWritesRequireSameOrigin(t *testing.T) {
+	a := &App{cfg: Config{}}
+	for _, tc := range []struct {
+		path, method, origin string
+		want                 bool
+	}{
+		{"/api/v1/thumbs", http.MethodPut, "http://example.test", true},
+		{"/api/v1/thumbs", http.MethodPut, "http://evil.test", false},
+		{"/api/v1/thumbs/select", http.MethodPost, "http://example.test", true},
+		{"/api/v1/thumbs/select", http.MethodPost, "http://evil.test", false},
+	} {
+		req := httptest.NewRequest(tc.method, "http://example.test"+tc.path, nil)
+		req.Host = "example.test"
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if got := a.originRequestAllowed(req, tc.path); got != tc.want {
+			t.Errorf("originRequestAllowed(%s %s, Origin=%s)=%t want %t", tc.method, tc.path, tc.origin, got, tc.want)
+		}
+	}
+}
+
 func TestSameOriginBrowserReadRejectsDuplicateFallbackHeaders(t *testing.T) {
 	a := &App{cfg: Config{}}
 	for _, tc := range []struct {
