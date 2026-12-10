@@ -113,6 +113,43 @@ func TestRegisterReject(t *testing.T) {
 	}
 }
 
+func TestRegistrationReviewRequiresAdminRole(t *testing.T) {
+	a, _ := newTestApp(t)
+	if err := a.store.AddUser("reviewer", "synthetic-password", "user"); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := a.regs.Add("pending-review", "synthetic-pending-password", "synthetic request")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a)
+	defer srv.Close()
+	client := apiSessionClient(t, srv, "reviewer", "synthetic-password")
+
+	resp, err := client.Get(srv.URL + "/registrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin registration page status=%d; want 403", resp.StatusCode)
+	}
+
+	resp, err = client.PostForm(srv.URL+"/registrations", url.Values{
+		"action": {"approve"}, "id": {pending.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("non-admin approval status=%d; want 403", resp.StatusCode)
+	}
+	if a.store.Find("pending-review") != nil || len(a.regs.List()) != 1 {
+		t.Fatal("non-admin changed the pending registration")
+	}
+}
+
 func TestRegisterShortPasswordRejected(t *testing.T) {
 	a, _ := newTestApp(t)
 	srv := httptest.NewServer(a)

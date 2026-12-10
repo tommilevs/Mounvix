@@ -50,7 +50,7 @@ func TestAppDataDirectoryIsNotExposedThroughFileRoutes(t *testing.T) {
 		t.Fatal("file route exposed bootstrap password")
 	}
 
-	if _, err := app.describeImage(context.Background(), "home", filepath.Join("data", adminBootstrapPasswordFile), "describe"); err == nil {
+	if _, err := app.describeImage(context.Background(), app.store.Find("admin"), "home", filepath.Join("data", adminBootstrapPasswordFile), "describe"); err == nil {
 		t.Fatal("AI image path unexpectedly allowed app data")
 	}
 

@@ -82,7 +82,14 @@ func (c *Client) Describe(ctx context.Context, data []byte, mime, prompt string)
 	if httpc == nil {
 		httpc = &http.Client{Timeout: 120 * time.Second}
 	}
-	url := strings.TrimRight(c.BaseURL, "/") + "/v1/chat/completions"
+	// Never forward image payloads or bearer credentials to redirect targets.
+	boundedClient := *httpc
+	boundedClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	base := strings.TrimRight(c.BaseURL, "/")
+	if !strings.HasSuffix(base, "/v1") {
+		base += "/v1"
+	}
+	url := base + "/chat/completions"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return "", err
@@ -91,7 +98,7 @@ func (c *Client) Describe(ctx context.Context, data []byte, mime, prompt string)
 	if c.Key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Key)
 	}
-	resp, err := httpc.Do(req)
+	resp, err := boundedClient.Do(req)
 	if err != nil {
 		return "", err
 	}

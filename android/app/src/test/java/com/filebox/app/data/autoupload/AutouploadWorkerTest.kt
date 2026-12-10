@@ -51,7 +51,7 @@ class AutouploadWorkerTest {
     private lateinit var wifi: FakeWifiGuard
     private lateinit var reader: FakeMetadataReader
     private val openedStreams = mutableListOf<TrackingInputStream>()
-    private val nowMs = 50_000_000L
+    private var nowMs = 50_000_000L
 
     @Before
     fun setUp() {
@@ -178,6 +178,50 @@ class AutouploadWorkerTest {
     }
 
     @Test
+    fun interruptedWifiTransferRecoversAfterReconnectAndSuccessfulReceiptPreventsDuplicate() = runBlocking {
+        val file = entry("recover-after-wifi", "recover-after-wifi.jpg")
+        reader = FakeMetadataReader { listOf(file) }
+        var interruptFirstUpload = true
+        source.uploadAction = { _, input, length, signal, progress ->
+            if (interruptFirstUpload) {
+                interruptFirstUpload = false
+                val tracked = input as TrackingInputStream
+                signal.setOnCancelListener {
+                    source.remoteCloseCalls++
+                    tracked.close()
+                }
+                val buffer = ByteArray(2)
+                val count = input.read(buffer)
+                if (count > 0) progress(count.toLong(), length)
+                wifi.connected = false
+                signal.cancel()
+                signal.throwIfCanceled()
+            } else {
+                consume(input, length, signal, progress)
+            }
+        }
+
+        runWorker()
+        assertNull(receipt(file))
+        assertNull(attempt(file))
+        assertEquals("WAITING_FOR_WIFI", runState().outcome)
+        assertTrue(openedStreams.first().wasClosed)
+
+        wifi.connected = true
+        val (_, retryResult) = runWorker()
+        assertTrue(retryResult is ListenableWorker.Result.Success)
+        assertNotNull(receipt(file))
+        assertNull(attempt(file))
+        assertEquals("SUCCESS", runState().outcome)
+        assertEquals(1, runState().uploadedCount)
+        assertEquals(0, runState().errorCount)
+        assertEquals(listOf("Mounvix/recover-after-wifi.jpg", "Mounvix/recover-after-wifi.jpg"), source.uploadedPaths)
+
+        runWorker()
+        assertEquals("durable receipt prevents another upload after recovered success", 2, source.uploadedPaths.size)
+    }
+
+    @Test
     fun workManagerStopCancelsTransferAndLeavesCandidateWithoutReceiptOrAttempt() = runBlocking {
         val first = entry("first", "first.jpg", modifiedMs = 10L)
         val second = entry("second", "second.jpg", modifiedMs = 20L)
@@ -232,6 +276,96 @@ class AutouploadWorkerTest {
         assertEquals(1, attempt(first)!!.attemptCount)
         assertEquals("IOException", attempt(first)!!.safeErrorClass)
         assertNotNull(receipt(second))
+    }
+
+    @Test
+    fun persistedFailureWaitsForBackoffThenRetriesOnceAndReceiptPreventsReupload() = runBlocking {
+        val file = entry("recoverable", "recoverable.jpg")
+        reader = FakeMetadataReader { listOf(file) }
+        val path = "Mounvix/recoverable.jpg"
+        source.failedUploads += path
+
+        runWorker()
+
+        val failedAttempt = requireNotNull(attempt(file))
+        assertNull(receipt(file))
+        assertEquals(1, failedAttempt.attemptCount)
+        assertEquals(nowMs + TimeUnit.MINUTES.toMillis(1), failedAttempt.nextRetryMs)
+        assertEquals(listOf(path), source.uploadedPaths)
+
+        runWorker()
+        assertEquals("matching version is not retried before backoff expires", listOf(path), source.uploadedPaths)
+        assertEquals(failedAttempt, attempt(file))
+
+        nowMs = failedAttempt.nextRetryMs
+        source.failedUploads.remove(path)
+        runWorker()
+
+        assertNotNull(receipt(file))
+        assertNull(attempt(file))
+        assertEquals(listOf(path, path), source.uploadedPaths)
+
+        runWorker()
+        assertEquals("durable successful receipt suppresses unnecessary reupload", listOf(path, path), source.uploadedPaths)
+    }
+
+    @Test
+    fun successfulVideoReceiptSchedulesPreviewOnlyAfterReceipt() = runBlocking {
+        val video = entry("video", "clip.mp4", mimeType = "video/mp4")
+        reader = FakeMetadataReader { listOf(video) }
+        val previewCandidates = mutableListOf<AutouploadCandidate>()
+        var receiptWasCommittedBeforeSchedule = false
+        val worker = buildWorker().also {
+            it.dependencies = dependencies().copy(previewScheduler = { _, candidate, _ ->
+                previewCandidates += candidate
+                receiptWasCommittedBeforeSchedule = receipt(video) != null
+            })
+        }
+
+        val result = worker.doWork()
+
+        assertTrue(result is ListenableWorker.Result.Success)
+        assertEquals(1, previewCandidates.size)
+        assertEquals(video.relativePath, previewCandidates.single().relativePath)
+        assertTrue("preview must be queued only after the successful receipt", receiptWasCommittedBeforeSchedule)
+    }
+
+    @Test
+    fun previewEnqueueFailureKeepsReceiptAndNeverRetriesOriginalVideo() = runBlocking {
+        val video = entry("video", "clip.mp4", mimeType = "video/mp4")
+        reader = FakeMetadataReader { listOf(video) }
+        val worker = buildWorker().also {
+            it.dependencies = dependencies().copy(previewScheduler = { _, _, _ -> throw IOException("preview queue unavailable") })
+        }
+
+        val result = worker.doWork()
+        assertTrue(result is ListenableWorker.Result.Success)
+        assertNotNull(receipt(video))
+        assertEquals(listOf("Mounvix/clip.mp4"), source.uploadedPaths)
+
+        runWorker()
+        assertEquals(listOf("Mounvix/clip.mp4"), source.uploadedPaths)
+    }
+
+    @Test
+    fun changingDestinationUsesSeparateReceiptIdentityAndUploadsToNewTarget() = runBlocking {
+        val file = entry("same-doc", "same.jpg")
+        reader = FakeMetadataReader { listOf(file) }
+
+        runWorker()
+        val treeKey = AutouploadIdentity.treeKey(treeUri)
+        val documentKey = AutouploadIdentity.documentKey(file.documentUri)
+        val oldDestinationKey = identityKeys().second
+        assertNotNull(database.autouploadDao().receipt(treeKey, documentKey, oldDestinationKey))
+
+        prefs.edit().putString("autoupload_dest", "Mounvix-New-Destination").commit()
+        runWorker()
+
+        val newDestinationKey = identityKeys().second
+        assertTrue(oldDestinationKey != newDestinationKey)
+        assertNotNull(database.autouploadDao().receipt(treeKey, documentKey, oldDestinationKey))
+        assertNotNull(database.autouploadDao().receipt(treeKey, documentKey, newDestinationKey))
+        assertEquals(listOf("Mounvix/same.jpg", "Mounvix-New-Destination/same.jpg"), source.uploadedPaths)
     }
 
     @Test
@@ -337,11 +471,12 @@ class AutouploadWorkerTest {
         name: String,
         sizeBytes: Long = 5L,
         modifiedMs: Long = 100L,
-        relativePath: String = name
+        relativePath: String = name,
+        mimeType: String = "image/jpeg"
     ) = SafEntry(
         documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId),
         displayName = name,
-        mimeType = "image/jpeg",
+        mimeType = mimeType,
         sizeBytes = sizeBytes,
         modifiedMs = modifiedMs,
         relativePath = relativePath

@@ -122,6 +122,68 @@ class MounvixViewModelCreateTest {
         assertNull(viewModel.state.value.toast)
     }
 
+    @Test
+    fun successfulCreateRenameDeleteRefreshesVisibleEntriesAndClearsSelection() = runTest(ioDispatcher) {
+        val files = linkedSetOf<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val name = request.path.orEmpty().substringAfterLast('/')
+                return when (request.method) {
+                    "PROPFIND" -> if (request.path == "/dav/share/") {
+                        val children = files.joinToString("") { file ->
+                            "<D:response><D:href>/dav/share/$file</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>1</D:getcontentlength></D:prop></D:propstat></D:response>"
+                        }
+                        MockResponse().setResponseCode(207).setBody(
+                            "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/share/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>$children</D:multistatus>"
+                        )
+                    } else MockResponse().setResponseCode(if (name in files) 207 else 404)
+                    "PUT" -> { files.add(name); MockResponse().setResponseCode(201) }
+                    "MOVE" -> {
+                        files.remove(name)
+                        files.add(request.getHeader("Destination")!!.substringAfterLast('/'))
+                        MockResponse().setResponseCode(201)
+                    }
+                    "DELETE" -> { files.remove(name); MockResponse().setResponseCode(204) }
+                    else -> MockResponse().setResponseCode(405)
+                }
+            }
+        }
+
+        viewModel.newFile("alpha.txt")
+        runCurrent()
+        assertEquals(listOf("alpha.txt"), viewModel.state.value.entries.map { it.name })
+
+        viewModel.renameEntry("alpha.txt", "beta.txt")
+        runCurrent()
+        assertEquals(listOf("beta.txt"), viewModel.state.value.entries.map { it.name })
+
+        viewModel.toggleSelect("beta.txt")
+        assertEquals(1, viewModel.deleteSelected())
+        runCurrent()
+        assertEquals(emptyList<String>(), viewModel.state.value.entries.map { it.name })
+        assertEquals(emptySet<String>(), viewModel.state.value.selection)
+        assertEquals(emptySet<String>(), files)
+    }
+
+    @Test
+    fun existingFolderTargetDoesNotIssueOverwriteMutation() = runTest(ioDispatcher) {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.method) {
+                "PROPFIND" -> MockResponse().setResponseCode(207).setBody(
+                    "<D:multistatus xmlns:D=\"DAV:\"><D:response><D:href>/dav/share/occupied</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response></D:multistatus>"
+                )
+                else -> MockResponse().setResponseCode(500)
+            }
+        }
+
+        viewModel.newFolder("occupied")
+        runCurrent()
+
+        assertEquals(1, server.requestCount)
+        assertEquals("PROPFIND", server.takeRequest().method)
+        assertEquals("«occupied» уже существует в этой папке", viewModel.state.value.toast)
+    }
+
     private fun takeRequests(count: Int): List<RecordedRequest> = (0 until count).map { index ->
         server.takeRequest(1, TimeUnit.SECONDS)
             ?: error("expected WebDAV request $index of $count")

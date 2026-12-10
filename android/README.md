@@ -1,6 +1,6 @@
 # android/ — приложение Mounvix (Kotlin + Compose)
 
-База наследуется от проекта FileBox (его исходная лицензия GPL-3.0, тот же автор); Mounvix распространяется по AGPL-3.0-only: SAF-браузер, Room (избранное/недавние), мультиселект, поиск/сортировка, темы. Ребрендинг: applicationId/namespace `com.mounvix.app`, имя «Mounvix», БД `mounvix.db`, prefs `mounvix_prefs`.
+База наследуется от проекта FileBox (его исходная лицензия GPL-3.0, тот же автор); Mounvix распространяется по AGPL-3.0-only: SAF-браузер, Room (избранное/недавние), мультиселект, поиск/сортировка, темы. Ребрендинг: namespace и release applicationId `com.mounvix.app`, имя «Mounvix», БД `mounvix.db`, prefs `mounvix_prefs`. Debug APK изолирован суффиксом `.qa` (`com.mounvix.app.qa`), чтобы QA не заменял установленный подписанный release.
 
 ## Сборка (Windows)
 ```powershell
@@ -12,7 +12,7 @@ $env:JAVA_HOME = 'C:\android-dev\jdk\jdk-17.0.21+9'
 ```powershell
 $adb = 'C:\android-dev\sdk\platform-tools\adb.exe'
 & $adb install -r app\build\outputs\apk\debug\app-debug.apk
-& $adb shell am start -n com.mounvix.app/.MainActivity
+& $adb shell am start -n com.mounvix.app.qa/com.mounvix.app.MainActivity
 ```
 
 ## Статус (M2, 2026-11-17)

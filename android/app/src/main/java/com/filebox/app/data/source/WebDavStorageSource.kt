@@ -2,6 +2,7 @@ package com.mounvix.app.data.source
 
 import android.os.CancellationSignal
 import android.os.OperationCanceledException
+import android.net.Uri
 import com.mounvix.app.data.model.FileEntry
 import com.mounvix.app.data.model.FileType
 import okhttp3.Credentials
@@ -22,7 +23,11 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.StringReader
+import java.net.URI
 import java.net.URLDecoder
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -49,6 +54,8 @@ data class WebDavServer(
 class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
 
     private val baseUrl: String = server.baseUrl.trimEnd('/')
+
+    internal fun mounvixPreviewClient(): MounvixPreviewClient? = MounvixPreviewClient.create(server, client)
     private val client: OkHttpClient = buildClient(server.trustAll)
     private val dateFormat = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
     private val xmlType = "application/xml; charset=utf-8".toMediaType()
@@ -66,8 +73,8 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
         for (i in 0 until responses.length) {
             val resp = responses.item(i) as? Element ?: continue
             val href = textOf(resp, "href") ?: continue
-            val rel = relPathOf(href)
-            if (rel == normalized) continue
+            val rel = relPathOf(href) ?: continue
+            if (rel == normalized || rel.substringBeforeLast('/', "") != normalized) continue
             val isDir = firstOf(resp, "collection") != null
             val size = textOf(resp, "getcontentlength")?.trim()?.toLongOrNull() ?: 0L
             val modified = textOf(resp, "getlastmodified")?.let { parseDate(it) } ?: 0L
@@ -93,7 +100,6 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
         val resp = doc.getElementsByTagNameNS(NS, "response").item(0) as? Element ?: return null
         val href = textOf(resp, "href") ?: return null
         val isDir = firstOf(resp, "collection") != null
-        val rel = relPathOf(href)
         val name = path.trim('/').substringAfterLast('/').ifEmpty { "root" }
         val size = textOf(resp, "getcontentlength")?.trim()?.toLongOrNull() ?: 0L
         val modified = textOf(resp, "getlastmodified")?.let { parseDate(it) } ?: 0L
@@ -222,14 +228,25 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
 
     /** Скачать файл в target (для «открыть» через FileProvider). */
     fun download(path: String, target: File): File {
-        target.parentFile?.mkdirs()
+        val parent = target.absoluteFile.parentFile ?: throw IOException("download target has no parent")
+        if (!parent.isDirectory && !parent.mkdirs()) throw IOException("download directory unavailable")
         val req = Request.Builder().url(buildUrl(path, false)).get().apply { addAuth(this) }.build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("GET ${resp.code}")
-            val body = resp.body ?: throw IOException("empty body")
-            body.byteStream().use { input -> target.outputStream().use { out -> input.copyTo(out) } }
+        val staged = File.createTempFile(".mounvix-download-", ".part", parent)
+        try {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("GET ${resp.code}")
+                val body = resp.body ?: throw IOException("empty body")
+                body.byteStream().use { input -> staged.outputStream().use { out -> input.copyTo(out) } }
+            }
+            try {
+                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+            return target
+        } finally {
+            staged.delete()
         }
-        return target
     }
 
     private fun propfind(path: String, depth: Int): Document {
@@ -275,6 +292,9 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
         val base = baseUrl.toHttpUrl()
         val b = base.newBuilder()
         val safe = path.trim('/')
+        require(safe.isEmpty() || safe.split('/').none { it.isEmpty() || it == "." || it == ".." || '\\' in it }) {
+            "Invalid WebDAV relative path"
+        }
         if (safe.isNotEmpty()) b.addPathSegments(safe)
         val url = b.build()
         if (dir && !url.encodedPath.endsWith("/")) {
@@ -283,27 +303,44 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
         return url
     }
 
-    private fun relPathOf(href: String): String {
-        val decoded = try {
-            URLDecoder.decode(href, "UTF-8")
-        } catch (e: Exception) {
-            href
+    private fun relPathOf(href: String): String? {
+        val hrefUri = try {
+            URI(href)
+        } catch (_: Exception) {
+            return null
         }
-        val basePath = try {
-            (java.net.URI(baseUrl).path ?: "/")
-        } catch (e: Exception) {
-            "/"
+        val requestBase = baseUrl.toHttpUrl()
+        if (hrefUri.isAbsolute && (
+                !hrefUri.scheme.equals(requestBase.scheme, ignoreCase = true) ||
+                    !hrefUri.host.equals(requestBase.host, ignoreCase = true) ||
+                    effectivePort(hrefUri.scheme, hrefUri.port) != requestBase.port
+            )
+        ) return null
+
+        val hrefPath = hrefUri.rawPath ?: return null
+        val basePath = requestBase.encodedPath
+        val normalizedBase = basePath.trimEnd('/')
+        val normalizedHref = hrefPath.trimEnd('/')
+        val relativeEncoded = when {
+            normalizedHref == normalizedBase -> ""
+            hrefPath.startsWith(if (basePath.endsWith('/')) basePath else "$basePath/") ->
+                hrefPath.removePrefix(if (basePath.endsWith('/')) basePath else "$basePath/")
+            else -> return null
         }
-        val baseWithSlash = if (basePath.endsWith("/")) basePath else "$basePath/"
-        var rel = decoded
-        if (rel.startsWith("/")) {
-            rel = when {
-                rel.startsWith(baseWithSlash) -> rel.removePrefix(baseWithSlash)
-                rel.trimEnd('/') == basePath.trimEnd('/') -> ""
-                else -> rel.trimStart('/')
-            }
+        val rel = try {
+            URLDecoder.decode(relativeEncoded.replace("+", "%2B"), "UTF-8")
+        } catch (_: Exception) {
+            return null
         }
+        val segments = rel.split('/')
+        if (segments.any { it == "." || it == ".." || '\\' in it }) return null
         return rel.trimEnd('/')
+    }
+
+    private fun effectivePort(scheme: String?, port: Int): Int = when {
+        port >= 0 -> port
+        scheme.equals("https", ignoreCase = true) -> 443
+        else -> 80
     }
 
     private fun parseDate(value: String): Long = try {
@@ -328,6 +365,8 @@ class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
 
     private fun buildClient(trustAll: Boolean): OkHttpClient {
         val b = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(60, TimeUnit.SECONDS)

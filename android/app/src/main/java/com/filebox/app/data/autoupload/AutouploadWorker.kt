@@ -40,7 +40,8 @@ class AutouploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
         val nowMs: () -> Long = System::currentTimeMillis,
         val notifier: (Context, String, String) -> Unit = { context, title, text ->
             Notifier.show(context, title, text)
-        }
+        },
+        val previewScheduler: (Context, AutouploadCandidate, Uri) -> Unit = VideoPreviewScheduler::schedule
     )
 
     /** Replaced only by unit tests; WorkManager continues to use the two-argument constructor. */
@@ -289,6 +290,13 @@ class AutouploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
                     }
                     if (runRepository.recordSuccess(candidate, postUploadMetadata)) {
                         uploaded++
+                        if (candidate.name.isMounvixVideo()) {
+                            try {
+                                dependencies.previewScheduler(applicationContext, candidate, treeUri)
+                            } catch (_: Exception) {
+                                // The optional preview is isolated from the completed source upload.
+                            }
+                        }
                     } else {
                         errors++
                         val safeClass = metadataErrorClass ?: "SourceChanged"

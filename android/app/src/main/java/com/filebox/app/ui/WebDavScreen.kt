@@ -41,6 +41,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mounvix.app.BuildConfig
 import com.mounvix.app.data.autoupload.AutouploadScheduler
+import com.mounvix.app.data.autoupload.VideoPreviewScheduler
 import com.mounvix.app.data.net.UpdateChecker
 import com.mounvix.app.data.update.ApkDownloader
 import com.mounvix.app.data.update.ApkInstaller
@@ -99,6 +100,18 @@ fun WebDavScreen(
     var autoOn by rememberSaveable { mutableStateOf(prefs.getBoolean("autoupload_enabled", false)) }
     var autoDest by rememberSaveable { mutableStateOf(prefs.getString("autoupload_dest", "Mounvix") ?: "Mounvix") }
     var autoTreeName by rememberSaveable { mutableStateOf(prefs.getString("autoupload_tree_name", "") ?: "") }
+    var videoPreviewOn by rememberSaveable {
+        mutableStateOf(VideoPreviewScheduler.isEnabledForCurrentProfile(prefs))
+    }
+    var aiVideoSelectionOn by rememberSaveable {
+        mutableStateOf(VideoPreviewScheduler.isAiEnabledForCurrentProfile(prefs))
+    }
+    val previewProfileKey = VideoPreviewScheduler.currentProfileKey(prefs)
+    val previewProfileAvailable = previewProfileKey != null
+    LaunchedEffect(previewProfileKey) {
+        videoPreviewOn = VideoPreviewScheduler.isEnabledForCurrentProfile(prefs)
+        aiVideoSelectionOn = VideoPreviewScheduler.isAiEnabledForCurrentProfile(prefs)
+    }
     var aiBase by rememberSaveable { mutableStateOf(prefs.getString("ai_base", "") ?: "") }
     var aiModel by rememberSaveable { mutableStateOf(prefs.getString("ai_model", "") ?: "") }
     var aiKey by remember { mutableStateOf("") }
@@ -355,10 +368,45 @@ fun WebDavScreen(
             )
             Button(onClick = {
                 prefs.edit().putString("autoupload_dest", autoDest).apply()
+                videoPreviewOn = VideoPreviewScheduler.isEnabledForCurrentProfile(prefs)
+                aiVideoSelectionOn = VideoPreviewScheduler.isAiEnabledForCurrentProfile(prefs)
                 AutouploadScheduler.runNow(context)
                 Toast.makeText(context, "Автозагрузка запущена", Toast.LENGTH_SHORT).show()
             }, modifier = Modifier.fillMaxWidth()) { Text("Запустить автозагрузку сейчас") }
             AutouploadStatusSection(autouploadStatus)
+            Text("Видеопревью Mounvix", style = MaterialTheme.typography.headlineSmall)
+            if (!previewProfileAvailable) {
+                Text("Для этой функции подключите WebDAV-профиль Mounvix с корнем вида /dav/<имя>. Другие WebDAV, SMB и SFTP профили не получают запросов превью.", style = MaterialTheme.typography.bodySmall)
+            }
+            Text(
+                "После успешной автозагрузки отдельная фоновая задача может отправить JPEG-кадр только в явно включённый профиль Mounvix. Оригинальная передача от этого не зависит.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Загружать превью видео")
+                Switch(
+                    checked = videoPreviewOn,
+                    enabled = previewProfileAvailable,
+                    onCheckedChange = { enabled ->
+                        videoPreviewOn = VideoPreviewScheduler.setEnabledForCurrentProfile(prefs, enabled)
+                    }
+                )
+            }
+            if (videoPreviewOn) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Разрешить выбор кадра AI")
+                    Switch(
+                        checked = aiVideoSelectionOn,
+                        onCheckedChange = { enabled ->
+                            aiVideoSelectionOn = VideoPreviewScheduler.setAiEnabledForCurrentProfile(prefs, enabled)
+                        }
+                    )
+                }
+                Text(
+                    "При включении серверный AI получит только два уменьшенных JPEG-кандидата и вернёт индекс выбранного кадра. По умолчанию выбор выключен.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             Text("AI-распознавание", style = MaterialTheme.typography.headlineSmall)
             OutlinedTextField(
                 value = aiBase, onValueChange = { aiBase = it },

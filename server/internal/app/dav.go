@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/tommilevs/Mounvix/server/internal/media"
 	"github.com/tommilevs/Mounvix/server/internal/plugins"
 	"golang.org/x/net/webdav"
 )
@@ -31,7 +33,7 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if perm == "r" && !isSafeMethod(r.Method) {
+	if (perm == "r" || root.ReadOnly) && !isSafeMethod(r.Method) {
 		http.Error(w, "read-only", http.StatusForbidden)
 		return
 	}
@@ -52,6 +54,12 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	if status >= 200 && status < 300 {
 		relative := strings.TrimPrefix(strings.TrimPrefix(r.URL.Path, "/dav/"+name), "/")
+		if media.IsVideo(relative) {
+			cfg := a.configSnapshot()
+			if err := media.InvalidateVideoPosters(filepath.Join(cfg.DataDir, "cache", "thumbs"), name, filepath.ToSlash(relative)); err != nil {
+				log.Printf("mounvix: failed to invalidate video poster cache")
+			}
+		}
 		a.publishHook(plugins.HookEvent{EventID: newHookEventID("upload.done"), Kind: "upload.done", Payload: map[string]any{"root": name, "relative_path": relative, "size": r.ContentLength, "status": status}})
 	}
 }

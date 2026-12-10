@@ -14,6 +14,8 @@ import (
 	"github.com/tommilevs/Mounvix/server/internal/version"
 )
 
+var errAIDescribeForbidden = errors.New("forbidden")
+
 type aiView struct {
 	Title   string
 	Lang    string
@@ -31,10 +33,13 @@ func (a *App) aiClient() *ai.Client {
 }
 
 // describeImage читает файл из корня и просит модель описать изображение.
-func (a *App) describeImage(ctx context.Context, rootName, rel, prompt string) (string, error) {
+func (a *App) describeImage(ctx context.Context, user *User, rootName, rel, prompt string) (string, error) {
 	root, ok := a.findRoot(rootName)
 	if !ok {
 		return "", errors.New("root not found")
+	}
+	if a.userPerm(user, rootName) == "" {
+		return "", errAIDescribeForbidden
 	}
 	full, err := safeJoin(root.Path, rel)
 	if err != nil {
@@ -92,7 +97,7 @@ func (a *App) handleAIPage(w http.ResponseWriter, r *http.Request) {
 			}
 			v.Cfg = a.configSnapshot()
 		case "describe":
-			text, err := a.describeImage(r.Context(),
+			text, err := a.describeImage(r.Context(), u,
 				r.PostFormValue("root"), r.PostFormValue("path"), r.PostFormValue("prompt"))
 			if err != nil {
 				v.Err = err.Error()
@@ -146,8 +151,12 @@ func (a *App) handleAIDescribeAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Prompt = r.PostFormValue("prompt")
 	}
-	text, err := a.describeImage(r.Context(), req.Root, req.Path, req.Prompt)
+	text, err := a.describeImage(r.Context(), u, req.Root, req.Path, req.Prompt)
 	if err != nil {
+		if errors.Is(err, errAIDescribeForbidden) {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

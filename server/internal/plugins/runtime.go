@@ -328,7 +328,9 @@ func (r *Runtime) runOneShot(ctx context.Context, plugin *Plugin, method string,
 	case <-ctx.Done():
 		return nil, outputBytes(stdout, stderr), runID, ctx.Err()
 	}
-	if stdout.overflow || stderr.overflow || len(stdout.data)+len(stderr.data) > maxRunLogBytes {
+	stdoutData, stdoutOverflow := stdout.snapshot()
+	stderrData, stderrOverflow := stderr.snapshot()
+	if stdoutOverflow || stderrOverflow || len(stdoutData)+len(stderrData) > maxRunLogBytes {
 		return nil, outputBytes(stdout, stderr), runID, errors.New("plugin stdout/stderr exceeds 1 MiB")
 	}
 	return result, outputBytes(stdout, stderr), runID, nil
@@ -408,11 +410,14 @@ func runtimeContextError(ctx context.Context) error {
 }
 
 type limitedOutput struct {
+	mu       sync.Mutex
 	data     []byte
 	overflow bool
 }
 
 func (w *limitedOutput) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	remaining := maxRunLogBytes - len(w.data)
 	if remaining > 0 {
 		count := len(p)
@@ -426,10 +431,19 @@ func (w *limitedOutput) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+func (w *limitedOutput) snapshot() ([]byte, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]byte(nil), w.data...), w.overflow
+}
+
 func outputBytes(stdout, stderr *limitedOutput) []byte {
-	out := make([]byte, 0, len(stdout.data)+len(stderr.data))
-	out = append(out, stdout.data...)
-	out = append(out, stderr.data...)
+	stdoutData, _ := stdout.snapshot()
+	stderrData, _ := stderr.snapshot()
+	out := make([]byte, 0, len(stdoutData)+len(stderrData))
+	out = append(out, stdoutData...)
+	out = append(out, stderrData...)
 	return out
 }
 

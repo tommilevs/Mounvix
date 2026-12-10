@@ -66,16 +66,21 @@ func (a *App) resolveUserPath(w http.ResponseWriter, r *http.Request, u *User) (
 }
 
 func (a *App) handleThumb(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPut {
+		a.handleVideoPreviewUpload(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD, PUT")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	u, ok := a.mediaAuth(w, r)
 	if !ok {
 		return
 	}
 	rootName, _, full, ok := a.resolveUserPath(w, r, u)
 	if !ok {
-		return
-	}
-	if !media.Supported(full) {
-		http.Error(w, "unsupported media", http.StatusUnsupportedMediaType)
 		return
 	}
 	cacheDir := filepath.Join(a.cfg.DataDir, "cache", "thumbs")
@@ -85,7 +90,28 @@ func (a *App) handleThumb(w http.ResponseWriter, r *http.Request) {
 			maxW = n
 		}
 	}
-	out := media.CachePath(cacheDir, rootName, filepath.ToSlash(r.URL.Query().Get("path")), maxW)
+	rel := filepath.ToSlash(r.URL.Query().Get("path"))
+	if media.IsVideo(full) {
+		st, err := os.Stat(full)
+		if err != nil || st.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		out := media.VideoPosterCachePath(cacheDir, rootName, rel, 300, st.Size(), st.ModTime().UnixNano())
+		if _, err := os.Stat(out); err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		// The phone poster may be replaced asynchronously by the selected frame.
+		w.Header().Set("Cache-Control", "no-store")
+		http.ServeFile(w, r, out)
+		return
+	}
+	if !media.Supported(full) {
+		http.Error(w, "unsupported media", http.StatusUnsupportedMediaType)
+		return
+	}
+	out := media.CachePath(cacheDir, rootName, rel, maxW)
 	if _, err := os.Stat(out); err != nil {
 		if _, err := media.Generate(full, out, maxW); err != nil {
 			http.Error(w, "thumb failed", http.StatusInternalServerError)
@@ -149,12 +175,23 @@ func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					q := url.Values{"root": {rootName}, "path": {child}}
+					thumbURL := a.routePath("/api/v1/thumbs?" + q.Encode() + "&w=300")
+					if isVideo {
+						if st, err := os.Stat(filepath.Join(root.Path, filepath.FromSlash(child))); err == nil && !st.IsDir() {
+							cache := media.VideoPosterCachePath(filepath.Join(cfg.DataDir, "cache", "thumbs"), rootName, child, 300, st.Size(), st.ModTime().UnixNano())
+							if _, err := os.Stat(cache); err != nil {
+								thumbURL = ""
+							}
+						} else {
+							thumbURL = ""
+						}
+					}
 					v.Entries = append(v.Entries, mediaEntry{
 						Name:     e.Name(),
 						Path:     child,
 						IsVideo:  isVideo,
 						FileURL:  a.routePath("/api/v1/file?" + q.Encode()),
-						ThumbURL: a.routePath("/api/v1/thumbs?" + q.Encode() + "&w=300"),
+						ThumbURL: thumbURL,
 					})
 				}
 			}
