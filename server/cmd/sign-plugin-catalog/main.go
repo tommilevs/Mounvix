@@ -32,12 +32,13 @@ func runWithKeys(args []string, keys []plugins.CatalogKey, stdout, stderr io.Wri
 	flags := flag.NewFlagSet("sign-plugin-catalog", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var keyID, keyFile, indexPath, signaturePath string
-	var verifyOnly bool
+	var verifyOnly, validateOnly bool
 	flags.StringVar(&keyID, "key-id", "", "pinned signing key ID")
 	flags.StringVar(&keyFile, "key-file", "", "PKCS#8 Ed25519 private key PEM file")
 	flags.StringVar(&indexPath, "index", "", "raw plugin catalog JSON path")
 	flags.StringVar(&signaturePath, "signature", "", "detached signature envelope path")
 	flags.BoolVar(&verifyOnly, "verify", false, "verify the index and detached signature using production-pinned keys")
+	flags.BoolVar(&validateOnly, "validate-index", false, "validate catalog structure only; does not verify signature or trust")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -47,15 +48,30 @@ func runWithKeys(args []string, keys []plugins.CatalogKey, stdout, stderr io.Wri
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	if indexPath == "" || signaturePath == "" {
-		return errors.New("--index and --signature are required")
-	}
-	if !plugins.CatalogVerificationReady(keys) {
-		return errors.New("current and next pinned catalog keys are required")
+	if indexPath == "" {
+		return errors.New("--index is required")
 	}
 	index, err := os.ReadFile(indexPath)
 	if err != nil {
 		return fmt.Errorf("read catalog index: %w", err)
+	}
+	if validateOnly {
+		if verifyOnly || keyID != "" || keyFile != "" || signaturePath != "" {
+			return errors.New("--validate-index cannot be combined with signature or signing-key arguments")
+		}
+		if err := plugins.ValidateCatalogIndex(index); err != nil {
+			return fmt.Errorf("validate catalog structure: %w", err)
+		}
+		if _, err := fmt.Fprintln(stdout, "catalog structure valid (signature not checked; not trusted)"); err != nil {
+			return fmt.Errorf("write validation result: %w", err)
+		}
+		return nil
+	}
+	if signaturePath == "" {
+		return errors.New("--signature is required unless --validate-index is used")
+	}
+	if !plugins.CatalogVerificationReady(keys) {
+		return errors.New("current and next pinned catalog keys are required")
 	}
 	if verifyOnly {
 		if keyID != "" || keyFile != "" {

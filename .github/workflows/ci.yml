@@ -33,7 +33,20 @@ jobs:
           go test -race ./...
           go vet ./...
           go build ./...
-          go run ./cmd/sign-plugin-catalog --verify --index ../plugins/index.json --signature ../plugins/index.json.sig
+          if [[ "$GITHUB_EVENT_NAME" == 'pull_request' ]]; then
+            : "${GITHUB_BASE_REF:?missing pull request base branch}"
+            git fetch --no-tags --depth=1 origin \
+              "+refs/heads/${GITHUB_BASE_REF}:refs/remotes/origin/${GITHUB_BASE_REF}"
+            base_ref="origin/${GITHUB_BASE_REF}"
+            if git -C .. diff --quiet "${base_ref}...HEAD" -- plugins/index.json; then
+              go run ./cmd/sign-plugin-catalog --verify --index ../plugins/index.json --signature ../plugins/index.json.sig
+            else
+              go run ./cmd/sign-plugin-catalog --validate-index --index ../plugins/index.json
+              echo 'Catalog signature will be generated after merge by the protected main-branch signing workflow.'
+            fi
+          else
+            go run ./cmd/sign-plugin-catalog --verify --index ../plugins/index.json --signature ../plugins/index.json.sig
+          fi
 
   android:
     name: Android tests, lint, and debug build
@@ -97,3 +110,25 @@ jobs:
           [[ ${#feed_ipks[@]} -eq 6 ]] || { echo "Expected 6 feed IPKs, found ${#feed_ipks[@]}" >&2; exit 1; }
           gzip -t dist/feed/Packages.gz
           cmp <(gzip -dc dist/feed/Packages.gz) dist/feed/Packages
+
+      - name: Use the deterministic metrics-plugin toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache-dependency-path: server/go.sum
+
+      - name: Rebuild and verify the system-metrics IPK
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(go version)" == 'go version go1.27.4 linux/amd64' ]] || { echo "Unexpected plugin IPK toolchain: $(go version)" >&2; exit 1; }
+          artifact='plugins/system-metrics/0.1.0/mounvix-system-metrics_0.1.0_aarch64-3.10.ipk'
+          rebuilt="$RUNNER_TEMP/system-metrics.ipk"
+          GO_BIN=go OUTPUT="$rebuilt" bash scripts/make-system-metrics-ipk.sh
+          cmp "$rebuilt" "$artifact"
+          actual_size="$(stat -c '%s' "$artifact")"
+          actual_sha="$(sha256sum "$artifact" | awk '{print $1}')"
+          catalog_size="$(jq -er '.plugins[] | select(.id == "system-metrics") | .assets.ipk.size' plugins/index.json)"
+          catalog_sha="$(jq -er '.plugins[] | select(.id == "system-metrics") | .assets.ipk.sha256' plugins/index.json)"
+          [[ "$actual_size" == "$catalog_size" ]] || { echo 'system-metrics catalog size mismatch' >&2; exit 1; }
+          [[ "$actual_sha" == "$catalog_sha" ]] || { echo 'system-metrics catalog SHA-256 mismatch' >&2; exit 1; }
