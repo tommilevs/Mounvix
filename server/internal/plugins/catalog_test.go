@@ -446,3 +446,42 @@ func TestCatalogFetcherRejectsRedirectsAndOversizedDocuments(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogArchEqualNormalizesEntwareTriplet(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		left      string
+		right     string
+		wantEqual bool
+	}{
+		{name: "Entware aarch64 to Go arm64", left: "aarch64-3.10", right: "arm64", wantEqual: true},
+		{name: "generic aarch64 to Go arm64", left: "aarch64", right: "arm64", wantEqual: true},
+		{name: "reverse Entware normalization", left: "arm64", right: "aarch64-3.10", wantEqual: true},
+		{name: "different architectures", left: "aarch64-3.10", right: "amd64", wantEqual: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := catalogArchEqual(tc.left, tc.right); got != tc.wantEqual {
+				t.Fatalf("catalogArchEqual(%q, %q) = %t, want %t", tc.left, tc.right, got, tc.wantEqual)
+			}
+		})
+	}
+}
+
+func TestCatalogSelectsEntwareIPKForARM64Runtime(t *testing.T) {
+	key, privateKey := catalogTestKeys(t)
+	index := marshalTestJSON(t, Catalog{Plugins: []CatalogEntry{{
+		ID: "system-metrics", Name: "System Metrics", Version: "0.1.0", MinApp: "0.2.4", Arch: []string{"aarch64"},
+		Assets: map[string]CatalogAsset{"ipk": {URL: testAssetURL, Size: 10, SHA256: strings.Repeat("a", 64), Arch: "aarch64-3.10"}},
+	}}})
+	catalog, err := VerifyCatalog(index, signCatalogForTest(t, key.ID, privateKey, index), []CatalogKey{key})
+	if err != nil {
+		t.Fatalf("VerifyCatalog(): %v", err)
+	}
+	asset, err := catalog.SelectAsset("system-metrics", "ipk", "0.2.4", "arm64")
+	if err != nil {
+		t.Fatalf("SelectAsset() for Entware arm64: %v", err)
+	}
+	if asset.Arch != "aarch64-3.10" {
+		t.Fatalf("selected asset architecture = %q, want aarch64-3.10", asset.Arch)
+	}
+}

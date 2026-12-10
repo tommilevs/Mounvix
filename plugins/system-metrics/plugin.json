@@ -1,0 +1,23 @@
+{
+  "id": "system-metrics",
+  "name": "System Metrics",
+  "version": "0.1.0",
+  "api": 1,
+  "author": "Mounvix",
+  "description": "Read-only CPU, load average, and memory snapshots from Linux procfs.",
+  "min_app": "0.2.4",
+  "arch": ["arm64"],
+  "capabilities": {
+    "schedule": true
+  },
+  "jobs": [
+    {
+      "id": "snapshot",
+      "name": "CPU/RAM snapshot",
+      "schedule": "0 * * * *",
+      "timeout_seconds": 5
+    }
+  ],
+  "executable": "bin/mounvix-system-metrics",
+  "runtime_methods": ["plugin.runJob"]
+}

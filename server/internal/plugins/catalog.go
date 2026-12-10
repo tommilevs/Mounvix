@@ -169,6 +169,22 @@ func CatalogVerificationReady(keys []CatalogKey) bool {
 	return current != nil && next != nil && current.ID != next.ID && string(current.PublicKey) != string(next.PublicKey)
 }
 
+// ValidateCatalogIndex validates catalog JSON and package metadata without asserting trust.
+// This is intended for pre-merge CI only; installation still requires VerifyCatalog.
+func ValidateCatalogIndex(indexBytes []byte) error {
+	if len(indexBytes) == 0 || len(indexBytes) > maxCatalogIndexBytes {
+		return errors.New("catalog index size is invalid")
+	}
+	var catalog Catalog
+	if err := decodeSingleJSON(indexBytes, &catalog); err != nil {
+		return fmt.Errorf("decode catalog index: %w", err)
+	}
+	if err := catalog.validateAndMark(); err != nil {
+		return err
+	}
+	return nil
+}
+
 // VerifyCatalog verifies the detached Ed25519 signature over the exact index bytes
 // before decoding or validating the signed JSON document.
 func VerifyCatalog(indexBytes, signatureBytes []byte, keys []CatalogKey) (Catalog, error) {
@@ -586,7 +602,7 @@ func catalogArchEqual(left, right string) bool {
 
 func normalizeCatalogArch(arch string) string {
 	switch arch {
-	case "aarch64":
+	case "aarch64", "aarch64-3.10":
 		return "arm64"
 	case "x86_64":
 		return "amd64"

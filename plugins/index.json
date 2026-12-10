@@ -1,1 +1,20 @@
-{"plugins":[]}
+{
+  "plugins": [
+    {
+      "id": "system-metrics",
+      "name": "System Metrics",
+      "version": "0.1.0",
+      "min_app": "0.2.4",
+      "arch": ["aarch64"],
+      "assets": {
+        "ipk": {
+          "url": "https://raw.githubusercontent.com/tommilevs/Mounvix/main/plugins/system-metrics/0.1.0/mounvix-system-metrics_0.1.0_aarch64-3.10.ipk",
+          "size": 1252581,
+          "sha256": "6bac2bab013400f432e871a02028840a956885a78504e92f75babc066df41d66",
+          "arch": "aarch64-3.10"
+        }
+      },
+      "home": "https://github.com/tommilevs/Mounvix/tree/main/plugins/system-metrics"
+    }
+  ]
+}

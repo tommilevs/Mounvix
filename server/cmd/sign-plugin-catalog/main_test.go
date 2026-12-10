@@ -75,6 +75,39 @@ func TestRunWithKeysSignsAndVerifiesExactRawBytes(t *testing.T) {
 	}
 }
 
+func TestRunWithKeysValidatesUnsignedCatalogStructureWithoutTrustingIt(t *testing.T) {
+	validIndex := []byte(`{"plugins":[{"id":"demo","name":"Demo","version":"1.0.0","arch":["aarch64"],"assets":{"ipk":{"url":"https://raw.githubusercontent.com/tommilevs/Mounvix/main/plugins/demo/1.0.0/demo.ipk","size":10,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","arch":"aarch64"}}}]}`)
+	for _, tc := range []struct {
+		name    string
+		data    []byte
+		wantErr bool
+	}{
+		{name: "valid structure", data: validIndex},
+		{name: "untrusted asset URL", data: []byte(strings.Replace(string(validIndex), "https://raw.githubusercontent.com/tommilevs/Mounvix/main", "https://example.invalid", 1)), wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "index.json")
+			if err := os.WriteFile(path, tc.data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			err := runWithKeys([]string{"--validate-index", "--index", path}, plugins.ProductionCatalogKeys(), &stdout, &stderr)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("unsigned catalog structure with an untrusted URL was accepted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("validate unsigned catalog structure: %v; stderr=%s", err, stderr.String())
+			}
+			if !strings.Contains(stdout.String(), "signature not checked") {
+				t.Fatalf("validation output does not clearly state signature is unchecked: %q", stdout.String())
+			}
+		})
+	}
+}
+
 func TestRunWithKeysRejectsPEMWithUnexpectedPrefix(t *testing.T) {
 	currentPublic, currentPrivate, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
