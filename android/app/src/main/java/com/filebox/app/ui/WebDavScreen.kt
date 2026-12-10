@@ -49,6 +49,7 @@ import java.io.File
 import com.mounvix.app.data.feed.FeedProfile
 import com.mounvix.app.data.source.SftpHostKeyFingerprint
 import com.mounvix.app.data.source.WebDavServer
+import com.mounvix.app.data.source.WebDavCertificatePolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -68,7 +69,7 @@ fun WebDavScreen(
     }
     var user by rememberSaveable { mutableStateOf(prefs.getString("webdav_user", "admin") ?: "") }
     var pass by remember { mutableStateOf("") }
-    var trust by rememberSaveable { mutableStateOf(prefs.getBoolean("webdav_trust", true)) }
+    var trust by rememberSaveable { mutableStateOf(WebDavCertificatePolicy.trustAll(prefs)) }
     var err by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var smbHost by rememberSaveable { mutableStateOf(prefs.getString("smb_host", "192.168.160.2") ?: "") }
@@ -183,6 +184,11 @@ fun WebDavScreen(
                 Checkbox(checked = trust, onCheckedChange = { trust = it })
                 Text("Принимать самоподписанный сертификат")
             }
+            Text(
+                "По умолчанию сертификат проверяется. Включайте обход проверки только для доверенного сервера в контролируемой сети.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
             err?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Button(
                 enabled = !busy && credentialsLoaded,
@@ -190,7 +196,7 @@ fun WebDavScreen(
                     busy = true
                     err = null
                     val server = WebDavServer(
-                        baseUrl = url.trim(), user = user.trim(), password = pass, trustAll = true
+                        baseUrl = url.trim(), user = user.trim(), password = pass, trustAll = trust
                     )
                     scope.launch {
                         val ok = withContext(Dispatchers.IO) {

@@ -29,6 +29,7 @@ import com.mounvix.app.data.source.SmbServer
 import com.mounvix.app.data.source.SmbStorageSource
 import com.mounvix.app.data.source.StorageSource
 import com.mounvix.app.data.source.WebDavServer
+import com.mounvix.app.data.source.WebDavCertificatePolicy
 import com.mounvix.app.data.source.WebDavStorageSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -214,7 +215,7 @@ class MounvixViewModel(
             credentials.save(RemoteCredentialKeys.webDav(normalizedUrl, normalizedUser), "webdav_pass", password) { editor ->
                 editor.putString("webdav_url", normalizedUrl)
                     .putString("webdav_user", normalizedUser)
-                    .putBoolean("webdav_trust", trustAll)
+                WebDavCertificatePolicy.putChoice(editor, trustAll)
             }.getOrThrow()
             source = src
             _state.update { it.copy(treeUri = null, remoteMode = true, pathStack = emptyList(), selection = emptySet(), search = "", error = null) }
@@ -230,7 +231,7 @@ class MounvixViewModel(
         val url = prefs.getString("webdav_url", null) ?: return
         if (prefs.getString("last_tree_uri", null) != null) return
         val user = prefs.getString("webdav_user", "") ?: ""
-        val trust = prefs.getBoolean("webdav_trust", true)
+        val trust = WebDavCertificatePolicy.trustAll(prefs)
         scope.launch {
             val pass = loadWebDavPassword().getOrElse {
                 Log.w("MounvixWebDav", "stored credential unavailable: ${it::class.simpleName}")
@@ -776,7 +777,7 @@ class MounvixViewModel(
         val user = prefs.getString("webdav_user", "") ?: ""
         val pass = credentials.read(RemoteCredentialKeys.webDav(url, user), "webdav_pass")
             .getOrElse { return null }
-        val trust = prefs.getBoolean("webdav_trust", true)
+        val trust = WebDavCertificatePolicy.trustAll(prefs)
         return WebDavStorageSource(WebDavServer(baseUrl = treeId, user = user, password = pass, trustAll = trust))
     }
 

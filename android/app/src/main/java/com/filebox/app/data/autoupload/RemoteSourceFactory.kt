@@ -10,6 +10,7 @@ import com.mounvix.app.data.source.SmbServer
 import com.mounvix.app.data.source.SmbStorageSource
 import com.mounvix.app.data.source.StorageSource
 import com.mounvix.app.data.source.WebDavServer
+import com.mounvix.app.data.source.WebDavCertificatePolicy
 import com.mounvix.app.data.source.WebDavStorageSource
 import java.util.Locale
 
@@ -35,7 +36,7 @@ object RemoteSourceFactory {
                     baseUrl = url,
                     user = user,
                     password = password,
-                    trustAll = prefs.getBoolean("webdav_trust", true),
+                    trustAll = WebDavCertificatePolicy.trustAll(prefs),
                 )
             )
         }
@@ -118,7 +119,7 @@ object RemoteSourceFactory {
                         baseUrl = url,
                         user = user,
                         password = "",
-                        trustAll = prefs.getBoolean("webdav_trust", true),
+                        trustAll = WebDavCertificatePolicy.trustAll(prefs),
                     )
                 )
                 Triple(source, "webdav", user)
