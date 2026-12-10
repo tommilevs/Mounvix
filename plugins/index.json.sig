@@ -1,1 +1,1 @@
-{"key_id":"mounvix-catalog-2026-current","signature":"IHQ+vnDgoH0cVivmslLjwEvKoKR+xFqLxxbtUcaVSQn8EFzIE+1H9L4XRUqU/ee5X4AsUor7zGLzGiLrn9/zAA=="}
+{"key_id":"mounvix-catalog-2026-current","signature":"JD/pO6iK7Xm2HvtAq9rceFvPiIrC8FoQoBk8Lr+CZfZhDONMOQ1oyqAhHJ87o4sBK71Ss66t/Ko6g8G5VrsiAg=="}
