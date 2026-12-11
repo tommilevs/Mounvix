@@ -370,7 +370,7 @@ func TestNewLoadsPackagesFromConfiguredPluginDir(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(pkgDir, "bin", "demo"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	manifest := `{"id":"demo","name":"Demo","version":"1.0.0","api":1,"author":"test","description":"test plugin","executable":"bin/demo","runtime_methods":["plugin.runJob"],"capabilities":{"schedule":true},"jobs":[{"id":"sync","schedule":"0 * * * *","timeout_seconds":300}]}`
+	manifest := `{"id":"demo","name":"Demo","version":"1.0.0","api":1,"author":"test","description":"test plugin","executable":"bin/demo","runtime_methods":["plugin.runJob"],"capabilities":{"schedule":true},"jobs":[{"id":"sync","schedule":"0 14 20 11 *","timeout_seconds":300}]}`
 	if err := os.WriteFile(filepath.Join(pkgDir, "plugin.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -381,6 +381,11 @@ func TestNewLoadsPackagesFromConfiguredPluginDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := a.Close(); err != nil {
+			t.Errorf("App.Close() error = %v", err)
+		}
+	})
 	if _, ok := a.pluginReg.LookupSource("demo", plugins.SourcePackage); !ok {
 		t.Fatal("configured package plugin root was not loaded")
 	}
@@ -400,6 +405,42 @@ func TestNewLoadsPackagesFromConfiguredPluginDir(t *testing.T) {
 	}
 	if len(page.Items) != 1 || page.Items[0].JobID != "sync" {
 		t.Fatalf("scheduled jobs = %#v", page.Items)
+	}
+	journalData, err := os.ReadFile(filepath.Join(dataDir, "plugin-jobs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var journal struct {
+		Records []struct {
+			Record struct {
+				RunID string `json:"run_id"`
+			} `json:"record"`
+			Payload json.RawMessage `json:"payload"`
+		} `json:"records"`
+	}
+	if err := json.Unmarshal(journalData, &journal); err != nil {
+		t.Fatal(err)
+	}
+	var scheduledPayload struct {
+		Method string            `json:"method"`
+		Params map[string]string `json:"params"`
+	}
+	foundScheduledPayload := false
+	for _, entry := range journal.Records {
+		if entry.Record.RunID != page.Items[0].RunID {
+			continue
+		}
+		if err := json.Unmarshal(entry.Payload, &scheduledPayload); err != nil {
+			t.Fatalf("scheduled plugin job params must be a JSON object: %v", err)
+		}
+		foundScheduledPayload = true
+		break
+	}
+	if !foundScheduledPayload {
+		t.Fatalf("persisted scheduled record %q not found", page.Items[0].RunID)
+	}
+	if scheduledPayload.Method != "plugin.runJob" || scheduledPayload.Params["job_id"] != "sync" {
+		t.Fatalf("scheduled payload = %#v", scheduledPayload)
 	}
 	if err := a.setPluginEnabled("admin", "demo", false); err != nil {
 		t.Fatal(err)
@@ -438,9 +479,6 @@ func TestNewLoadsPackagesFromConfiguredPluginDir(t *testing.T) {
 	}
 	if !enabledIntent || !enabledResult || !disabledIntent || !disabledResult || !runIntent {
 		t.Fatalf("plugin operation audit incomplete: %+v", audit.Items)
-	}
-	if err := a.Close(); err != nil {
-		t.Fatal(err)
 	}
 }
 

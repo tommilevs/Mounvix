@@ -383,7 +383,10 @@ func (a *App) runPluginSchedulerOnce(ctx context.Context, now time.Time) error {
 				schedulerErr = errors.Join(schedulerErr, fmt.Errorf("encode plugin %s job %s: %w", plugin.ID, job.ID, err))
 				continue
 			}
-			payload, err := json.Marshal(map[string]any{"method": "plugin.runJob", "params": params})
+			payload, err := json.Marshal(struct {
+				Method string          `json:"method"`
+				Params json.RawMessage `json:"params"`
+			}{Method: "plugin.runJob", Params: json.RawMessage(params)})
 			if err != nil {
 				schedulerErr = errors.Join(schedulerErr, fmt.Errorf("encode plugin %s job %s payload: %w", plugin.ID, job.ID, err))
 				continue
