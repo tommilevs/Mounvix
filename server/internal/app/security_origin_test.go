@@ -68,6 +68,88 @@ func TestVideoPreviewWritesRequireSameOrigin(t *testing.T) {
 	}
 }
 
+func TestSameOriginMutationAllowsFetchMetadataOnlyWithoutOrigin(t *testing.T) {
+	a := &App{cfg: Config{PublicScheme: "https"}}
+	for _, tc := range []struct {
+		name       string
+		origins    []string
+		fetchSites []string
+		referers   []string
+		want       bool
+	}{
+		{name: "exact origin", origins: []string{"https://example.test"}, want: true},
+		{name: "missing origin with same-origin fetch site", fetchSites: []string{"same-origin"}, want: true},
+		{name: "missing origin without fetch site"},
+		{name: "missing origin with same-site fetch site", fetchSites: []string{"same-site"}},
+		{name: "missing origin with cross-site fetch site", fetchSites: []string{"cross-site"}},
+		{name: "missing origin with duplicate fetch site", fetchSites: []string{"same-origin", "same-origin"}},
+		{name: "missing origin ignores referer", referers: []string{"https://example.test/page"}},
+		{name: "foreign origin is not overridden", origins: []string{"https://evil.test"}, fetchSites: []string{"same-origin"}},
+		{name: "null origin is not overridden", origins: []string{"null"}, fetchSites: []string{"same-origin"}},
+		{name: "malformed origin is not overridden", origins: []string{"not-an-origin"}, fetchSites: []string{"same-origin"}},
+		{name: "duplicate origins are not overridden", origins: []string{"https://example.test", "https://evil.test"}, fetchSites: []string{"same-origin"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/plugins", nil)
+			for _, origin := range tc.origins {
+				req.Header.Add("Origin", origin)
+			}
+			for _, fetchSite := range tc.fetchSites {
+				req.Header.Add("Sec-Fetch-Site", fetchSite)
+			}
+			for _, referer := range tc.referers {
+				req.Header.Add("Referer", referer)
+			}
+			if got := a.sameOriginOrBrowserMutation(req); got != tc.want {
+				t.Fatalf("sameOriginOrBrowserMutation()=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMutationFetchMetadataDoesNotTrustForwardedHeaders(t *testing.T) {
+	a := &App{cfg: Config{PublicScheme: "https"}}
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/plugins", nil)
+	req.Header.Set("X-Forwarded-Host", "example.test")
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if a.sameOriginOrBrowserMutation(req) {
+		t.Fatal("forwarded headers alone allowed a mutation without Origin")
+	}
+}
+
+func TestMutationGuardUsesFetchMetadataOnlyForExistingOriginGuardedRoutes(t *testing.T) {
+	a := &App{cfg: Config{PublicScheme: "https"}}
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/v1/ai/describe"},
+		{http.MethodPut, "/api/v1/thumbs"},
+		{http.MethodPost, "/api/v1/thumbs/select"},
+		{http.MethodPost, "/plugins"},
+		{http.MethodPost, "/api/v1/plugins"},
+		{http.MethodPatch, "/api/v1/plugins/demo"},
+		{http.MethodPost, "/api/v1/rclone-jobs"},
+		{http.MethodPost, "/api/v1/rclone-jobs/run-1"},
+		{http.MethodPut, "/api/v1/plugin-installations/demo"},
+		{http.MethodPost, "/api/v1/plugin-installations"},
+		{http.MethodPost, "/api/v1/jobs/run-1/cancellations"},
+		{http.MethodPost, "/api/v1/notifications/event-1/read"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "http://example.test"+tc.path, nil)
+			req.Header.Set("Sec-Fetch-Site", "same-origin")
+			if !a.originRequestAllowed(req, tc.path) {
+				t.Fatal("same-origin Fetch Metadata without Origin was rejected")
+			}
+			req.Header.Set("Origin", "https://evil.test")
+			if a.originRequestAllowed(req, tc.path) {
+				t.Fatal("Fetch Metadata overrode a present foreign Origin")
+			}
+		})
+	}
+}
+
 func TestSameOriginBrowserReadRejectsDuplicateFallbackHeaders(t *testing.T) {
 	a := &App{cfg: Config{}}
 	for _, tc := range []struct {

@@ -615,21 +615,30 @@ func TestPluginJobCancellationAPIIsOriginGuardedAuditedAndIdempotent(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := func(origin string) *httptest.ResponseRecorder {
+	call := func(origin, fetchSite string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/jobs/"+job.RunID+"/cancellations", nil)
 		req.AddCookie(&http.Cookie{Name: cookieName, Value: admin})
 		if origin != "" {
 			req.Header.Set("Origin", origin)
 		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
+		}
 		rec := httptest.NewRecorder()
 		a.ServeHTTP(rec, req)
 		return rec
 	}
-	if got := call("http://evil.test").Code; got != http.StatusForbidden {
+	if got := call("http://evil.test", "same-origin").Code; got != http.StatusForbidden {
 		t.Fatalf("foreign-origin cancellation status=%d, want 403", got)
 	}
-	for attempt := 0; attempt < 2; attempt++ {
-		response := call("http://example.test")
+	if got := call("", "").Code; got != http.StatusForbidden {
+		t.Fatalf("missing-Origin cancellation status=%d, want 403", got)
+	}
+	for attempt, headers := range []struct{ origin, fetchSite string }{
+		{fetchSite: "same-origin"},
+		{origin: "http://example.test"},
+	} {
+		response := call(headers.origin, headers.fetchSite)
 		if response.Code != http.StatusOK {
 			t.Fatalf("cancel attempt %d status=%d body=%s", attempt+1, response.Code, response.Body.String())
 		}
@@ -770,6 +779,27 @@ func TestRcloneJobsAPIUsesAllowlistedRemotesAndIdempotency(t *testing.T) {
 	missingConfirmation := call(http.MethodPost, "/api/v1/rclone-jobs", "confirmation-key", `{"source_path":"daily","remote_name":"backup","destination_path":"archive"}`)
 	if missingConfirmation.Code != http.StatusBadRequest {
 		t.Fatalf("unconfirmed sync status=%d body=%s", missingConfirmation.Code, missingConfirmation.Body.String())
+	}
+	fetchMetadataRequest := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/rclone-jobs", strings.NewReader(`{"source_path":"daily","remote_name":"backup","destination_path":"archive"}`))
+	fetchMetadataRequest.AddCookie(&http.Cookie{Name: cookieName, Value: admin})
+	fetchMetadataRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	fetchMetadataRequest.Header.Set("Idempotency-Key", "fetch-metadata-confirmation-key")
+	fetchMetadataRequest.Header.Set("Content-Type", "application/json")
+	fetchMetadataResponse := httptest.NewRecorder()
+	a.ServeHTTP(fetchMetadataResponse, fetchMetadataRequest)
+	if fetchMetadataResponse.Code != http.StatusBadRequest {
+		t.Fatalf("Fetch Metadata unconfirmed sync status=%d body=%s", fetchMetadataResponse.Code, fetchMetadataResponse.Body.String())
+	}
+	foreignOriginRequest := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/rclone-jobs", strings.NewReader(`{"source_path":"daily","remote_name":"backup","destination_path":"archive"}`))
+	foreignOriginRequest.AddCookie(&http.Cookie{Name: cookieName, Value: admin})
+	foreignOriginRequest.Header.Set("Origin", "http://evil.test")
+	foreignOriginRequest.Header.Set("Sec-Fetch-Site", "same-origin")
+	foreignOriginRequest.Header.Set("Idempotency-Key", "foreign-origin-confirmation-key")
+	foreignOriginRequest.Header.Set("Content-Type", "application/json")
+	foreignOriginResponse := httptest.NewRecorder()
+	a.ServeHTTP(foreignOriginResponse, foreignOriginRequest)
+	if foreignOriginResponse.Code != http.StatusForbidden {
+		t.Fatalf("foreign-Origin rclone request with Fetch Metadata status=%d body=%s", foreignOriginResponse.Code, foreignOriginResponse.Body.String())
 	}
 	request := `{"source_path":"daily","remote_name":"backup","destination_path":"archive","confirmed":true}`
 	first := call(http.MethodPost, "/api/v1/rclone-jobs", "sync-key", request)
