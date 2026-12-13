@@ -30,6 +30,34 @@ data class SmbServer(
     val domain: String = "",
 )
 
+internal fun renameSmbPath(share: DiskShare, path: String, newName: String): Boolean {
+    val rel = path.trim('/')
+    val pathSegments = rel.split('/')
+    if (rel.isEmpty() || pathSegments.any { segment ->
+            segment.isEmpty() || segment == "." || segment == ".." || '\\' in segment
+        } || newName.isBlank() || newName == "." || newName == ".." ||
+        '/' in newName || '\\' in newName
+    ) {
+        return false
+    }
+
+    val parent = rel.substringBeforeLast('/', "")
+    val destination = if (parent.isEmpty()) newName else "$parent/$newName"
+    return try {
+        share.open(
+            rel,
+            EnumSet.of(AccessMask.DELETE),
+            EnumSet.noneOf(FileAttributes::class.java),
+            SMB2ShareAccess.ALL,
+            SMB2CreateDisposition.FILE_OPEN,
+            EnumSet.noneOf(SMB2CreateOptions::class.java),
+        ).use { entry -> entry.rename(destination, false) }
+        true
+    } catch (_: Exception) {
+        false
+    }
+}
+
 /**
  * SMB-источник: листинг/статы/создание/удаление/переименование и скачивание.
  * Соединение открывается на операцию и закрывается (просто и безопасно для телефона).
@@ -151,8 +179,7 @@ class SmbStorageSource(private val server: SmbServer) : StorageSource {
     }
 
     override fun rename(path: String, newName: String): Boolean = try {
-        // smbj 0.13 не даёт публичного rename у File/DiskShare — перенос отключён.
-        if (newName.isBlank()) false else false
+        withShare { share -> renameSmbPath(share, path, newName) }
     } catch (e: Exception) {
         false
     }

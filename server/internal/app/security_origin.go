@@ -23,11 +23,11 @@ func (a *App) routePath(path string) string {
 
 func (a *App) originRequestAllowed(r *http.Request, path string) bool {
 	if path == "/api/v1/ai/describe" && r.Method == http.MethodPost {
-		return a.sameOrigin(r)
+		return a.sameOriginOrBrowserMutation(r)
 	}
 	if path == "/api/v1/thumbs" && r.Method == http.MethodPut ||
 		path == "/api/v1/thumbs/select" && r.Method == http.MethodPost {
-		return a.sameOrigin(r)
+		return a.sameOriginOrBrowserMutation(r)
 	}
 	if path == "/api/v1/notifications" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		return a.sameOriginOrBrowserRead(r)
@@ -40,10 +40,10 @@ func (a *App) originRequestAllowed(r *http.Request, path string) bool {
 		path == "/api/v1/plugin-installations" || strings.HasPrefix(path, "/api/v1/plugin-installations/") ||
 		strings.HasPrefix(path, "/api/v1/jobs/")) &&
 		r.Method != http.MethodGet && r.Method != http.MethodHead {
-		return a.sameOrigin(r)
+		return a.sameOriginOrBrowserMutation(r)
 	}
 	if strings.HasPrefix(path, "/api/v1/notifications/") && r.Method == http.MethodPost && strings.HasSuffix(path, "/read") {
-		return a.sameOrigin(r)
+		return a.sameOriginOrBrowserMutation(r)
 	}
 	return true
 }
@@ -57,6 +57,14 @@ func (a *App) sameOriginOrBrowserRead(r *http.Request) bool {
 		return true
 	}
 	return a.sameOriginReferer(r)
+}
+
+func (a *App) sameOriginOrBrowserMutation(r *http.Request) bool {
+	if len(r.Header.Values("Origin")) != 0 {
+		return a.sameOrigin(r)
+	}
+	fetchSite := r.Header.Values("Sec-Fetch-Site")
+	return len(fetchSite) == 1 && fetchSite[0] == "same-origin"
 }
 
 func (a *App) sameOrigin(r *http.Request) bool {

@@ -236,19 +236,22 @@ func TestLegacyPluginMutationsRequireSameOrigin(t *testing.T) {
 	defer a.Close()
 	token := a.store.CreateSession("admin")
 	for _, tc := range []struct {
-		name   string
-		path   string
-		body   string
-		type_  string
-		origin string
-		want   int
+		name      string
+		path      string
+		body      string
+		type_     string
+		origin    string
+		fetchSite string
+		want      int
 	}{
 		{name: "api foreign origin", path: "/api/v1/plugins", body: `{"id":"missing","enabled":true}`, type_: "application/json", origin: "http://evil.test", want: http.StatusForbidden},
 		{name: "api missing origin", path: "/api/v1/plugins", body: `{"id":"missing","enabled":true}`, type_: "application/json", want: http.StatusForbidden},
 		{name: "api same origin reaches handler", path: "/api/v1/plugins", body: `{"id":"missing","enabled":true}`, type_: "application/json", origin: "http://example.test", want: http.StatusBadRequest},
+		{name: "api fetch metadata reaches handler", path: "/api/v1/plugins", body: `{"id":"missing","enabled":true}`, type_: "application/json", fetchSite: "same-origin", want: http.StatusBadRequest},
 		{name: "form foreign origin", path: "/plugins", body: "id=missing&enabled=1", type_: "application/x-www-form-urlencoded", origin: "http://evil.test", want: http.StatusForbidden},
 		{name: "form missing origin", path: "/plugins", body: "id=missing&enabled=1", type_: "application/x-www-form-urlencoded", want: http.StatusForbidden},
 		{name: "form same origin reaches handler", path: "/plugins", body: "id=missing&enabled=1", type_: "application/x-www-form-urlencoded", origin: "http://example.test", want: http.StatusOK},
+		{name: "form fetch metadata reaches handler", path: "/plugins", body: "id=missing&enabled=1", type_: "application/x-www-form-urlencoded", fetchSite: "same-origin", want: http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "http://example.test"+tc.path, strings.NewReader(tc.body))
@@ -257,12 +260,24 @@ func TestLegacyPluginMutationsRequireSameOrigin(t *testing.T) {
 			if tc.origin != "" {
 				req.Header.Set("Origin", tc.origin)
 			}
+			if tc.fetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
 			rec := httptest.NewRecorder()
 			a.ServeHTTP(rec, req)
 			if rec.Code != tc.want {
 				t.Fatalf("mutation status=%d want=%d body=%q", rec.Code, tc.want, rec.Body.String())
 			}
 		})
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/plugins", strings.NewReader(`{"id":"missing","enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec := httptest.NewRecorder()
+	a.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("valid Fetch Metadata without session status=%d want=%d body=%q", rec.Code, http.StatusUnauthorized, rec.Body.String())
 	}
 }
 
@@ -322,29 +337,35 @@ func TestNotificationsReadAPIIsIdempotentAndPerUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	postRead := func(eventID, token, origin string) *httptest.ResponseRecorder {
+	postRead := func(eventID, token, origin, fetchSite string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "http://example.test/api/v1/notifications/"+eventID+"/read", nil)
 		req.AddCookie(&http.Cookie{Name: cookieName, Value: token})
 		if origin != "" {
 			req.Header.Set("Origin", origin)
+		}
+		if fetchSite != "" {
+			req.Header.Set("Sec-Fetch-Site", fetchSite)
 		}
 		rec := httptest.NewRecorder()
 		a.ServeHTTP(rec, req)
 		return rec
 	}
 	adminToken := a.store.CreateSession("admin")
-	if rec := postRead(event.EventID, adminToken, "http://evil.test"); rec.Code != http.StatusForbidden {
+	if rec := postRead(event.EventID, adminToken, "http://evil.test", "same-origin"); rec.Code != http.StatusForbidden {
 		t.Fatalf("foreign-origin mark read status=%d body=%q", rec.Code, rec.Body.String())
 	}
-	if rec := postRead(event.EventID, adminToken, ""); rec.Code != http.StatusForbidden {
+	if rec := postRead(event.EventID, adminToken, "", ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("missing-Origin mark read status=%d body=%q", rec.Code, rec.Body.String())
 	}
+	if rec := postRead(event.EventID, adminToken, "", "same-origin"); rec.Code != http.StatusNoContent {
+		t.Fatalf("Fetch Metadata mark read status=%d body=%q", rec.Code, rec.Body.String())
+	}
 	for range 2 {
-		if rec := postRead(event.EventID, adminToken, "http://example.test"); rec.Code != http.StatusNoContent {
+		if rec := postRead(event.EventID, adminToken, "http://example.test", ""); rec.Code != http.StatusNoContent {
 			t.Fatalf("mark read status=%d body=%q", rec.Code, rec.Body.String())
 		}
 	}
-	if rec := postRead("unknown-event", adminToken, "http://example.test"); rec.Code != http.StatusNotFound {
+	if rec := postRead("unknown-event", adminToken, "http://example.test", ""); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown read status=%d body=%q", rec.Code, rec.Body.String())
 	}
 	getPage := func(token string) notificationAPIPage {

@@ -181,7 +181,7 @@ func (a *App) handlePluginsAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if r.Method != http.MethodGet && !a.sameOrigin(r) {
+	if r.Method != http.MethodGet && !a.sameOriginOrBrowserMutation(r) {
 		writePluginAPIError(w, http.StatusForbidden, "same_origin_required", "same-origin request required")
 		return
 	}
