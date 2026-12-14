@@ -21,7 +21,9 @@ import kotlinx.coroutines.InternalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -219,7 +221,7 @@ class AutouploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
-                    if (signal.isCanceled || stopRequested.get() || isStopped || !wifiGuard.isWifiConnected()) {
+                    if (stopRequested.get() || isStopped || isWifiLossDuringFailure(error, signal, wifiGuard)) {
                         outcome = if (stopRequested.get() || isStopped) "CANCELLED" else "WAITING_FOR_WIFI"
                         finalResult = if (outcome == "WAITING_FOR_WIFI") waitingResult(runNow) else Result.success()
                         break
@@ -312,7 +314,7 @@ class AutouploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
                     finalResult = if (outcome == "WAITING_FOR_WIFI") waitingResult(runNow) else Result.success()
                     break
                 } catch (error: Exception) {
-                    if (signal.isCanceled || stopRequested.get() || isStopped || !wifiGuard.isWifiConnected()) {
+                    if (stopRequested.get() || isStopped || isWifiLossDuringFailure(error, signal, wifiGuard)) {
                         outcome = if (stopRequested.get() || isStopped) "CANCELLED" else "WAITING_FOR_WIFI"
                         finalResult = if (outcome == "WAITING_FOR_WIFI") waitingResult(runNow) else Result.success()
                         break
@@ -382,6 +384,45 @@ class AutouploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
         }
     }
 
+    private suspend fun isWifiLossDuringFailure(
+        error: Exception,
+        signal: CancellationSignal,
+        wifiGuard: AutouploadNetworkGuard
+    ): Boolean {
+        if (signal.isCanceled) return true
+        val wifiConnected = wifiGuard.isWifiConnected()
+        if (signal.isCanceled || !wifiConnected) return true
+        if (error !is IOException) return false
+
+        // The socket may fail before Android delivers the default-network callback that cancels signal.
+        return awaitSignalCancellation(signal, WIFI_LOSS_CONFIRMATION_TIMEOUT_MS) ||
+            signal.isCanceled || !wifiGuard.isWifiConnected()
+    }
+
+    @OptIn(InternalCoroutinesApi::class)
+    private suspend fun awaitSignalCancellation(signal: CancellationSignal, timeoutMs: Long): Boolean {
+        if (signal.isCanceled) return true
+        val callbackDelivered = AtomicBoolean(false)
+        return try {
+            val cancelled = withTimeoutOrNull(timeoutMs) {
+                suspendCancellableCoroutine<Unit> { continuation ->
+                    fun resumeOnce() {
+                        if (!callbackDelivered.compareAndSet(false, true)) return
+                        val token = continuation.tryResume(Unit) ?: return
+                        continuation.completeResume(token)
+                    }
+                    signal.setOnCancelListener(CancellationSignal.OnCancelListener { resumeOnce() })
+                    if (signal.isCanceled) resumeOnce()
+                    continuation.invokeOnCancellation { signal.setOnCancelListener(null) }
+                }
+                true
+            } ?: false
+            cancelled || signal.isCanceled
+        } finally {
+            signal.setOnCancelListener(null)
+        }
+    }
+
     private suspend fun publishProgress(outcome: String, uploaded: Int, errors: Int) {
         setProgress(
             Data.Builder()
@@ -397,6 +438,7 @@ class AutouploadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker
         if (runNow) Result.retry() else Result.success()
 
     private companion object {
+        const val WIFI_LOSS_CONFIRMATION_TIMEOUT_MS = 2_000L
         const val PREFERENCES = "mounvix_prefs"
         const val ENABLED_KEY = "autoupload_enabled"
         const val TREE_KEY = "autoupload_tree"
