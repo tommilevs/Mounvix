@@ -448,7 +448,7 @@ fun WebDavScreen(
                     "Keenetic native WebDAV обычно …/webdav/. Простой режим не требует установленного Mounvix.",
                 style = MaterialTheme.typography.bodySmall
             )
-            Text("Доступы: Mounvix по умолчанию admin / 1234567890 (смените в панели сервера).",
+            Text("Доступы: используйте учётные данные, выданные администратором Mounvix. Новый сервер создаёт случайный пароль администратора; замените его в панели.",
                 style = MaterialTheme.typography.bodySmall)
 
             FeedProfileSection(

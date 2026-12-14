@@ -37,6 +37,7 @@ import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.SocketException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -219,6 +220,77 @@ class AutouploadWorkerTest {
 
         runWorker()
         assertEquals("durable receipt prevents another upload after recovered success", 2, source.uploadedPaths.size)
+    }
+
+    @Test
+    fun socketFailureBeforeLateWifiCallbackDoesNotRecordFailureAttempt() = runBlocking {
+        val file = entry("wifi-loss-race", "wifi-loss-race.jpg")
+        reader = FakeMetadataReader { listOf(file) }
+        source.uploadAction = { _, _, _, _, _ ->
+            // The socket fails before ConnectivityManager reports Wi-Fi loss to its callback.
+            wifi.scheduleDisconnectAfterNextWifiCheck = true
+            throw SocketException("Wi-Fi disconnected during upload")
+        }
+
+        val startedAt = System.nanoTime()
+        val run = async(Dispatchers.IO) { runWorker(runNow = true) }
+        assertTrue(wifi.disconnectScheduled.await(5, TimeUnit.SECONDS))
+        wifi.allowDisconnect.countDown()
+        val (_, result) = run.await()
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+        wifi.disconnectThread?.join(TimeUnit.SECONDS.toMillis(1))
+
+        assertTrue("network callback should wake the worker before its 2s timeout; elapsed=${elapsedMs}ms", elapsedMs < 1_500L)
+        assertNull("Wi-Fi loss must not create a failed-upload attempt", attempt(file))
+        assertNull(receipt(file))
+        assertEquals("WAITING_FOR_WIFI", runState().outcome)
+        assertEquals(0, runState().errorCount)
+        assertTrue(result is ListenableWorker.Result.Retry)
+    }
+
+    @Test
+    fun socketFailureWithWifiStillConnectedRecordsFailureAfterGracePeriod() = runBlocking {
+        val file = entry("wifi-stays-connected", "wifi-stays-connected.jpg")
+        reader = FakeMetadataReader { listOf(file) }
+        source.uploadAction = { _, _, _, _, _ -> throw SocketException("server reset with Wi-Fi active") }
+
+        val (_, result) = runWorker(runNow = true)
+
+        val failedAttempt = requireNotNull(attempt(file))
+        assertEquals("SocketException", failedAttempt.safeErrorClass)
+        assertEquals(1, failedAttempt.attemptCount)
+        assertNull(receipt(file))
+        assertEquals("ERROR", runState().outcome)
+        assertEquals(1, runState().errorCount)
+        assertTrue(result is ListenableWorker.Result.Success)
+    }
+
+    @Test
+    fun workManagerStopDuringWifiLossConfirmationDoesNotRecordFailureAttempt() = runBlocking {
+        val file = entry("wifi-loss-stop", "wifi-loss-stop.jpg")
+        reader = FakeMetadataReader { listOf(file) }
+        source.uploadAction = { _, _, _, _, _ ->
+            wifi.scheduleDisconnectAfterNextWifiCheck = true
+            throw SocketException("Wi-Fi disconnected during upload")
+        }
+        val worker = buildWorker()
+        val job = async(Dispatchers.IO) { worker.doWork() }
+
+        assertTrue(wifi.disconnectScheduled.await(5, TimeUnit.SECONDS))
+        worker.onStopped()
+        job.cancel(CancellationException("WorkManager stopped while awaiting Wi-Fi loss"))
+        wifi.allowDisconnect.countDown()
+        try {
+            job.await()
+        } catch (_: CancellationException) {
+            // WorkManager may cancel its future while the worker is cleaning up.
+        }
+        wifi.disconnectThread?.join(TimeUnit.SECONDS.toMillis(1))
+
+        assertNull(attempt(file))
+        assertNull(receipt(file))
+        assertEquals("CANCELLED", runState().outcome)
+        assertEquals(0, runState().errorCount)
     }
 
     @Test
@@ -542,11 +614,29 @@ class AutouploadWorkerTest {
         override fun entries(treeUri: Uri): Sequence<SafEntry> = snapshots(scanCount++).asSequence()
     }
 
-    private class FakeWifiGuard(var connected: Boolean = true) : AutouploadNetworkGuard {
+    private class FakeWifiGuard(@Volatile var connected: Boolean = true) : AutouploadNetworkGuard {
         var monitoredSignal: CancellationSignal? = null
         var closeCalls = 0
+        var scheduleDisconnectAfterNextWifiCheck = false
+        var disconnectThread: Thread? = null
+        val disconnectScheduled = CountDownLatch(1)
+        val allowDisconnect = CountDownLatch(1)
 
-        override fun isWifiConnected(): Boolean = connected
+        override fun isWifiConnected(): Boolean {
+            val snapshot = connected
+            if (scheduleDisconnectAfterNextWifiCheck) {
+                scheduleDisconnectAfterNextWifiCheck = false
+                val signal = monitoredSignal
+                disconnectThread = Thread {
+                    if (allowDisconnect.await(5, TimeUnit.SECONDS)) {
+                        connected = false
+                        signal?.cancel()
+                    }
+                }.also { it.start() }
+                disconnectScheduled.countDown()
+            }
+            return snapshot
+        }
 
         override fun monitorDisconnect(signal: CancellationSignal): AutoCloseable {
             monitoredSignal = signal
