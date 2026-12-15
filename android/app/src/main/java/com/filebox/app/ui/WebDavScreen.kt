@@ -20,6 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -343,8 +344,17 @@ fun WebDavScreen(
             transfers.takeLast(5).forEach { t ->
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(t.name + " — " + t.state, style = MaterialTheme.typography.bodySmall)
-                    val p = if (t.total > 0) (t.done.toFloat() / t.total.toFloat()).coerceIn(0f, 1f) else 0f
-                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                    if (t.total > 0) {
+                        val p = (t.done.toFloat() / t.total.toFloat()).coerceIn(0f, 1f)
+                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (viewModel.isTransferCancellable(t.id)) {
+                        TextButton(onClick = { viewModel.cancelTransfer(t.id) }) {
+                            Text("Отменить передачу")
+                        }
+                    }
                 }
             }
             Button(onClick = { viewModel.uploadTestFile() }, modifier = Modifier.fillMaxWidth()) {

@@ -48,6 +48,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -61,6 +62,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +90,7 @@ fun ExplorerScreen(viewModel: MounvixViewModel, onOpenGallery: () -> Unit = {}) 
     val context = LocalContext.current
     val state by viewModel.state.collectAsState()
     val aiState by viewModel.aiState.collectAsState()
+    val transfers by viewModel.transfers.collectAsState()
     var dialog by remember { mutableStateOf<ExplorerDialog?>(null) }
     var sortMenu by remember { mutableStateOf(false) }
     var searchField by remember { mutableStateOf("") }
@@ -109,6 +112,19 @@ fun ExplorerScreen(viewModel: MounvixViewModel, onOpenGallery: () -> Unit = {}) 
     }
 
     val onPick: () -> Unit = { pickTree.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)) }
+    var uploadTargetPath by rememberSaveable { mutableStateOf("") }
+    val pickUpload = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val targetPath = uploadTargetPath
+        uploadTargetPath = ""
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+                // The selected URI remains readable for this foreground transfer when persistence is unsupported.
+            }
+            viewModel.uploadSelectedFile(uri, targetPath)
+        }
+    }
 
     fun closeSearch() {
         showSearch = false
@@ -188,18 +204,28 @@ fun ExplorerScreen(viewModel: MounvixViewModel, onOpenGallery: () -> Unit = {}) 
         },
         bottomBar = {
             if (state.hasSource) {
-                Surface(tonalElevation = 4.dp) {
-                    when {
-                        state.isSelecting -> SelectionBar(viewModel = viewModel, state = state, onDialog = { dialog = it })
-                        state.clipboard != null -> ClipboardBar(
-                            viewModel = viewModel,
-                            count = state.clipboard!!.paths.size,
-                            cut = state.clipboard!!.cut
-                        )
-                        else -> CreateBar(
-                            onNewFolder = { dialog = ExplorerDialog.NewFolder },
-                            onNewFile = { dialog = ExplorerDialog.NewFile }
-                        )
+                Column {
+                    transfers.filter { viewModel.isTransferCancellable(it.id) }.forEach { transfer ->
+                        ManualUploadProgress(transfer) { viewModel.cancelTransfer(transfer.id) }
+                    }
+                    Surface(tonalElevation = 4.dp) {
+                        when {
+                            state.isSelecting -> SelectionBar(viewModel = viewModel, state = state, onDialog = { dialog = it })
+                            state.clipboard != null -> ClipboardBar(
+                                viewModel = viewModel,
+                                count = state.clipboard!!.paths.size,
+                                cut = state.clipboard!!.cut
+                            )
+                            else -> CreateBar(
+                                showUpload = state.remoteMode,
+                                onUpload = {
+                                    uploadTargetPath = state.currentPath
+                                    pickUpload.launch(arrayOf("*/*"))
+                                },
+                                onNewFolder = { dialog = ExplorerDialog.NewFolder },
+                                onNewFile = { dialog = ExplorerDialog.NewFile },
+                            )
+                        }
                     }
                 }
             }
@@ -398,7 +424,39 @@ private fun ClipboardBar(viewModel: MounvixViewModel, count: Int, cut: Boolean) 
 }
 
 @Composable
-private fun CreateBar(onNewFolder: () -> Unit, onNewFile: () -> Unit) {
+private fun ManualUploadProgress(item: TransferItem, onCancel: () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = item.name + " — " + item.state,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton(onClick = onCancel) { Text("Отменить передачу") }
+        }
+        if (item.total > 0) {
+            val progress = (item.done.toFloat() / item.total.toFloat()).coerceIn(0f, 1f)
+            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+        } else {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun CreateBar(
+    showUpload: Boolean,
+    onUpload: () -> Unit,
+    onNewFolder: () -> Unit,
+    onNewFile: () -> Unit,
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -406,6 +464,7 @@ private fun CreateBar(onNewFolder: () -> Unit, onNewFile: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Spacer(Modifier.weight(1f))
+        if (showUpload) TextButton(onClick = onUpload) { Text("Загрузить") }
         TextButton(onClick = onNewFolder) { Text("Новая папка") }
         TextButton(onClick = onNewFile) { Text("Новый файл") }
     }

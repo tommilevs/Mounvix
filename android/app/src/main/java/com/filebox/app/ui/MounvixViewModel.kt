@@ -4,7 +4,10 @@ import android.content.Context
 import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.core.content.FileProvider
@@ -45,7 +48,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class MounvixViewModel(
     private val appContext: Context,
@@ -96,6 +106,9 @@ class MounvixViewModel(
     private val _recentsUi = MutableStateFlow(RecentsUi())
     private val _galleryUi = MutableStateFlow(GalleryUi())
     private val _transfers = MutableStateFlow<List<TransferItem>>(emptyList())
+    private val transferIds = AtomicLong(System.currentTimeMillis())
+    private data class ActiveManualUpload(val signal: CancellationSignal, var committing: Boolean = false)
+    private val activeUploads = ConcurrentHashMap<Long, ActiveManualUpload>()
     private val _aiState = MutableStateFlow<AiState?>(null)
     val aiState: StateFlow<AiState?> = _aiState.asStateFlow()
     val transfers: StateFlow<List<TransferItem>> = _transfers.asStateFlow()
@@ -1119,10 +1132,13 @@ class MounvixViewModel(
             val name = "mounvix-test-" + stamp + ".txt"
             val tmp = File(appContext.cacheDir, name)
             tmp.writeText("Mounvix upload test " + stamp)
-            val id = stamp
+            val id = transferIds.incrementAndGet()
             _transfers.update { it + TransferItem(id, name, tmp.length(), 0, "идёт") }
+            val targetPath = _state.value.currentPath.let { path ->
+                if (path.isBlank()) name else "$path/$name"
+            }
             val ok = try {
-                src.upload(tmp, name) { done, total ->
+                src.upload(tmp, targetPath) { done, total ->
                     _transfers.update { list ->
                         list.map { if (it.id == id) it.copy(done = done, total = total) else it }
                     }
@@ -1139,6 +1155,258 @@ class MounvixViewModel(
         }
         return true
     }
+    /** True while a manual transfer is still accepting cancellation before remote finalization. */
+    fun isTransferCancellable(id: Long): Boolean {
+        val upload = activeUploads[id] ?: return false
+        return synchronized(upload) { !upload.committing }
+    }
+
+    /** Cancel a currently streaming manual upload by its transfer row id. */
+    fun cancelTransfer(id: Long): Boolean {
+        val upload = activeUploads[id] ?: return false
+        return synchronized(upload) {
+            if (upload.committing) return@synchronized false
+            upload.signal.cancel()
+            true
+        }
+    }
+
+    /** Upload one SAF-selected document to the remote folder captured when its picker was opened. */
+    fun uploadSelectedFile(uri: Uri, destinationDirectory: String): Boolean {
+        val src = source ?: return false
+        if (!_state.value.remoteMode) return false
+
+        val fallbackName = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "upload"
+        val id = transferIds.incrementAndGet()
+        val signal = CancellationSignal()
+        val activeUpload = ActiveManualUpload(signal)
+        activeUploads[id] = activeUpload
+        _transfers.update { it + TransferItem(id, fallbackName, 0L, 0L, "подготовка") }
+
+        scope.launch {
+            var name = fallbackName
+            var stagedFile: File? = null
+            var temporaryRemotePath: String? = null
+            var terminalState: String? = null
+            var terminalMessage: String? = null
+            try {
+                signal.throwIfCanceled()
+                val document = queryUploadDocumentInfo(uri)
+                name = document.name
+                val invalidName = FileNameRules.validate(name)
+                if (invalidName != null) throw IllegalArgumentException(invalidName)
+
+                val directory = destinationDirectory.trim('/')
+                val finalPath = childPath(directory, name)
+                _transfers.update { list ->
+                    list.map { item -> if (item.id == id) item.copy(name = name, total = document.size ?: 0L) else item }
+                }
+                if (src.exists(finalPath)) throw FileAlreadyExistsException(finalPath)
+                signal.throwIfCanceled()
+
+                val stagingName = ".mounvix-upload-${UUID.randomUUID()}.part"
+                val uploadPath = childPath(directory, stagingName)
+                temporaryRemotePath = uploadPath
+                val contentLength: Long
+                if (document.size != null) {
+                    contentLength = document.size
+                    val input = appContext.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Не удалось открыть выбранный файл")
+                    _transfers.update { list ->
+                        list.map { item -> if (item.id == id) item.copy(total = contentLength, done = 0L, state = "идёт") else item }
+                    }
+                    input.use { stream ->
+                        signal.throwIfCanceled()
+                        uploadInputStream(id, stream, contentLength, uploadPath, src, signal)
+                    }
+                } else {
+                    val staged = stageUnknownLengthDocument(uri, signal, id)
+                    stagedFile = staged
+                    contentLength = staged.length()
+                    _transfers.update { list ->
+                        list.map { item -> if (item.id == id) item.copy(total = contentLength, done = 0L, state = "идёт") else item }
+                    }
+                    FileInputStream(staged).use { stream ->
+                        signal.throwIfCanceled()
+                        uploadInputStream(id, stream, contentLength, uploadPath, src, signal)
+                    }
+                }
+                signal.throwIfCanceled()
+                _transfers.update { list ->
+                    list.map { item -> if (item.id == id) item.copy(state = "завершение") else item }
+                }
+                synchronized(activeUpload) {
+                    signal.throwIfCanceled()
+                    activeUpload.committing = true
+                }
+                if (!src.rename(uploadPath, name)) {
+                    if (src.exists(finalPath)) throw FileAlreadyExistsException(finalPath)
+                    throw IOException("Не удалось завершить загрузку")
+                }
+                temporaryRemotePath = null
+                terminalState = "готово"
+                terminalMessage = "Загружено: $name"
+                if (_state.value.currentPath.trim('/') == directory) refresh()
+            } catch (_: OperationCanceledException) {
+                terminalState = "отменено"
+                terminalMessage = "Загрузка отменена: $name"
+            } catch (cancelled: CancellationException) {
+                signal.cancel()
+                terminalState = "отменено"
+                terminalMessage = "Загрузка отменена: $name"
+                throw cancelled
+            } catch (_: FileAlreadyExistsException) {
+                terminalState = "конфликт"
+                terminalMessage = "«$name» уже существует в этой папке"
+            } catch (invalid: IllegalArgumentException) {
+                terminalState = "ошибка"
+                terminalMessage = invalid.message ?: "Недопустимое имя файла"
+            } catch (error: Exception) {
+                Log.w("MounvixUpload", "manual upload failed: ${error.javaClass.simpleName}")
+                terminalState = "ошибка"
+                terminalMessage = "Не удалось загрузить «$name»"
+            } finally {
+                signal.setOnCancelListener(null)
+                temporaryRemotePath?.let { path ->
+                    val cleanupConfirmed = runCatching { src.delete(path) }.getOrDefault(false)
+                    if (!cleanupConfirmed) {
+                        Log.w("MounvixUpload", "temporary remote cleanup could not be confirmed")
+                        terminalState = "ошибка очистки"
+                        terminalMessage = "Не удалось подтвердить очистку временного файла загрузки"
+                    }
+                }
+                stagedFile?.let { file ->
+                    if (file.exists() && !file.delete() && file.exists()) {
+                        Log.w("MounvixUpload", "temporary local cleanup failed")
+                        terminalState = "ошибка очистки"
+                        terminalMessage = "Не удалось очистить временный файл загрузки"
+                    }
+                }
+                runCatching {
+                    appContext.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                activeUploads.remove(id, activeUpload)
+                _transfers.update { list ->
+                    list.map { item ->
+                        if (item.id == id) item.copy(name = name, state = terminalState ?: "ошибка") else item
+                    }
+                }
+                terminalMessage?.let(::showToast)
+            }
+        }
+        return true
+    }
+
+    private fun uploadInputStream(
+        id: Long,
+        input: java.io.InputStream,
+        contentLength: Long,
+        uploadPath: String,
+        src: StorageSource,
+        signal: CancellationSignal,
+    ) {
+        src.uploadCancellable(input, contentLength, uploadPath, signal) { done, total ->
+            _transfers.update { list ->
+                list.map { item ->
+                    if (item.id == id) item.copy(done = done, total = total, state = "идёт") else item
+                }
+            }
+        }
+    }
+
+    private data class UploadDocumentInfo(val name: String, val size: Long?)
+
+    private fun queryUploadDocumentInfo(uri: Uri): UploadDocumentInfo {
+        var name: String? = null
+        var size: Long? = null
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameColumn >= 0 && !cursor.isNull(nameColumn)) name = cursor.getString(nameColumn)
+                    val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) size = cursor.getLong(sizeColumn)
+                }
+            }
+        }
+        val resolvedName = name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: throw IOException("Не удалось определить имя файла")
+        var fileSize = size?.takeIf { it >= 0L }
+        if (fileSize == null) {
+            fileSize = runCatching {
+                appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull()?.takeIf { it >= 0L }
+        }
+        if (fileSize == null && uri.scheme == "file") {
+            fileSize = uri.path?.let { File(it).length() }
+        }
+        return UploadDocumentInfo(resolvedName, fileSize)
+    }
+
+    private fun stageUnknownLengthDocument(uri: Uri, signal: CancellationSignal, transferId: Long): File {
+        val staged = File.createTempFile("mounvix-upload-", ".part", appContext.cacheDir)
+        var input: java.io.InputStream? = null
+        var output: FileOutputStream? = null
+        var complete = false
+        try {
+            val sourceStream = appContext.contentResolver.openInputStream(uri)
+                ?: throw IOException("Не удалось открыть выбранный файл")
+            input = sourceStream
+            val destination = FileOutputStream(staged)
+            output = destination
+            signal.setOnCancelListener {
+                runCatching { sourceStream.close() }
+                runCatching { destination.close() }
+            }
+            sourceStream.use { source ->
+                destination.use { target ->
+                    val buffer = ByteArray(64 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        signal.throwIfCanceled()
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        if (count == 0) continue
+                        target.write(buffer, 0, count)
+                        copied += count
+                        _transfers.update { list ->
+                            list.map { item -> if (item.id == transferId) item.copy(done = copied, total = 0L, state = "подготовка") else item }
+                        }
+                    }
+                    target.flush()
+                }
+            }
+            signal.throwIfCanceled()
+            complete = true
+            return staged
+        } catch (cancelled: OperationCanceledException) {
+            throw cancelled
+        } catch (error: IOException) {
+            if (signal.isCanceled) throw OperationCanceledException("Upload cancelled")
+            throw error
+        } finally {
+            signal.setOnCancelListener(null)
+            runCatching { input?.close() }
+            runCatching { output?.close() }
+            if (!complete && staged.exists() && !staged.delete() && staged.exists()) {
+                Log.w("MounvixUpload", "temporary local cleanup failed")
+                throw IOException("Не удалось удалить временный файл загрузки")
+            }
+        }
+    }
+
+    private fun childPath(directory: String, name: String): String {
+        val parent = directory.trim('/')
+        return if (parent.isEmpty()) name else "$parent/$name"
+    }
+
     // ---------- AI ----------
 
     fun clearAiState() {
@@ -1175,6 +1443,12 @@ class MounvixViewModel(
         return true
     }
     override fun onCleared() {
+        activeUploads.values.forEach { upload ->
+            synchronized(upload) {
+                if (!upload.committing) runCatching { upload.signal.cancel() }
+            }
+        }
+        activeUploads.clear()
         scope.cancel()
         super.onCleared()
     }
