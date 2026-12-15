@@ -3,6 +3,8 @@ package com.mounvix.app.ui
 import android.content.Context
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import com.mounvix.app.data.model.FileEntry
+import com.mounvix.app.data.model.FileType
 import com.mounvix.app.data.source.WebDavServer
 import com.mounvix.app.data.source.WebDavStorageSource
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,6 +18,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -182,6 +185,24 @@ class MounvixViewModelCreateTest {
         assertEquals(1, server.requestCount)
         assertEquals("PROPFIND", server.takeRequest().method)
         assertEquals("«occupied» уже существует в этой папке", viewModel.state.value.toast)
+    }
+
+    @Test
+    fun uploadTestFileTargetsCurrentlyBrowsedNestedFolder() = runTest(ioDispatcher) {
+        viewModel.navigateInto(FileEntry(name = "nested", path = "nested", type = FileType.FOLDER))
+        runCurrent()
+        assertEquals("PROPFIND", takeRequests(1).single().method)
+
+        assertTrue(viewModel.uploadTestFile())
+        runCurrent()
+
+        val requests = takeRequests(2)
+        val transfer = viewModel.transfers.value.single()
+        val upload = requests.single { it.method == "PUT" }
+        val expectedBody = "Mounvix upload test ${transfer.name.removePrefix("mounvix-test-").removeSuffix(".txt")}"
+        assertEquals("/dav/share/nested/${transfer.name}", upload.path)
+        assertEquals(expectedBody, upload.body.readUtf8())
+        assertEquals("готово", transfer.state)
     }
 
     private fun takeRequests(count: Int): List<RecordedRequest> = (0 until count).map { index ->
