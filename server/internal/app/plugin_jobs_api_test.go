@@ -261,6 +261,29 @@ func TestPackageInstallAPIQueuesExactVerifiedCatalogVersionAndDeduplicates(t *te
 	case <-time.After(2 * time.Second):
 		t.Fatal("queued package job did not reach installer")
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		page, err := a.jobStore.ListAfter(context.Background(), 0, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		finished := false
+		for _, run := range page.Items {
+			if run.RunID == firstBody.Job.RunID {
+				if run.Status == plugins.JobStatusFailed {
+					t.Fatalf("package install failed: %s", run.Summary)
+				}
+				finished = run.Status == plugins.JobStatusSucceeded
+			}
+		}
+		if finished {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("package install did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	changed := call("2.0.0", "install-demo-1")
 	if changed.Code != http.StatusConflict || !bytes.Contains(changed.Body.Bytes(), []byte("idempotency_conflict")) {
 		t.Fatalf("reused key with changed request status=%d body=%s", changed.Code, changed.Body.String())
