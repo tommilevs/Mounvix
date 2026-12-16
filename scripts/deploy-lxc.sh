@@ -89,7 +89,8 @@ ssh_pve "pct exec $CTID -- cp -p /etc/mounvix/config.json '$BACKUP_DIR/config.js
 ssh_pve "pct exec $CTID -- cp -p /usr/bin/mounvix-server '$BACKUP_DIR/mounvix-server'"
 ssh_pve "pct exec $CTID -- cp -p /lib/systemd/system/mounvix.service '$BACKUP_DIR/mounvix.service'"
 ssh_pve "pct exec $CTID -- cp -p '$REMOTE_OLD' '$BACKUP_DIR/rollback.deb'"
-ssh_pve "pct exec $CTID -- sh -c 'umask 077; cd \"$MOUNVIX_DATA_DIR\" && tar -czf \"$BACKUP_DIR/data-dir.tar.gz\" . && gzip -t \"$BACKUP_DIR/data-dir.tar.gz\"'"
+# The owner-deferred bootstrap secret is deliberately excluded: it must not be read or copied.
+ssh_pve "pct exec $CTID -- sh -c 'umask 077; cd \"$MOUNVIX_DATA_DIR\" && tar --exclude=./admin-bootstrap-password -czf \"$BACKUP_DIR/data-dir.tar.gz\" . && gzip -t \"$BACKUP_DIR/data-dir.tar.gz\"'"
 DATA_BACKUP_SHA="$(ssh_pve "pct exec $CTID -- sha256sum '$BACKUP_DIR/data-dir.tar.gz' | awk '{print \$1}'")"
 ssh_pve "pct exec $CTID -- sh -c 'umask 077; sha256sum \"$BACKUP_DIR/data-dir.tar.gz\" > \"$BACKUP_DIR/data-dir.tar.gz.sha256\"'"
 ssh_pve "pct exec $CTID -- sh -c 'printf \"%s\\n\" \"$CONFIG_SHA\" > \"$BACKUP_DIR/config.sha256\"'"
