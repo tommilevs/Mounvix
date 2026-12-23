@@ -463,10 +463,10 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/logout", a.handleLogout)
 	a.mux.HandleFunc("/", a.requireAuth(a.handleDashboard))
 	a.mux.HandleFunc("/folders", a.requireAuth(a.handleFolders))
-	a.mux.HandleFunc("/users", a.requireAuth(a.handleUsers))
+	a.mux.HandleFunc("/users", a.requireAdmin(a.handleUsers))
 	a.mux.HandleFunc("/settings", a.requireAuth(a.handleSettings))
-	a.mux.HandleFunc("/logs", a.requireAuth(a.handleLogs))
-	a.mux.HandleFunc("/stats", a.requireAuth(a.handleStats))
+	a.mux.HandleFunc("/logs", a.requireAdmin(a.handleLogs))
+	a.mux.HandleFunc("/stats", a.requireAdmin(a.handleStats))
 	a.mux.HandleFunc("/dav/", a.handleDAV)
 	a.mux.HandleFunc("/media", a.requireAuth(a.handleMediaPage))
 	a.mux.HandleFunc("/api/v1/media/capabilities", a.handleMediaCapabilities)
@@ -548,6 +548,17 @@ func (a *App) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
+}
+
+func (a *App) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	return a.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		u, ok := a.cookieUser(r)
+		if !ok || !u.IsAdmin() {
+			http.Error(w, "admin required", http.StatusForbidden)
+			return
+		}
+		next(w, r)
+	})
 }
 
 func (a *App) basicUser(r *http.Request) (*User, bool) {
