@@ -119,11 +119,19 @@ func (a *App) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	v := a.viewFor(r)
 	v.Title = a.T("overview")
 	cfg := a.configSnapshot()
-	v.RootsCount = len(cfg.Roots)
-	v.UsersCount = len(a.store.Users())
-	v.Sessions = a.store.SessionCount()
-	v.AuditCount = a.store.AuditCount()
-	v.Audit = a.store.AuditTail(8)
+	if v.User.IsAdmin() {
+		v.RootsCount = len(cfg.Roots)
+		v.UsersCount = len(a.store.Users())
+		v.Sessions = a.store.SessionCount()
+		v.AuditCount = a.store.AuditCount()
+		v.Audit = a.store.AuditTail(8)
+	} else {
+		for _, root := range cfg.Roots {
+			if a.userPerm(v.User, root.Name) != "" {
+				v.RootsCount++
+			}
+		}
+	}
 	a.render(w, "dashboard.html", v)
 }
 
@@ -326,8 +334,8 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <button class="sidebar-close" id="nav-close" type="button" aria-label="{{T "close_menu"}}"><span aria-hidden="true">×</span></button>
 </div>
 <nav class="primary-nav" id="primary-nav" aria-label="{{T "nav_label"}}">
-<a class="nav-link" data-nav-link href="{{route "/"}}">{{T "nav_overview"}}</a><a class="nav-link" data-nav-link href="{{route "/folders"}}">{{T "nav_folders"}}</a><a class="nav-link" data-nav-link href="{{route "/users"}}">{{T "nav_users"}}</a>
-<a class="nav-link" data-nav-link href="{{route "/shares"}}">{{T "nav_shares"}}</a><a class="nav-link" data-nav-link href="{{route "/media"}}">{{T "nav_media"}}</a><a class="nav-link" data-nav-link href="{{route "/backup"}}">{{T "nav_backup"}}</a><a class="nav-link" data-nav-link href="{{route "/registrations"}}">{{T "nav_regs"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/plugins"}}">{{T "nav_plugins"}}</a><a class="nav-link" data-nav-link href="{{route "/notifications"}}" data-notifications-api="{{route "/api/v1/notifications"}}" data-notifications-ws="{{route "/api/v1/notifications/ws"}}">{{T "nav_notifications"}}{{if gt (unreadCount .User) 0}} <span class="unread-badge" aria-label="{{unreadCount .User}} unread">{{unreadCount .User}}</span>{{end}}</a>{{end}}<a class="nav-link" data-nav-link href="{{route "/ai"}}">{{T "nav_ai"}}</a><a class="nav-link" data-nav-link href="{{route "/settings"}}">{{T "nav_settings"}}</a><a class="nav-link" data-nav-link href="{{route "/logs"}}">{{T "nav_logs"}}</a><a class="nav-link" data-nav-link href="{{route "/stats"}}">{{T "nav_stats"}}</a>
+<a class="nav-link" data-nav-link href="{{route "/"}}">{{T "nav_overview"}}</a><a class="nav-link" data-nav-link href="{{route "/folders"}}">{{T "nav_folders"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/users"}}">{{T "nav_users"}}</a>{{end}}
+<a class="nav-link" data-nav-link href="{{route "/shares"}}">{{T "nav_shares"}}</a><a class="nav-link" data-nav-link href="{{route "/media"}}">{{T "nav_media"}}</a><a class="nav-link" data-nav-link href="{{route "/backup"}}">{{T "nav_backup"}}</a><a class="nav-link" data-nav-link href="{{route "/registrations"}}">{{T "nav_regs"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/plugins"}}">{{T "nav_plugins"}}</a><a class="nav-link" data-nav-link href="{{route "/notifications"}}" data-notifications-api="{{route "/api/v1/notifications"}}" data-notifications-ws="{{route "/api/v1/notifications/ws"}}">{{T "nav_notifications"}}{{if gt (unreadCount .User) 0}} <span class="unread-badge" aria-label="{{unreadCount .User}} unread">{{unreadCount .User}}</span>{{end}}</a>{{end}}<a class="nav-link" data-nav-link href="{{route "/ai"}}">{{T "nav_ai"}}</a><a class="nav-link" data-nav-link href="{{route "/settings"}}">{{T "nav_settings"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/logs"}}">{{T "nav_logs"}}</a>{{end}}{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/stats"}}">{{T "nav_stats"}}</a>{{end}}
 </nav>
 <div class="sidebar-footer"><form method="post" action="{{route "/logout"}}"><button>{{T "logout"}}</button></form></div>
 </aside>{{end}}
@@ -346,12 +354,12 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="card"><div class="muted">{{T "version"}}</div><div class="big">{{.Version}}</div></div>
 <div class="card"><div class="muted">{{T "uptime"}}</div><div class="big">{{.Uptime}}</div></div>
 <div class="card"><div class="muted">{{T "roots"}}</div><div class="big">{{.RootsCount}}</div></div>
-<div class="card"><div class="muted">{{T "users"}}</div><div class="big">{{.UsersCount}}</div></div>
-<div class="card"><div class="muted">{{T "sessions"}}</div><div class="big">{{.Sessions}}</div></div>
+{{if .User.IsAdmin}}<div class="card"><div class="muted">{{T "users"}}</div><div class="big">{{.UsersCount}}</div></div>
+<div class="card"><div class="muted">{{T "sessions"}}</div><div class="big">{{.Sessions}}</div></div>{{end}}
 </div>
-<h2>{{T "audit"}}</h2>
+{{if .User.IsAdmin}}<h2>{{T "audit"}}</h2>
 <div class="table-wrap"><table><tr><th>{{T "time"}}</th><th>{{T "username"}}</th><th>{{T "action"}}</th><th>{{T "info"}}</th></tr>
-{{range .Audit}}<tr><td>{{fmtTime .At}}</td><td>{{.User}}</td><td>{{.Act}}</td><td>{{.Info}}</td></tr>{{end}}</table></div>
+{{range .Audit}}<tr><td>{{fmtTime .At}}</td><td>{{.User}}</td><td>{{.Act}}</td><td>{{.Info}}</td></tr>{{end}}</table></div>{{end}}
 {{template "foot.html" .}}{{end}}
 
 {{define "folders.html"}}{{template "head.html" .}}
@@ -393,7 +401,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "settings.html"}}{{template "head.html" .}}
 <h1>{{T "settings"}}</h1>
-<p class="muted">{{T "settings_note"}}</p>
+{{if .User.IsAdmin}}<p class="muted">{{T "settings_note"}}</p>{{end}}
 <form method="post" action="{{route "/settings"}}" class="row">
 <input type="hidden" name="action" value="lang">
 <label>{{T "lang"}}
@@ -426,10 +434,9 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <button>{{T "save"}}</button>
 </form>
 </section>
-{{end}}
 <div class="table-wrap"><table><tr><th>{{T "name"}}</th><th>{{T "path"}}</th><th>{{T "readonly"}}</th></tr>
 {{range .Cfg.Roots}}<tr><td>{{.Name}}</td><td>{{.Path}}</td><td>{{if .ReadOnly}}yes{{else}}no{{end}}</td></tr>{{end}}</table></div>
-<p class="muted">config: {{.CfgPath}}</p>
+<p class="muted">config: {{.CfgPath}}</p>{{end}}
 {{template "foot.html" .}}{{end}}
 
 {{define "logs.html"}}{{template "head.html" .}}
