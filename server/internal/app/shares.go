@@ -18,6 +18,7 @@ import (
 )
 
 type sharesView struct {
+	CSRF string
 	Title   string
 	Lang    string
 	User    *User
@@ -141,7 +142,7 @@ func (a *App) handleSharesPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = a.tmpl.ExecuteTemplate(w, "shares.html", &sharesView{
 		Title: "Шары", Lang: cfg.Lang, Version: version.Version,
-		User: u, Cfg: cfg, Roots: roots, Shares: a.userShares(u),
+		User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg, Roots: roots, Shares: a.userShares(u),
 	})
 }
 

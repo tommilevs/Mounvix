@@ -22,6 +22,7 @@ type mediaEntry struct {
 }
 
 type mediaView struct {
+	CSRF string
 	Title   string
 	Lang    string
 	User    *User
@@ -155,7 +156,7 @@ func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.configSnapshot()
-	v := &mediaView{Title: "Медиа", Lang: cfg.Lang, User: u, Cfg: cfg, Version: version.Version}
+	v := &mediaView{Title: "Медиа", Lang: cfg.Lang, User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg, Version: version.Version}
 	rootName := r.URL.Query().Get("root")
 	if rootName == "" && len(cfg.Roots) > 0 {
 		rootName = cfg.Roots[0].Name

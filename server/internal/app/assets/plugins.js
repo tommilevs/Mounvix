@@ -13,8 +13,17 @@
     if (className) node.className = className;
     return node;
   };
+  const csrfHeaders = (url, method, headers = {}) => {
+    const result = new Headers(headers);
+    const token = document.querySelector('meta[name="mounvix-csrf"]')?.content;
+    if (token && !['GET', 'HEAD', 'OPTIONS'].includes(method) && new URL(url, window.location.href).origin === window.location.origin) {
+      result.set('X-CSRF-Token', token);
+    }
+    return result;
+  };
   const request = async (url, options = {}) => {
-    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...options });
+    const headers = csrfHeaders(url, (options.method || 'GET').toUpperCase(), options.headers);
+    const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...options, headers });
     if (!response.ok) {
       let message = 'Запрос не выполнен.';
       try { const body = await response.json(); message = body.error?.message || body.summary || message; } catch (_) { /* Keep generic message. */ }
@@ -85,7 +94,7 @@
         try {
           const response = await fetch(`${installationsAPI}/${encodeURIComponent(item.id)}`, {
             method: 'DELETE', credentials: 'same-origin', cache: 'no-store',
-            headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey() },
+            headers: csrfHeaders(`${installationsAPI}/${encodeURIComponent(item.id)}`, 'DELETE', { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey() }),
             body: JSON.stringify({ confirmed_legacy_fallback: confirmed }),
           });
           if (response.status === 204) {

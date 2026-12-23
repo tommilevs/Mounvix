@@ -180,7 +180,10 @@
       readButton.disabled = true;
       try {
         const url = `${apiURL}/${encodeURIComponent(readButton.dataset.readEvent)}/read`;
-        const response = await fetch(url, { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+        const headers = new Headers();
+        const token = document.querySelector('meta[name="mounvix-csrf"]')?.content;
+        if (token && new URL(url, window.location.href).origin === window.location.origin) headers.set('X-CSRF-Token', token);
+        const response = await fetch(url, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers });
         if (!response.ok && response.status !== 204) throw new Error('Не удалось отметить уведомление.');
         readButton.closest('[data-event-id]')?.classList.add('is-read');
         readButton.remove();

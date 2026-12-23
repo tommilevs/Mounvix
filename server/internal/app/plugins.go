@@ -38,6 +38,7 @@ type legacyPluginAPIView struct {
 }
 
 type pluginsView struct {
+	CSRF string
 	Title                  string
 	Lang                   string
 	User                   *User
@@ -103,7 +104,7 @@ func (a *App) handlePluginsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.configSnapshot()
-	v := &pluginsView{Title: "Плагины", Lang: cfg.Lang, Version: version.Version, User: u, Cfg: cfg, RcloneSourceConfigured: strings.TrimSpace(cfg.RcloneSourceRoot) != ""}
+	v := &pluginsView{Title: "Плагины", Lang: cfg.Lang, Version: version.Version, User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg, RcloneSourceConfigured: strings.TrimSpace(cfg.RcloneSourceRoot) != ""}
 	if r.Method == http.MethodPost {
 		_ = r.ParseForm()
 		if r.PostFormValue("action") == "rclone_sync" {

@@ -65,6 +65,7 @@ type permRoot struct {
 }
 
 type view struct {
+	CSRF       string
 	Title      string
 	User       *User
 	Cfg        Config
@@ -96,6 +97,7 @@ func (a *App) viewFor(r *http.Request) *view {
 	cfg := a.configSnapshot()
 	return &view{
 		User:    u,
+		CSRF:    a.browserCSRFToken(r),
 		Cfg:     cfg,
 		CfgPath: a.cfgPath,
 		Version: version.Version,
@@ -325,7 +327,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "head.html"}}<!doctype html>
 <html lang="{{.Lang}}" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Mounvix — {{.Title}}</title><script src="{{route "/theme.js"}}"></script><link rel="stylesheet" href="{{route "/style.css"}}"></head><body class="panel-page">
+{{if .CSRF}}<meta name="mounvix-csrf" content="{{.CSRF}}">{{end}}<title>Mounvix — {{.Title}}</title><script src="{{route "/theme.js"}}"></script><link rel="stylesheet" href="{{route "/style.css"}}"></head><body class="panel-page">
 <a class="skip-link" href="#main-content">{{T "skip_content"}}</a>
 <div class="app-shell">
 {{if .User}}<aside class="sidebar" id="sidebar" data-open="false">
@@ -337,7 +339,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <a class="nav-link" data-nav-link href="{{route "/"}}">{{T "nav_overview"}}</a><a class="nav-link" data-nav-link href="{{route "/folders"}}">{{T "nav_folders"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/users"}}">{{T "nav_users"}}</a>{{end}}
 <a class="nav-link" data-nav-link href="{{route "/shares"}}">{{T "nav_shares"}}</a><a class="nav-link" data-nav-link href="{{route "/media"}}">{{T "nav_media"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/backup"}}">{{T "nav_backup"}}</a>{{end}}<a class="nav-link" data-nav-link href="{{route "/registrations"}}">{{T "nav_regs"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/plugins"}}">{{T "nav_plugins"}}</a><a class="nav-link" data-nav-link href="{{route "/notifications"}}" data-notifications-api="{{route "/api/v1/notifications"}}" data-notifications-ws="{{route "/api/v1/notifications/ws"}}">{{T "nav_notifications"}}{{if gt (unreadCount .User) 0}} <span class="unread-badge" aria-label="{{unreadCount .User}} unread">{{unreadCount .User}}</span>{{end}}</a>{{end}}<a class="nav-link" data-nav-link href="{{route "/ai"}}">{{T "nav_ai"}}</a><a class="nav-link" data-nav-link href="{{route "/settings"}}">{{T "nav_settings"}}</a>{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/logs"}}">{{T "nav_logs"}}</a>{{end}}{{if .User.IsAdmin}}<a class="nav-link" data-nav-link href="{{route "/stats"}}">{{T "nav_stats"}}</a>{{end}}
 </nav>
-<div class="sidebar-footer"><form method="post" action="{{route "/logout"}}"><button>{{T "logout"}}</button></form></div>
+<div class="sidebar-footer"><form method="post" action="{{route "/logout"}}"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><button>{{T "logout"}}</button></form></div>
 </aside>{{end}}
 <div class="main-shell{{if not .User}} main-shell--public{{end}}">
 <header class="topbar">
@@ -370,7 +372,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "users.html"}}{{template "head.html" .}}
 <h1>{{T "users"}}</h1>
-<form method="post" action="{{route "/users"}}" class="row">
+<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="create">
 <input name="username" placeholder="{{T "username"}}">
 <input type="password" name="password" placeholder="{{T "password"}}">
@@ -380,12 +382,12 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{range $u := .Users}}
 <section class="card">
 <h3>{{$u.Name}} <span class="muted">{{$u.Role}}{{if $u.Disabled}} · disabled{{end}}</span></h3>
-<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="action" value="reset">
+<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="reset">
 <input type="hidden" name="username" value="{{$u.Name}}">
 <input type="password" name="newpass" placeholder="{{T "new_password"}}"><button>{{T "reset"}}</button></form>
-<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="action" value="toggle">
+<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="toggle">
 <input type="hidden" name="username" value="{{$u.Name}}"><button>{{T "disable"}}</button></form>
-<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="action" value="acl">
+<form method="post" action="{{route "/users"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="acl">
 <input type="hidden" name="username" value="{{$u.Name}}">
 {{range $root := $.Cfg.Roots}}<label>{{$root.Name}}
 <select name="acl__{{$u.Name}}__{{$root.Name}}">
@@ -402,7 +404,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{define "settings.html"}}{{template "head.html" .}}
 <h1>{{T "settings"}}</h1>
 {{if .User.IsAdmin}}<p class="muted">{{T "settings_note"}}</p>{{end}}
-<form method="post" action="{{route "/settings"}}" class="row">
+<form method="post" action="{{route "/settings"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="lang">
 <label>{{T "lang"}}
 <select name="lang"><option value="ru" {{if eq .Lang "ru"}}selected{{end}}>Русский</option>
@@ -412,7 +414,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{if .User.IsAdmin}}
 <section class="card">
 <h2>{{T "feeds_title"}}</h2>
-<form method="post" action="{{route "/settings"}}">
+<form method="post" action="{{route "/settings"}}"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="feeds">
 <label><input type="checkbox" name="feeds_enabled" value="true" {{if .Cfg.Feeds.Enabled}}checked{{end}}> {{T "feeds_enable"}}</label>
 <div class="row"><label>{{T "feeds_roots"}}
@@ -457,7 +459,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "shares.html"}}{{template "head.html" .}}
 <h1>Шары</h1>
-<form method="post" action="{{route "/shares"}}" class="row">
+<form method="post" action="{{route "/shares"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="create">
 <select name="root">{{range .Roots}}<option value="{{.Name}}">{{.Name}} ({{.Path}})</option>{{end}}</select>
 <input name="path" placeholder="путь (например, Photos)" style="min-width:220px">
@@ -469,7 +471,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="table-wrap"><table><tr><th>Ссылка</th><th>Путь</th><th>Истекает</th><th>Пароль</th><th></th></tr>
 {{range .Shares}}<tr><td><a href="{{route "/s"}}/{{.Token}}" target="_blank">{{route "/s"}}/{{.Token}}</a></td>
 <td>{{.Root}}/{{.Path}}</td><td>{{fmtTime .ExpiresAt}}</td><td>{{if .PasswordHash}}да{{else}}нет{{end}}</td>
-<td><form method="post" action="{{route "/shares"}}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="token" value="{{.Token}}"><button>Отозвать</button></form></td></tr>
+<td><form method="post" action="{{route "/shares"}}"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="token" value="{{.Token}}"><button>Отозвать</button></form></td></tr>
 {{end}}</table></div>
 {{template "foot.html" .}}{{end}}
 
@@ -495,7 +497,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "backup.html"}}{{template "head.html" .}}
 <h1>Бэкап</h1>
-<form method="post" action="{{route "/backup"}}" class="row">
+<form method="post" action="{{route "/backup"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="create">
 <input name="name" placeholder="Название" required>
 <input name="source" placeholder="Исходная папка (сервер)" required style="min-width:240px">
@@ -514,9 +516,9 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <td>{{if .LastRun.IsZero}}—{{else}}{{fmtTime .LastRun}}{{end}}
 {{with index $.Reports .ID}}<br><span class="muted">файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{len .Errors}}</span>{{end}}</td>
 <td>
-<form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="action" value="run"><input type="hidden" name="id" value="{{.ID}}"><button>Запустить</button></form>
-<form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{.ID}}"><button>Удалить</button></form>
-<form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="action" value="restore"><input type="hidden" name="id" value="{{.ID}}"><input name="dest" placeholder="куда восстановить" style="width:150px"><button>Восстановить</button></form>
+<form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="run"><input type="hidden" name="id" value="{{.ID}}"><button>Запустить</button></form>
+<form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{.ID}}"><button>Удалить</button></form>
+<form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="restore"><input type="hidden" name="id" value="{{.ID}}"><input name="dest" placeholder="куда восстановить" style="width:150px"><button>Восстановить</button></form>
 </td></tr>{{end}}</table></div>
 {{template "foot.html" .}}{{end}}
 
@@ -538,8 +540,8 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{if .Pending}}
 <div class="table-wrap"><table><tr><th>Логин</th><th>Создана</th><th></th></tr>
 {{range .Pending}}<tr><td>{{.Name}}</td><td>{{fmtTime .CreatedAt}}</td><td>
-<form method="post" action="{{route "/registrations"}}" style="display:inline"><input type="hidden" name="action" value="approve"><input type="hidden" name="id" value="{{.ID}}"><button>Принять</button></form>
-<form method="post" action="{{route "/registrations"}}" style="display:inline"><input type="hidden" name="action" value="reject"><input type="hidden" name="id" value="{{.ID}}"><button>Отклонить</button></form>
+<form method="post" action="{{route "/registrations"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="approve"><input type="hidden" name="id" value="{{.ID}}"><button>Принять</button></form>
+<form method="post" action="{{route "/registrations"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="reject"><input type="hidden" name="id" value="{{.ID}}"><button>Отклонить</button></form>
 </td></tr>{{end}}</table></div>
 {{else}}<p class="muted">Заявок нет.</p>{{end}}
 {{template "foot.html" .}}{{end}}
@@ -560,7 +562,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="table-wrap"><table><tr><th>Плагин</th><th>Версия</th><th>Источник</th><th>Доступен</th><th>Включён</th><th>Действие</th></tr>
 {{range .Plugins}}<tr><td>{{.Name}}<br><span class="muted">{{.Description}}</span></td><td>{{.Version}}</td><td>{{.Source}}</td>
 <td>{{if .Available}}да{{else}}нет{{end}}</td><td>{{if .Enabled}}да{{else}}нет{{end}}</td>
-<td>{{if .Available}}<form method="post" action="{{route "/plugins"}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}"><button>{{if .Enabled}}Выключить{{else}}Включить{{end}}</button></form>{{end}}</td></tr>{{end}}</table></div>
+<td>{{if .Available}}<form method="post" action="{{route "/plugins"}}"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="enabled" value="{{if .Enabled}}0{{else}}1{{end}}"><button>{{if .Enabled}}Выключить{{else}}Включить{{end}}</button></form>{{end}}</td></tr>{{end}}</table></div>
 </section>
 <section class="card" aria-labelledby="pages-heading"><h2 id="pages-heading">Страницы плагинов</h2>
 {{range .PageLinks}}<div class="plugin-page-card"><h3>{{.PluginName}} · {{.PageName}}</h3><iframe class="plugin-page-frame" title="{{.PluginName}} — {{.PageName}}" src="{{.URL}}" sandbox loading="lazy" referrerpolicy="no-referrer"></iframe></div>{{else}}<p class="muted">У включённых пакетных плагинов нет статических страниц.</p>{{end}}
@@ -600,7 +602,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{if .Msg}}<p>{{.Msg}}</p>{{end}}
 {{if .Err}}<p class="err">{{.Err}}</p>{{end}}
 <h2>Бэкенд (OpenAI-совместимый)</h2>
-<form method="post" action="{{route "/ai"}}" class="row">
+<form method="post" action="{{route "/ai"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="save">
 <input name="base_url" value="{{.Cfg.AIBaseURL}}" placeholder="http://host:8080" style="min-width:240px">
 <input name="model" value="{{.Cfg.AIModel}}" placeholder="model id" style="min-width:220px">
@@ -609,7 +611,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 </form>
 <p class="muted">Ключ хранится в config.json; пусто — без авторизации.</p>
 <h2>Распознать изображение</h2>
-<form method="post" action="{{route "/ai"}}" class="row">
+<form method="post" action="{{route "/ai"}}" class="row"><input type="hidden" name="_csrf" value="{{$.CSRF}}">
 <input type="hidden" name="action" value="describe">
 <select name="root">{{range .Cfg.Roots}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select>
 <input name="path" placeholder="путь к файлу (например, test.png)" style="min-width:260px">

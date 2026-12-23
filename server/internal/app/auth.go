@@ -26,7 +26,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 		a.renderLogin(w, "Неверный логин или пароль", http.StatusUnauthorized, next)
 		return
 	}
-	tok := a.store.CreateSession(u.Name)
+	tok := a.store.CreateBrowserSession(u.Name)
+	if tok == "" {
+		http.Error(w, "could not create session", http.StatusInternalServerError)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    tok,

@@ -14,6 +14,7 @@ import (
 )
 
 type notificationsView struct {
+	CSRF string
 	Title       string
 	Lang        string
 	Version     string
@@ -37,7 +38,7 @@ func (a *App) handleNotificationsPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.configSnapshot()
-	view := &notificationsView{Title: "Уведомления", Lang: cfg.Lang, Version: version.Version, User: user, Events: []plugins.NotificationEvent{}}
+	view := &notificationsView{Title: "Уведомления", Lang: cfg.Lang, Version: version.Version, User: user, CSRF: a.browserCSRFToken(r), Events: []plugins.NotificationEvent{}}
 	if a.notifications == nil {
 		view.Err = "История уведомлений временно недоступна; сохранённые данные оставлены для диагностики."
 	} else {
