@@ -12,6 +12,7 @@ import (
 )
 
 type backupView struct {
+	CSRF string
 	Title   string
 	Lang    string
 	User    *User
@@ -95,7 +96,7 @@ func (a *App) handleBackupPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = a.tmpl.ExecuteTemplate(w, "backup.html", &backupView{
 		Title: "Бэкап", Lang: cfg.Lang, Version: version.Version,
-		User: u, Cfg: cfg, Jobs: a.backups.List(), Reports: reports,
+		User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg, Jobs: a.backups.List(), Reports: reports,
 	})
 }
 

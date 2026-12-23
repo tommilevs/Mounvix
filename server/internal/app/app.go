@@ -426,6 +426,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "same-origin request required", http.StatusForbidden)
 		return
 	}
+	if !a.browserCSRFAllowed(w, r, path) {
+		http.Error(w, "CSRF token required", http.StatusForbidden)
+		return
+	}
 	a.mux.ServeHTTP(w, r)
 }
 

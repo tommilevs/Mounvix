@@ -214,7 +214,7 @@ func TestPanelLoginFlow(t *testing.T) {
 	defer srv.Close()
 
 	jar, _ := cookiejar.New(nil)
-	c := &http.Client{Jar: jar}
+	c := &http.Client{Jar: jar, Transport: csrfTestTransport{}}
 
 	resp, err := c.Get(srv.URL + "/login")
 	if err != nil {
@@ -331,7 +331,7 @@ func TestSettingsLangSwitch(t *testing.T) {
 	srv := httptest.NewServer(a)
 	defer srv.Close()
 	jar, _ := cookiejar.New(nil)
-	c := &http.Client{Jar: jar}
+	c := &http.Client{Jar: jar, Transport: csrfTestTransport{}}
 	if resp, err := c.PostForm(srv.URL+"/login", url.Values{"username": {"admin"}, "password": {testAdminPassword}}); err == nil {
 		resp.Body.Close()
 	}

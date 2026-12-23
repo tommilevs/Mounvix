@@ -42,8 +42,9 @@ type AuditEntry struct {
 }
 
 type session struct {
-	User string
-	Exp  time.Time
+	User    string
+	Exp     time.Time
+	Browser bool
 }
 
 // Store — JSON-хранилище пользователей/сессий и аудит-лог.
@@ -373,13 +374,21 @@ func (s *Store) AddUserHash(name, hash, role string) error {
 }
 
 func (s *Store) CreateSession(name string) string {
+	return s.createSession(name, false)
+}
+
+func (s *Store) CreateBrowserSession(name string) string {
+	return s.createSession(name, true)
+}
+
+func (s *Store) createSession(name string, browser bool) string {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return ""
 	}
 	tok := hex.EncodeToString(b)
 	s.mu.Lock()
-	s.sessions[tok] = session{User: name, Exp: time.Now().Add(12 * time.Hour)}
+	s.sessions[tok] = session{User: name, Exp: time.Now().Add(12 * time.Hour), Browser: browser}
 	s.mu.Unlock()
 	return tok
 }
@@ -393,6 +402,13 @@ func (s *Store) SessionUser(tok string) (string, bool) {
 		return "", false
 	}
 	return sess.User, true
+}
+
+func (s *Store) IsBrowserSession(tok string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[tok]
+	return ok && time.Now().Before(sess.Exp) && sess.Browser
 }
 
 func (s *Store) DropSession(tok string) {

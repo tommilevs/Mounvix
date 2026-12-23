@@ -17,6 +17,7 @@ import (
 var errAIDescribeForbidden = errors.New("forbidden")
 
 type aiView struct {
+	CSRF string
 	Title   string
 	Lang    string
 	User    *User
@@ -77,7 +78,7 @@ func (a *App) handleAIPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := a.configSnapshot()
-	v := &aiView{Title: "AI", Lang: cfg.Lang, Version: version.Version, User: u, Cfg: cfg}
+	v := &aiView{Title: "AI", Lang: cfg.Lang, Version: version.Version, User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg}
 	if r.Method == http.MethodPost {
 		_ = r.ParseForm()
 		switch r.PostFormValue("action") {

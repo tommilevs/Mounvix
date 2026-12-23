@@ -127,6 +127,7 @@ func (r *RegStore) saveLocked() error {
 }
 
 type registerView struct {
+	CSRF string
 	Title   string
 	Lang    string
 	Version string
@@ -155,6 +156,7 @@ func (a *App) handleRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 type regsView struct {
+	CSRF string
 	Title   string
 	Lang    string
 	Version string
@@ -173,7 +175,7 @@ func (a *App) handleRegistrations(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	v := &regsView{Title: "Заявки", Lang: a.configSnapshot().Lang, Version: versionOf(), User: u}
+	v := &regsView{Title: "Заявки", Lang: a.configSnapshot().Lang, Version: versionOf(), User: u, CSRF: a.browserCSRFToken(r)}
 	if r.Method == http.MethodPost {
 		_ = r.ParseForm()
 		id := r.PostFormValue("id")

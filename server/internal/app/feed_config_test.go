@@ -98,7 +98,7 @@ func feedLoginClient(t *testing.T, srv *httptest.Server, username, password stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := &http.Client{Jar: jar}
+	client := &http.Client{Jar: jar, Transport: csrfTestTransport{}}
 	resp, err := client.PostForm(srv.URL+"/login", url.Values{"username": {username}, "password": {password}})
 	if err != nil {
 		t.Fatalf("login %q: %v", username, err)
