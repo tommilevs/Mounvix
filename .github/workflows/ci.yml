@@ -48,6 +48,12 @@ jobs:
             go run ./cmd/sign-plugin-catalog --verify --index ../plugins/index.json --signature ../plugins/index.json.sig
           fi
 
+      - name: Bounded isolated concurrent request fixture
+        working-directory: server
+        env:
+          MOUNVIX_LOAD_TEST: '1'
+        run: go test -race -v -run '^TestConcurrentIsolatedRequests$' -count=1 -timeout=120s ./internal/app
+
   android:
     name: Android tests, lint, and debug build
     runs-on: ubuntu-24.04
