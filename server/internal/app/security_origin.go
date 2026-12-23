@@ -22,6 +22,9 @@ func (a *App) routePath(path string) string {
 }
 
 func (a *App) originRequestAllowed(r *http.Request, path string) bool {
+	if !isSafeMethod(r.Method) && browserMutationRoute(path) && !a.browserMutationContextAllowed(r) {
+		return false
+	}
 	if path == "/api/v1/ai/describe" && r.Method == http.MethodPost {
 		return a.sameOriginOrBrowserMutation(r)
 	}
@@ -44,6 +47,31 @@ func (a *App) originRequestAllowed(r *http.Request, path string) bool {
 	}
 	if strings.HasPrefix(path, "/api/v1/notifications/") && r.Method == http.MethodPost && strings.HasSuffix(path, "/read") {
 		return a.sameOriginOrBrowserMutation(r)
+	}
+	return true
+}
+
+// Cover browser-originated mutations on panel and JSON endpoints even when a
+// legacy non-browser client can omit browser metadata. Existing strict routes
+// below still require exact Origin or same-origin Fetch Metadata.
+func browserMutationRoute(path string) bool {
+	switch path {
+	case "/login", "/register", "/logout", "/users", "/settings", "/registrations", "/backup", "/shares", "/ai", "/plugins":
+		return true
+	}
+	return strings.HasPrefix(path, "/api/v1/") || strings.HasPrefix(path, "/plugins/")
+}
+
+func (a *App) browserMutationContextAllowed(r *http.Request) bool {
+	// Neither a cross-site nor a same-site sibling is a trusted origin.
+	if sites := r.Header.Values("Sec-Fetch-Site"); len(sites) != 0 && (len(sites) != 1 || sites[0] != "same-origin") {
+		return false
+	}
+	if len(r.Header.Values("Origin")) != 0 && !a.sameOrigin(r) {
+		return false
+	}
+	if len(r.Header.Values("Referer")) != 0 && !a.sameOriginReferer(r) {
+		return false
 	}
 	return true
 }

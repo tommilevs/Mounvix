@@ -41,6 +41,11 @@ func (a *App) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	if c, err := r.Cookie(cookieName); err == nil {
 		if name, ok := a.store.SessionUser(c.Value); ok {
 			a.store.Audit(name, "logout", r.RemoteAddr)
