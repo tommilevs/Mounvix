@@ -431,6 +431,9 @@ func (s *Store) SessionCount() int {
 }
 
 func (s *Store) Audit(who, act, info string) {
+	if act == "share_revoke" {
+		info = "link revoked"
+	}
 	e := AuditEntry{At: time.Now(), User: who, Act: act, Info: info}
 	s.mu.Lock()
 	s.audit = append(s.audit, e)
@@ -453,6 +456,11 @@ func (s *Store) AuditTail(n int) []AuditEntry {
 	}
 	out := make([]AuditEntry, n)
 	copy(out, s.audit[len(s.audit)-n:])
+	for i := range out {
+		if out[i].Act == "share_revoke" {
+			out[i].Info = "link revoked"
+		}
+	}
 	return out
 }
 

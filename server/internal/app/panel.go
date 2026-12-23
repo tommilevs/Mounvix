@@ -24,6 +24,7 @@ func stringsRU() map[string]string {
 		"info": "Информация", "stats": "Статистика", "total_users": "Пользователей",
 		"total_roots": "Папок", "total_sessions": "Активных сессий", "audit_events": "Событий аудита",
 		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
+		"diag_title": "Диагностика HTTP", "diag_note": "Ограниченный журнал ошибок, медленных запросов и изменений; только обезличенные данные. История сбрасывается при рестарте.", "diag_level": "Уровень", "diag_subsystem": "Подсистема", "diag_id": "ID запроса", "diag_limit": "Лимит", "diag_all": "Все", "diag_export": "Экспорт JSON", "diag_retained": "В журнале", "diag_overwritten": "Перезаписано", "diag_method": "Метод", "diag_status": "Статус", "diag_duration": "Время, мс", "diag_inout": "Вход/выход, байт", "diag_code": "Код",
 		"settings_note": "Корни задаются в config.json. Здесь можно сменить язык и настроить ленту «Воспоминания».",
 		"feeds_title":   "Воспоминания", "feeds_enable": "Включить автоматические подборки", "feeds_roots": "Корни для сканирования", "feeds_weekdays": "Дни недели", "feeds_times": "Время генерации (ЧЧ:ММ, через запятую)",
 		"feeds_quiet_start": "Начало тихих часов", "feeds_quiet_end": "Конец тихих часов", "feeds_period": "Период поиска, дней", "feeds_max_items": "Медиа в карточке (макс. 8)", "feeds_retention": "Хранить карточки, дней",
@@ -49,6 +50,7 @@ func stringsEN() map[string]string {
 		"info": "Info", "stats": "Stats", "total_users": "Users", "total_roots": "Folders",
 		"total_sessions": "Active sessions", "audit_events": "Audit events",
 		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
+		"diag_title": "HTTP diagnostics", "diag_note": "Bounded log of errors, slow requests and mutations; no raw request data. History resets on restart.", "diag_level": "Level", "diag_subsystem": "Subsystem", "diag_id": "Request ID", "diag_limit": "Limit", "diag_all": "All", "diag_export": "Export JSON", "diag_retained": "Retained", "diag_overwritten": "Overwritten", "diag_method": "Method", "diag_status": "Status", "diag_duration": "Duration, ms", "diag_inout": "In/out bytes", "diag_code": "Code",
 		"settings_note": "Roots are set in config.json. Here you can change the language and configure Memories.",
 		"feeds_title":   "Memories", "feeds_enable": "Enable automatic collections", "feeds_roots": "Roots to scan", "feeds_weekdays": "Weekdays", "feeds_times": "Generation times (HH:MM, comma-separated)",
 		"feeds_quiet_start": "Quiet hours start", "feeds_quiet_end": "Quiet hours end", "feeds_period": "Search period, days", "feeds_max_items": "Media per card (max 8)", "feeds_retention": "Keep cards, days",
@@ -67,22 +69,23 @@ type permRoot struct {
 }
 
 type view struct {
-	CSRF       string
-	Title      string
-	User       *User
-	Cfg        Config
-	CfgPath    string
-	Version    string
-	Uptime     string
-	Roots      []permRoot
-	Users      []*User
-	Audit      []AuditEntry
-	RootsCount int
-	UsersCount int
-	Sessions   int
-	AuditCount int
-	Telemetry  telemetryView
-	Lang       string
+	CSRF        string
+	Title       string
+	User        *User
+	Cfg         Config
+	CfgPath     string
+	Version     string
+	Uptime      string
+	Roots       []permRoot
+	Users       []*User
+	Audit       []AuditEntry
+	RootsCount  int
+	UsersCount  int
+	Sessions    int
+	AuditCount  int
+	Telemetry   telemetryView
+	Diagnostics diagnosticView
+	Lang        string
 }
 
 func humanUptime(d time.Duration) string {
@@ -264,6 +267,13 @@ func (a *App) handleLogs(w http.ResponseWriter, r *http.Request) {
 	v := a.viewFor(r)
 	v.Title = a.T("logs")
 	v.Audit = a.store.AuditTail(200)
+	w.Header().Set("Cache-Control", "no-store")
+	var err error
+	v.Diagnostics, err = a.diagnosticSnapshot(r)
+	if err != nil {
+		http.Error(w, "invalid diagnostic filter", http.StatusBadRequest)
+		return
+	}
 	a.render(w, "logs.html", v)
 }
 
@@ -447,6 +457,21 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "logs.html"}}{{template "head.html" .}}
 <h1>{{T "logs"}}</h1>
+<section id="http-diagnostics" class="card">
+<h2>{{T "diag_title"}}</h2>
+<p class="muted">{{T "diag_note"}}</p>
+<p class="muted">{{T "diag_retained"}}: {{.Diagnostics.Retained}} / {{.Diagnostics.Capacity}} · {{T "diag_overwritten"}}: {{.Diagnostics.Overwritten}}</p>
+<form method="get" action="{{route "/logs"}}" class="row">
+<label>{{T "diag_level"}} <select name="level"><option value="">{{T "diag_all"}}</option>{{range .Diagnostics.Levels}}<option value="{{.}}"{{if eq . $.Diagnostics.Filter.Level}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>{{T "diag_subsystem"}} <select name="subsystem"><option value="">{{T "diag_all"}}</option>{{range .Diagnostics.Subsystems}}<option value="{{.}}"{{if eq . $.Diagnostics.Filter.Subsystem}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>{{T "diag_id"}} <input name="request_id" value="{{.Diagnostics.Filter.RequestID}}" maxlength="64"></label>
+<label>{{T "diag_limit"}} <input name="limit" type="number" min="1" max="256" value="{{.Diagnostics.Filter.Limit}}"></label>
+<button>{{T "apply"}}</button><a href="{{.Diagnostics.ExportURL}}">{{T "diag_export"}}</a>
+</form>
+<div class="table-wrap"><table><tr><th>{{T "time"}}</th><th>{{T "diag_id"}}</th><th>{{T "diag_subsystem"}}</th><th>{{T "diag_method"}}</th><th>{{T "diag_level"}}</th><th>{{T "diag_code"}}</th><th>{{T "diag_status"}}</th><th>{{T "diag_duration"}}</th><th>{{T "diag_inout"}}</th></tr>
+{{range .Diagnostics.Entries}}<tr><td>{{fmtTime .At}}</td><td><code>{{.RequestID}}</code></td><td>{{.Subsystem}}</td><td>{{.Method}}</td><td class="diag-{{.Level}}">{{.Level}}</td><td>{{.Code}}</td><td>{{.Status}}</td><td>{{.DurationMS}}</td><td>{{.InBytes}} / {{.OutBytes}}</td></tr>{{end}}
+</table></div></section>
+<h2>{{T "audit"}}</h2>
 <div class="table-wrap"><table><tr><th>{{T "time"}}</th><th>{{T "username"}}</th><th>{{T "action"}}</th><th>{{T "info"}}</th></tr>
 {{range .Audit}}<tr><td>{{fmtTime .At}}</td><td>{{.User}}</td><td>{{.Act}}</td><td>{{.Info}}</td></tr>{{end}}</table></div>
 {{template "foot.html" .}}{{end}}
