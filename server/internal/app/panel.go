@@ -23,6 +23,7 @@ func stringsRU() map[string]string {
 		"lang": "Язык", "save": "Сохранить", "settings": "Настройки", "logs": "Логи", "time": "Время", "action": "Действие",
 		"info": "Информация", "stats": "Статистика", "total_users": "Пользователей",
 		"total_roots": "Папок", "total_sessions": "Активных сессий", "audit_events": "Событий аудита",
+		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
 		"settings_note": "Корни задаются в config.json. Здесь можно сменить язык и настроить ленту «Воспоминания».",
 		"feeds_title":   "Воспоминания", "feeds_enable": "Включить автоматические подборки", "feeds_roots": "Корни для сканирования", "feeds_weekdays": "Дни недели", "feeds_times": "Время генерации (ЧЧ:ММ, через запятую)",
 		"feeds_quiet_start": "Начало тихих часов", "feeds_quiet_end": "Конец тихих часов", "feeds_period": "Период поиска, дней", "feeds_max_items": "Медиа в карточке (макс. 8)", "feeds_retention": "Хранить карточки, дней",
@@ -47,6 +48,7 @@ func stringsEN() map[string]string {
 		"lang": "Language", "save": "Save", "settings": "Settings", "logs": "Logs", "time": "Time", "action": "Action",
 		"info": "Info", "stats": "Stats", "total_users": "Users", "total_roots": "Folders",
 		"total_sessions": "Active sessions", "audit_events": "Audit events",
+		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
 		"settings_note": "Roots are set in config.json. Here you can change the language and configure Memories.",
 		"feeds_title":   "Memories", "feeds_enable": "Enable automatic collections", "feeds_roots": "Roots to scan", "feeds_weekdays": "Weekdays", "feeds_times": "Generation times (HH:MM, comma-separated)",
 		"feeds_quiet_start": "Quiet hours start", "feeds_quiet_end": "Quiet hours end", "feeds_period": "Search period, days", "feeds_max_items": "Media per card (max 8)", "feeds_retention": "Keep cards, days",
@@ -79,6 +81,7 @@ type view struct {
 	UsersCount int
 	Sessions   int
 	AuditCount int
+	Telemetry  telemetryView
 	Lang       string
 }
 
@@ -272,6 +275,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	v.UsersCount = len(a.store.Users())
 	v.Sessions = a.store.SessionCount()
 	v.AuditCount = a.store.AuditCount()
+	v.Telemetry = a.telemetry.snapshot(time.Now(), a.started)
 	a.render(w, "stats.html", v)
 }
 
@@ -455,6 +459,31 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="card"><div class="muted">{{T "total_sessions"}}</div><div class="big">{{.Sessions}}</div></div>
 <div class="card"><div class="muted">{{T "audit_events"}}</div><div class="big">{{.AuditCount}}</div></div>
 </div>
+<section class="telemetry-panel" id="http-telemetry">
+<h2>{{T "telemetry_title"}}</h2>
+<p class="muted">{{T "telemetry_note"}}</p>
+<div class="grid">
+<div class="card"><div class="muted">{{T "telemetry_requests"}}</div><div class="big">{{.Telemetry.Total.Requests}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_active"}}</div><div class="big">{{.Telemetry.Active}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_client_errors"}}</div><div class="big">{{.Telemetry.Total.ClientErrors}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_server_errors"}}</div><div class="big">{{.Telemetry.Total.ServerErrors}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_in"}}</div><div class="big">{{.Telemetry.Total.InBytes}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_out"}}</div><div class="big">{{.Telemetry.Total.OutBytes}}</div></div>
+<div class="card"><div class="muted">p50 / p95 / p99</div><div>{{.Telemetry.P50}} / {{.Telemetry.P95}} / {{.Telemetry.P99}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_runtime_memory"}}</div><div class="big">{{.Telemetry.RuntimeMiB}}</div></div>
+<div class="card"><div class="muted">{{T "telemetry_goroutines"}}</div><div class="big">{{.Telemetry.Goroutines}}</div></div>
+</div>
+<div class="card telemetry-chart">
+<h3>{{T "telemetry_history"}}</h3>
+<p class="muted">{{T "telemetry_observed"}}: {{.Telemetry.ObservedMinutes}} · {{T "telemetry_peak"}}: {{.Telemetry.PeakRequests}}</p>
+<svg viewBox="0 0 600 110" role="img" aria-label="{{T "telemetry_history"}}" preserveAspectRatio="xMidYMid meet">
+<path class="telemetry-grid" d="M0 100H600 M0 50H600 M0 5H600"></path>
+<polyline class="telemetry-requests" points="{{.Telemetry.RequestPoints}}"></polyline>
+<polyline class="telemetry-errors" points="{{.Telemetry.ErrorPoints}}"></polyline>
+</svg>
+<div class="telemetry-legend"><span>−59m</span><span class="telemetry-requests-label">{{T "telemetry_requests"}}</span><span class="telemetry-errors-label">5xx</span><span>0m</span></div>
+</div>
+</section>
 {{template "foot.html" .}}{{end}}
 
 {{define "shares.html"}}{{template "head.html" .}}
