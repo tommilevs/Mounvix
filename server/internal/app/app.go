@@ -477,7 +477,7 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/api/v1/shares", a.handleSharesAPI)
 	a.mux.HandleFunc("/api/v1/shares/", a.handleShareRevokeAPI)
 	a.mux.HandleFunc("/s/", a.handlePublicShare)
-	a.mux.HandleFunc("/backup", a.requireAuth(a.handleBackupPage))
+	a.mux.HandleFunc("/backup", a.requireAdmin(a.handleBackupPage))
 	a.mux.HandleFunc("/api/v1/backup/jobs", a.handleBackupJobsAPI)
 	a.mux.HandleFunc("/api/v1/backup/run", a.handleBackupRunAPI)
 	a.mux.HandleFunc("/api/v1/backup/report", a.handleBackupReportAPI)

@@ -27,6 +27,10 @@ func (a *App) backupAuth(w http.ResponseWriter, r *http.Request) (*User, bool) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return nil, false
 	}
+	if !u.IsAdmin() {
+		http.Error(w, "admin required", http.StatusForbidden)
+		return nil, false
+	}
 	return u, true
 }
 
