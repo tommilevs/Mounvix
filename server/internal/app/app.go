@@ -65,6 +65,7 @@ type App struct {
 	cancel                 context.CancelFunc
 	background             sync.WaitGroup
 	started                time.Time
+	telemetry              serverTelemetry
 }
 
 // SetCatalogSource configures the signed catalog source before the HTTP server starts.
@@ -401,6 +402,10 @@ func (a *App) runPluginSchedulerOnce(ctx context.Context, now time.Time) error {
 }
 
 func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.observeHTTP(w, r, a.serveHTTP)
+}
+
+func (a *App) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	basePath := a.configSnapshot().PublicBasePath
 	if basePath != "" {
