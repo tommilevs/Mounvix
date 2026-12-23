@@ -27,10 +27,56 @@ type sharesView struct {
 	Shares  []*share.Share
 }
 
+var errShareForbidden = errors.New("share forbidden")
+
+func (a *App) sharePermitted(u *User, root Root, allowUpload bool) bool {
+	if u == nil || u.Disabled {
+		return false
+	}
+	perm := a.userPerm(u, root.Name)
+	return perm != "" && (!allowUpload || (perm == "rw" && !root.ReadOnly))
+}
+
+func (a *App) userShares(u *User) []*share.Share {
+	out := make([]*share.Share, 0)
+	for _, s := range a.shares.List() {
+		if u.IsAdmin() || s.CreatedBy == u.Name {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (a *App) revokeUserShare(u *User, token string) bool {
+	s := a.shares.Get(token)
+	if s == nil || (!u.IsAdmin() && s.CreatedBy != u.Name) {
+		return false
+	}
+	return a.shares.Revoke(token)
+}
+
+type shareSummary struct {
+	share.Share
+	PasswordProtected bool `json:"password_protected"`
+}
+
+func (a *App) shareSummaries(u *User) []shareSummary {
+	out := make([]shareSummary, 0)
+	for _, s := range a.userShares(u) {
+		item := *s
+		item.PasswordHash = ""
+		out = append(out, shareSummary{Share: item, PasswordProtected: s.PasswordHash != ""})
+	}
+	return out
+}
+
 func (a *App) createUserShare(rootName, relPath, by string, ttl time.Duration, password string, allowUpload bool) (*share.Share, error) {
 	root, ok := a.findRoot(rootName)
 	if !ok {
 		return nil, errors.New("root not found")
+	}
+	if !a.sharePermitted(a.store.Find(by), root, allowUpload) {
+		return nil, errShareForbidden
 	}
 	full, err := safeJoin(root.Path, relPath)
 	if err != nil {
@@ -65,24 +111,37 @@ func (a *App) handleSharesPage(w http.ResponseWriter, r *http.Request) {
 				r.PostFormValue("password"),
 				r.PostFormValue("allow_upload") != "",
 			)
+			if errors.Is(err, errShareForbidden) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			if err != nil {
 				a.store.Audit(u.Name, "share_create_failed", err.Error())
 			} else {
 				a.store.Audit(u.Name, "share_create", s.Root+"/"+s.Path)
 			}
 		case "revoke":
-			if a.shares.Revoke(r.PostFormValue("token")) {
+			if a.revokeUserShare(u, r.PostFormValue("token")) {
 				a.store.Audit(u.Name, "share_revoke", r.PostFormValue("token"))
+			} else {
+				http.NotFound(w, r)
+				return
 			}
 		}
 		http.Redirect(w, r, a.routePath("/shares"), http.StatusSeeOther)
 		return
 	}
 	cfg := a.configSnapshot()
+	roots := make([]Root, 0)
+	for _, root := range cfg.Roots {
+		if a.sharePermitted(u, root, false) {
+			roots = append(roots, root)
+		}
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = a.tmpl.ExecuteTemplate(w, "shares.html", &sharesView{
 		Title: "Шары", Lang: cfg.Lang, Version: version.Version,
-		User: u, Cfg: cfg, Roots: cfg.Roots, Shares: a.shares.List(),
+		User: u, Cfg: cfg, Roots: roots, Shares: a.userShares(u),
 	})
 }
 
@@ -103,7 +162,7 @@ func (a *App) handleSharesAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, map[string]any{"shares": a.shares.List()})
+		writeJSON(w, map[string]any{"shares": a.shareSummaries(u)})
 	case http.MethodPost:
 		var req shareCreateRequest
 		ct := r.Header.Get("Content-Type")
@@ -130,6 +189,10 @@ func (a *App) handleSharesAPI(w http.ResponseWriter, r *http.Request) {
 			ttl = 24 * time.Hour
 		}
 		s, err := a.createUserShare(req.Root, req.Path, u.Name, ttl, req.Password, req.AllowUpload)
+		if errors.Is(err, errShareForbidden) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -152,7 +215,7 @@ func (a *App) handleShareRevokeAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := strings.TrimPrefix(r.URL.Path, "/api/v1/shares/")
-	if a.shares.Revoke(token) {
+	if a.revokeUserShare(u, token) {
 		a.store.Audit(u.Name, "share_revoke", token)
 		w.WriteHeader(http.StatusNoContent)
 		return
@@ -177,6 +240,11 @@ func safeJoin(base, rel string) (string, error) {
 	return full, nil
 }
 
+func sharePathWithin(base, target string) bool {
+	rel, err := filepath.Rel(base, target)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) && !filepath.IsAbs(rel)
+}
+
 // handlePublicShare — публичная страница ссылки /s/<token> и стриминг файла (Range).
 func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.URL.Path, "/s/")
@@ -187,6 +255,11 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 	s := a.shares.Get(token)
 	if s == nil {
 		http.Error(w, "Ссылка не найдена или истекла", http.StatusNotFound)
+		return
+	}
+	root, ok := a.findRoot(s.Root)
+	if !ok || !a.sharePermitted(a.store.Find(s.CreatedBy), root, false) {
+		http.NotFound(w, r)
 		return
 	}
 	if s.PasswordHash != "" && !a.shares.CheckCookie(token, cookieValue(r, a.shares.CookieName(token))) {
@@ -206,13 +279,13 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		a.renderSharePassword(w, token, "", http.StatusOK)
 		return
 	}
-	root, ok := a.findRoot(s.Root)
-	if !ok {
-		http.NotFound(w, r)
+	base, err := safeJoin(root.Path, s.Path)
+	if err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	sub := r.URL.Query().Get("path")
-	target, err := safeJoin(root.Path, filepath.ToSlash(filepath.Join(s.Path, sub)))
+	target, err := safeJoin(base, sub)
 	if err != nil {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
@@ -221,6 +294,24 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// Check both lexical and resolved boundaries before serving a public link.
+	// Keep the configured root itself usable when it is a mount or symlink.
+	resolvedRoot, err := filepath.EvalSymlinks(root.Path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	resolvedBase, err := filepath.EvalSymlinks(base)
+	if err != nil || !sharePathWithin(resolvedRoot, resolvedBase) {
+		http.NotFound(w, r)
+		return
+	}
+	resolvedTarget, err := filepath.EvalSymlinks(target)
+	if err != nil || !sharePathWithin(resolvedBase, resolvedTarget) || a.isAppDataPath(resolvedTarget) {
+		http.NotFound(w, r)
+		return
+	}
+	target = resolvedTarget
 	st, err := os.Stat(target)
 	if err != nil {
 		http.NotFound(w, r)
