@@ -2,6 +2,7 @@
 from dataclasses import replace
 import hashlib
 import json
+import errno
 from types import SimpleNamespace
 import sys
 import unittest
@@ -44,7 +45,8 @@ VOLUMES = tuple(Volume(v.mount_point, v.uuid, v.marker, 40+i, v.dev, 2, 12,
 VIEWS = tuple(VolumeView(v, True, True, True, True, (v.mount_id,), (), (v.raw_path,), "") for v in VOLUMES)
 CONTENT = tuple(ContentReceipt(v.dev, v.size, "c"*64, "d"*64) for v in PLAN.volumes)
 LOCAL = g.LocalIdentity(DMI, BOOT, PLAN.instance_id, OWNER, True, True, True)
-PROOF = g.Preflight(OWNER, VIEWS, CONTENT, True, True, True, True, True, True, 1_000_000_000)
+EXEC_PROOF = g.ExecutableProof(80,(0,77),123,PLAN.binary_sha,PLAN.binary_size,True)
+PROOF = g.Preflight(OWNER, VIEWS, CONTENT, True, True, True, True, True, True, 1_000_000_000, EXEC_PROOF)
 CAPTURE = Capture(OWNER, LEADER, CREDS, ENDPOINT, VOLUMES, CONTENT)
 
 
@@ -94,6 +96,8 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(g.Refused): g.admit(PLAN,changed,PROOF,now_ns=1_000_000_000)
         for kwargs in ({"empty_cgroup":False},{"nondelegated":False},{"migration_blocked":None},
                        {"device_acl_exact":False},{"host_admission":False},{"raw_child_read_approved":False},
+                       {"executable":None},{"executable":replace(EXEC_PROOF,no_writers=False)},
+                       {"executable":replace(EXEC_PROOF,sha256="e"*64)},
                        {"volumes":(replace(VIEWS[0],raw_block_ro=False),VIEWS[1])},
                        {"volumes":(VIEWS[0],replace(VIEWS[1],raw_aliases=("/dev/other",)))},
                        {"content":(replace(CONTENT[0],size_bytes=1),CONTENT[1])}):
@@ -103,6 +107,66 @@ class AdmissionTests(unittest.TestCase):
     def test_preflight_freshness_refuses_old_or_future(self):
         for now in (0, 1_250_000_001):
             with self.assertRaises(g.Refused): g.admit(PLAN,LOCAL,PROOF,now_ns=now)
+
+    def test_exact_executable_mount_hash_xattr_and_same_inode_mutation(self):
+        data=b"exact fixture executable"
+        plan=replace(PLAN,binary_sha=hashlib.sha256(data).hexdigest(),binary_size=len(data))
+        proof=replace(EXEC_PROOF,sha256=plan.binary_sha,size=plan.binary_size)
+        st=SimpleNamespace(st_dev=g.os.makedev(*proof.device),st_ino=proof.inode,
+            st_mode=g.stat.S_IFREG|0o550,st_uid=0,st_gid=g.GID,st_nlink=1,
+            st_size=len(data),st_mtime_ns=1,st_ctime_ns=1)
+        mount=SimpleNamespace(point=plan.run_dir+"/"+g.CHILD,mount_id=proof.mount_id,
+            device=proof.device,private=True,mount_options=(b"ro",b"nosuid",b"nodev"),
+            super_options=(b"ro",))
+        reader=SimpleNamespace(parse_fdinfo=lambda *_: SimpleNamespace(mount_id=proof.mount_id,inode=proof.inode,flags=0),
+            parse_mountinfo=lambda *_: (mount,))
+        with patch.dict(sys.modules,{"linux_observation":reader}), \
+             patch.object(g,"_small",return_value=b"fixture"), patch.object(g.os,"fstat",return_value=st), \
+             patch.object(g.os,"fstatvfs",return_value=SimpleNamespace(f_flag=g.os.ST_RDONLY)), \
+             patch.object(g.os,"getxattr",side_effect=OSError(errno.ENODATA,"absent")) as xattr, \
+             patch.object(g.os,"pread",return_value=data) as raw:
+            self.assertTrue(g._verify_executable(7,plan,proof))
+            raw.return_value=b"x"*len(data)
+            with self.assertRaises(g.Refused):
+                g._verify_executable(7,plan,proof)
+            raw.return_value=data
+            mount.mount_options+=(b"noexec",)
+            with self.assertRaises(g.Refused):
+                g._verify_executable(7,plan,proof)
+            mount.mount_options=(b"ro",b"nosuid",b"nodev")
+            mount.super_options=(b"rw",)
+            with self.assertRaises(g.Refused):
+                g._verify_executable(7,plan,proof)
+            mount.super_options=(b"ro",)
+            xattr.side_effect=None; xattr.return_value=b"capability"
+            with self.assertRaises(g.Refused):
+                g._verify_executable(7,plan,proof)
+
+    def test_child_exact_file_modes_owner_links_and_device(self):
+        st=SimpleNamespace(st_dev=123,st_mode=g.stat.S_IFREG|0o400,
+            st_uid=g.UID,st_gid=g.GID,st_nlink=1)
+        root=SimpleNamespace(st_dev=123)
+        g._child_file_meta(st,root,0o400)
+        for key,value in (("st_mode",g.stat.S_IFREG|0o600),("st_uid",0),("st_gid",0),
+                          ("st_nlink",2),("st_dev",124)):
+            changed=SimpleNamespace(**vars(st)); setattr(changed,key,value)
+            with self.assertRaises(g.Refused): g._child_file_meta(changed,root,0o400)
+        with self.assertRaises(g.Refused): g._child_file_meta(st,root,0o600)
+
+    def test_hash_recheck_before_releasing_exec_gate(self):
+        backend=object.__new__(g.LinuxGuest)
+        backend.phase="dropped"; backend.owner=OWNER; backend.leader=LEADER
+        backend.endpoint=ENDPOINT; backend.proof=PROOF; backend.plan=PLAN
+        backend.execfd=7; backend.gate_w=8; backend.manifest_w=9
+        backend.manifest=b"manifest"; backend.private_key=b"key"
+        backend.deadline=2_000_000_000; backend.peer=object(); backend.key=KEY
+        with patch.object(backend,"revalidate"), \
+             patch.object(g,"_verify_executable",side_effect=g.Refused("changed same inode"),create=True), \
+             patch.object(g,"_write_byte") as release, patch.object(backend,"_close"), \
+             patch.object(g,"_write_manifest"):
+            with self.assertRaises(g.Refused):
+                backend.exec_after_capture(CAPTURE)
+            release.assert_not_called()
 
     def test_no_actual_guest_predicate_no_mutation(self):
         with patch.object(g,"_guest_strings",side_effect=g.Refused("not guest")), \
@@ -165,13 +229,14 @@ class StubTests(unittest.TestCase):
              patch.object(g,"_child_access",side_effect=lambda *x: events.append("access-proof")), \
              patch.object(g,"_write_byte",side_effect=lambda *x: events.append(("ready",*x))), \
              patch.object(g.os,"supports_fd",set()), \
+             patch.object(g,"_verify_executable",side_effect=lambda *x,**kw: events.append("exec-rehash")), \
              patch.object(g.os,"execve",side_effect=execute) as mock_exec, \
              patch.object(g.os,"_exit",side_effect=exit_stub):
             g.os.supports_fd.add(mock_exec)
             with self.assertRaises(ExitStub):
-                g._child(PARENT.pid,PLAN,VIEWS,7,3,4,5,8,9,10)
+                g._child(PARENT.pid,PLAN,VIEWS,7,3,4,5,8,9,10,EXEC_PROOF)
         self.assertEqual(events,[("gate",14,b"A"),("drop",PARENT.pid),"access-proof",
-                                 ("ready",15,b"R"),("gate",14,b"G"),
+                                 ("ready",15,b"R"),("gate",14,b"G"),"exec-rehash",
                                  ("exec",13,(g.CHILD,"-manifest-fd=3","-lease-fd=4","-listener-fd=5")),
                                  ("exit",78)])
         mock_exec.assert_called_once()

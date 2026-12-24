@@ -5,8 +5,11 @@ adapters. A typed callback result is not proof of actual VM isolation. This
 component never provisions, kills an uncertain process, or releases a fence.
 """
 from dataclasses import dataclass
+import array
+import os
 import select
 import socket
+import struct
 import time
 
 from fence import Capture, Observation, Owner, SyntheticFence, process_set
@@ -32,6 +35,51 @@ class WatchdogWindow:
     observed_ns: int
 
 
+def _record(sock, maximum, expected, flags=0):
+    """Only exact kernel per-record credentials; distinguish real EOF."""
+    need(sock.getsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED) == 1)
+    raw, anc, got, addr = sock.recvmsg(maximum, socket.CMSG_SPACE(12),
+                                       flags | socket.MSG_CMSG_CLOEXEC)
+    # A hostile SCM_RIGHTS must not leak kernel-installed descriptors even
+    # when ancillary truncation is reported. Never accept these as evidence.
+    for level, kind, value in anc:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            rights = array.array("i")
+            rights.frombytes(value[:len(value) - len(value) % rights.itemsize])
+            for fd in rights:
+                os.close(fd)
+    need(not got & ~socket.MSG_CMSG_CLOEXEC)
+    if not raw and not anc:
+        return raw, [], got & ~socket.MSG_CMSG_CLOEXEC, addr
+    need(len(anc) == 1 and anc[0][:2] == (socket.SOL_SOCKET, socket.SCM_CREDENTIALS)
+         and len(anc[0][2]) == 12 and struct.unpack("=iII", anc[0][2]) == expected
+         and bool(raw))
+    return raw, [], got & ~socket.MSG_CMSG_CLOEXEC, addr
+
+
+class _CredentialPeer:
+    """Reviewed serve_one transport facade, no MAC or payload alteration."""
+    def __init__(self, sock, expected):
+        self.sock, self.expected = sock, expected
+
+    @property
+    def family(self):
+        return self.sock.family
+
+    def getsockopt(self, *args):
+        return self.sock.getsockopt(*args)
+
+    def settimeout(self, timeout):
+        self.sock.settimeout(timeout)
+
+    def recvmsg(self, maximum, ancillary):
+        need(ancillary == 0)
+        return _record(self.sock, maximum, self.expected)
+
+    def send(self, raw):
+        return self.sock.send(raw)
+
+
 class GuestController:
     """Single caller, bounded steps; no threads, implicit stop or retry.
 
@@ -46,6 +94,8 @@ class GuestController:
         need(type(life) is LaunchLifecycle and type(plan) is Plan
              and type(owner) is Owner and owner.checked().boot_id == plan.boot_id)
         need(all(callable(x) for x in (collect_capture, collect, watchdog, clock)))
+        need(type(getattr(life.backend, "plan", None)) is Plan and life.backend.plan == plan
+             and type(getattr(life.backend, "owner", None)) is Owner and life.backend.owner == owner)
         self.life, self.plan, self.owner = life, plan, owner
         self.collect_capture, self.collect, self.watchdog = collect_capture, collect, watchdog
         self.clock = clock
@@ -113,6 +163,7 @@ class GuestController:
     def start(self):
         need(self.state == "idle")
         try:
+            need(self.life.backend.plan == self.plan and self.life.backend.owner == self.owner)
             self._watchdog()  # before any child launch
             need(callable(getattr(SyntheticFence, "begin_graceful_stop", None)))
             need(all(callable(getattr(self.life.backend, x, None)) for x in
@@ -128,7 +179,11 @@ class GuestController:
             self.peer, key = self.life.launch(capture)
             self._deadline()
             need(type(self.peer) is socket.socket and self.peer.family == socket.AF_UNIX
-                 and self.peer.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_SEQPACKET)
+                 and self.peer.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE) == socket.SOCK_SEQPACKET
+                 and self.peer.getsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED) == 1)
+            c = self.life.capture
+            self.expected_peer = (c.leader.pid, c.credentials.uid, c.credentials.gid)
+            self.wire_peer = _CredentialPeer(self.peer, self.expected_peer)
             self.tracked = (self.life.capture.leader,)
             self.fence = SyntheticFence(fixture=True, capture=self.life.capture, clock=self._wire_clock)
             self.lease = self.fence.make_wire(key=key, observation=self._wire_observation)
@@ -171,16 +226,21 @@ class GuestController:
             return self._hold()
 
     def _terminal(self):
-        # Observe replay/malformed data after a sent drain ACK; never renew.
-        # Zero-length seqpacket is ambiguous with EOF. This is only transport
-        # advice; exact independently reaped/cgroup/FD proof still mandatory.
+        # A queued zero-length record carries SCM_CREDENTIALS just like every
+        # other record; pure EOF does not. HUP alone is never sufficient.
         self.reaped = self.life.backend.reap_known(self.tracked)
         self._deadline()
-        ready = select.select([self.peer], [], [], 0)[0]
-        if not ready:
+        poll = select.poll()
+        hup = select.POLLHUP | select.POLLRDHUP
+        poll.register(self.peer, select.POLLIN | hup | select.POLLERR | select.POLLNVAL)
+        events = poll.poll(0)
+        if not events:
             return True
-        data, ancillary, flags, _ = self.peer.recvmsg(PACKET_MAX + 1, 0, socket.MSG_DONTWAIT)
-        need(not data and not ancillary and not flags)
+        need(len(events) == 1 and events[0][0] == self.peer.fileno()
+             and not events[0][1] & (select.POLLERR | select.POLLNVAL))
+        data, ancillary, flags, _ = _record(self.peer, PACKET_MAX + 1,
+                                             self.expected_peer, socket.MSG_DONTWAIT)
+        need(not data and not ancillary and not flags and bool(events[0][1] & hup))
         if self.life.capture.leader not in self.reaped:
             return True
         self._deadline()
@@ -204,7 +264,7 @@ class GuestController:
             need(self.lease.protocol_state in ("awaiting-acquire", "active"))
             if not select.select([self.peer], [], [], 0)[0]:
                 return True
-            need(serve_one(self.peer, self.lease) is True)
+            need(serve_one(self.wire_peer, self.lease) is True)
             self._deadline()
             if self.lease.protocol_state == "drained-wire-only":
                 need(self.state == "draining")

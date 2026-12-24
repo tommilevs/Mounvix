@@ -10,6 +10,7 @@ tests exercise the contract with mocks, never privileged Linux operations.
 from dataclasses import dataclass
 import base64
 import ctypes
+import errno
 import fcntl
 import hashlib
 import json
@@ -134,6 +135,27 @@ class LocalIdentity:
 
 
 @dataclass(frozen=True)
+class ExecutableProof:
+    """Independent retained RO executable mount/no-writer evidence."""
+    mount_id: int
+    device: tuple
+    inode: int
+    sha256: str
+    size: int
+    no_writers: bool
+
+    def checked(self, plan):
+        need(type(self.mount_id) is int and self.mount_id > 0
+             and type(self.device) is tuple and len(self.device) == 2
+             and all(type(x) is int and 0 <= x < (1 << 32) for x in self.device)
+             and type(self.inode) is int and self.inode > 0
+             and (self.sha256, self.size) == (plan.binary_sha, plan.binary_size)
+             and self.device not in tuple(v.dev for v in plan.volumes)
+             and self.no_writers is True)
+        return self
+
+
+@dataclass(frozen=True)
 class Preflight:
     owner: Owner
     volumes: tuple
@@ -145,6 +167,7 @@ class Preflight:
     host_admission: bool  # independently supplied, never inferred in guest
     raw_child_read_approved: bool  # exact disposable nodes only, never raw write
     observed_ns: int  # independent guest monotonic completion timestamp
+    executable: ExecutableProof  # exact independently retained mount, not chmod alone
 
 
 def _match_plan(plan, local, proof):
@@ -156,6 +179,7 @@ def _match_plan(plan, local, proof):
          and proof.owner.boot_id == plan.boot_id)
     need(all(x is True for x in (proof.empty_cgroup, proof.nondelegated, proof.migration_blocked,
                                  proof.device_acl_exact, proof.host_admission, proof.raw_child_read_approved)))
+    need(type(proof.executable) is ExecutableProof and proof.executable.checked(plan) == proof.executable)
     need(type(proof.volumes) is tuple and type(proof.content) is tuple
          and len(proof.volumes) == len(proof.content) == 2)
     for expected, view, receipt in zip(plan.volumes, proof.volumes, proof.content):
@@ -233,14 +257,81 @@ def _traversal_dir(fd):
     need(_fs_type(fd) == 0x01021994)
 
 
-def _private_file(dirfd, name, maximum, executable=False):
+def _verify_executable(fd, plan, proof, *, rehash=True, deadline=None):
+    """Pinned exact executable mount, not merely a stable inode.
+
+    Independent no-writer authority is a mandatory supplied proof, never
+    inferred from a hash. Require both mount and superblock RO, private,
+    nosuid,nodev and executable. No writable bind alias or memfd bypass.
+    """
+    from linux_observation import parse_fdinfo, parse_mountinfo
+    need(type(proof) is ExecutableProof and proof.checked(plan) == proof)
+    def before_deadline():
+        if deadline is not None:
+            need(time.monotonic_ns() < deadline)
+    before_deadline()
+    st = os.fstat(fd)
+    stable = lambda x: (x.st_dev,x.st_ino,x.st_mode,x.st_uid,x.st_gid,x.st_nlink,
+                        x.st_size,x.st_mtime_ns,x.st_ctime_ns)
+    need(stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o550
+         and (st.st_uid, st.st_gid, st.st_nlink) == (0,GID,1)
+         and (os.major(st.st_dev),os.minor(st.st_dev)) == proof.device
+         and st.st_ino == proof.inode and st.st_size == proof.size)
+    info = parse_fdinfo(_small(f"/proc/self/fdinfo/{fd}",8192))
+    need(info.mount_id == proof.mount_id and info.inode == proof.inode and info.flags & 3 == 0)
+    mounts = parse_mountinfo(_small("/proc/self/mountinfo",256 << 10))
+    exact = [m for m in mounts if m.point == plan.run_dir + "/" + CHILD]
+    need(len(exact) == 1 and exact[0].mount_id == proof.mount_id and exact[0].device == proof.device)
+    need(all(m.private and b"ro" in m.mount_options and b"ro" in m.super_options
+             for m in mounts if m.device == proof.device))
+    need({b"ro",b"nosuid",b"nodev"} <= set(exact[0].mount_options)
+         and b"noexec" not in exact[0].mount_options and b"noexec" not in exact[0].super_options)
+    vfs = os.fstatvfs(fd).f_flag
+    need(vfs & os.ST_RDONLY and hasattr(os,"ST_NOEXEC") and not vfs & os.ST_NOEXEC)
+    # A missing capability xattr is required; any other failure holds.
+    try:
+        os.getxattr(fd,"security.capability")
+    except OSError as exc:
+        need(exc.errno == errno.ENODATA)
+    else:
+        need(False)
+    before_deadline()
+    if rehash:
+        h = hashlib.sha256()
+        at = 0
+        while at < proof.size:
+            before_deadline()
+            data = os.pread(fd,min(256 << 10,proof.size-at),at)
+            need(bool(data))
+            h.update(data)
+            at += len(data)
+        need(at == proof.size and h.hexdigest() == proof.sha256)
+    need(stable(os.fstat(fd)) == stable(st))
+    before_deadline()
+    return True
+
+
+def _private_file(dirfd, name, maximum, executable=False, *, plan=None, exec_proof=None):
     keep = False
-    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
+    if executable:
+        pin = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
+        try:
+            a = os.fstat(pin)
+            need(stat.S_ISREG(a.st_mode) and type(exec_proof) is ExecutableProof
+                 and (os.major(a.st_dev),os.minor(a.st_dev)) == exec_proof.device
+                 and a.st_ino == exec_proof.inode)
+            fd = os.open(f"/proc/self/fd/{pin}",os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        finally:
+            os.close(pin)
+    else:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dirfd)
     try:
         s = os.fstat(fd)
         need(stat.S_ISREG(s.st_mode) and s.st_uid == 0 and s.st_gid == (GID if executable else 0)
              and s.st_nlink == 1 and stat.S_IMODE(s.st_mode) in ((0o550,) if executable else (0o400, 0o600))
              and 0 < s.st_size <= maximum)
+        if executable:
+            _verify_executable(fd, plan, exec_proof, rehash=False)
         raw = _read(fd, maximum)
         after = os.fstat(fd)
         stable = lambda x: (x.st_dev, x.st_ino, x.st_mode, x.st_uid, x.st_gid, x.st_nlink,
@@ -365,6 +456,12 @@ def _map_fds(manifest_fd, lease_fd, listener_fd, exec_fd, gate_fd, ready_fd):
     return copies[3:]
 
 
+def _child_file_meta(item, root, mode):
+    need(stat.S_ISREG(item.st_mode) and item.st_dev == root.st_dev
+         and (item.st_uid,item.st_gid,item.st_nlink) == (UID,GID,1)
+         and stat.S_IMODE(item.st_mode) == mode)
+
+
 def _child_access(plan, views, exec_fd):
     # Executed only in the trusted dropped child, after host/provisioner
     # approval of exact synthetic RO nodes. Go volumeDevice always reads
@@ -385,12 +482,16 @@ def _child_access(plan, views, exec_fd):
             st = os.fstat(root)
             need((os.major(st.st_dev), os.minor(st.st_dev)) == v.dev
                  and st.st_ino == expected.root_inode
+                 and (st.st_uid, st.st_gid) == (UID,GID)
+                 and stat.S_IMODE(st.st_mode) == (0o700 if index == 0 else 0o500)
                  and parse_fdinfo(_small(f"/proc/self/fdinfo/{root}")).mount_id == expected.mount_id
                  and os.fstatvfs(root).f_flag & os.ST_RDONLY)
             marker = os.open(".mounvix-volume-id", os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
             try:
                 ms = os.fstat(marker)
-                need(stat.S_ISREG(ms.st_mode) and ms.st_dev == st.st_dev and ms.st_ino == expected.marker_inode
+                _child_file_meta(ms,st,0o400)
+                need(ms.st_ino == expected.marker_inode
+                     and parse_fdinfo(_small(f"/proc/self/fdinfo/{marker}")).mount_id == expected.mount_id
                      and _read(marker, 64) == v.marker.encode("ascii"))
             finally:
                 os.close(marker)
@@ -398,9 +499,19 @@ def _child_access(plan, views, exec_fd):
                 for name in ("config.json", "users.json", "shares.json"):
                     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=root)
                     try:
-                        need(stat.S_ISREG(os.fstat(fd).st_mode))
+                        item = os.fstat(fd)
+                        _child_file_meta(item,st,0o600)
+                        need(parse_fdinfo(_small(f"/proc/self/fdinfo/{fd}")).mount_id == expected.mount_id)
                     finally:
                         os.close(fd)
+            else:
+                fd = os.open("file.txt",os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC,dir_fd=root)
+                try:
+                    _child_file_meta(os.fstat(fd),st,0o400)
+                    need(parse_fdinfo(_small(f"/proc/self/fdinfo/{fd}")).mount_id == expected.mount_id
+                         and _read(fd,128) == b"dedicated disposable R1 readonly fixture\n")
+                finally:
+                    os.close(fd)
         finally:
             os.close(root)
         # Inspect the exact private raw node before opening for data.
@@ -424,7 +535,7 @@ def _child_access(plan, views, exec_fd):
             os.close(fd)
 
 
-def _child(parent, plan, views, exec_fd, manifest_fd, lease_fd, listener_fd, gate_fd, ready_fd, deadline):
+def _child(parent, plan, views, exec_fd, manifest_fd, lease_fd, listener_fd, gate_fd, ready_fd, deadline, exec_proof):
     try:
         _prctl(1, signal.SIGKILL)
         need(os.getppid() == parent)
@@ -444,6 +555,7 @@ def _child(parent, plan, views, exec_fd, manifest_fd, lease_fd, listener_fd, gat
         _byte(gate_fd, b"G", deadline)  # only after independently verified capture
         os.close(gate_fd); os.close(ready_fd)
         # Exact pinned ELF FD; never search PATH or reopen a mutable name.
+        _verify_executable(exec_fd, plan, exec_proof, deadline=deadline)
         need(os.execve in os.supports_fd)
         os.execve(exec_fd, [CHILD, "-manifest-fd=3", "-lease-fd=4", "-listener-fd=5"], {"LANG": "C", "GOMAXPROCS": "2"})
         # execve cannot return successfully; never fall through
@@ -499,7 +611,8 @@ class LinuxGuest:
             from linux_observation import parse_cgroup_procs, parse_cgroup_events
             need(parse_cgroup_procs(_cgroup_read(self.cgfd, "cgroup.procs")) == ())
             need(parse_cgroup_events(_cgroup_read(self.cgfd, "cgroup.events")) == (False, False))
-            self.execfd, binary = _private_file(self.runfd, CHILD, BIN_MAX, executable=True)
+            self.execfd, binary = _private_file(self.runfd, CHILD, BIN_MAX, executable=True,
+                                                plan=self.plan, exec_proof=proof.executable)
             self._own(self.execfd)
             need(len(binary) == self.plan.binary_size and hashlib.sha256(binary).hexdigest() == self.plan.binary_sha)
             _, self.cert = _private_file(self.metafd, "tls-cert.pem", 16384)
@@ -556,7 +669,7 @@ class LinuxGuest:
         need(self.phase == "admitted" and self.pid is None)
         admit(self.plan, self._local(), proof, now_ns=time.monotonic_ns())
         need(proof.owner == self.owner and proof.volumes == self.proof.volumes
-             and proof.content == self.proof.content)
+             and proof.content == self.proof.content and proof.executable == self.proof.executable)
         self.proof = proof
 
     def launch_blocked(self):
@@ -577,6 +690,10 @@ class LinuxGuest:
         rr, rw = os.pipe2(os.O_CLOEXEC); self._own(rr); self._own(rw)
         peer, child_lease = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         self._sockets.extend((peer, child_lease))
+        # Kernel per-packet sender identity, on parent receive side only.
+        # Enable before fork/any child lease packet; child's wire unchanged.
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
+        need(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED) == 1)
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sockets.append(listener)
         listener.bind(("127.0.0.1", 0)); listener.listen(8)
@@ -584,7 +701,7 @@ class LinuxGuest:
                                  "127.0.0.1", self.owner.net_ns, os.fstat(child_lease.fileno()).st_ino).checked()
         pid = os.fork()
         if pid == 0:
-            _child(parent, self.plan, self.proof.volumes, self.execfd, r, child_lease.fileno(), listener.fileno(), gr, rw, deadline)
+            _child(parent, self.plan, self.proof.volumes, self.execfd, r, child_lease.fileno(), listener.fileno(), gr, rw, deadline, self.proof.executable)
         self.pid = pid
         self.pidfd = self._own(os.pidfd_open(pid, 0))
         for fd in (r, gr, rw): self._close(fd)
@@ -621,6 +738,7 @@ class LinuxGuest:
         need(capture.leader == self.leader and capture.endpoint == self.endpoint
              and capture.credentials == Credentials(UID, GID, (), (0, 0, 0, 0, 0), True))
         need(capture.volumes == tuple(v.volume for v in self.proof.volumes) and capture.content == self.proof.content)
+        _verify_executable(self.execfd, self.plan, self.proof.executable, deadline=self.deadline)
         _write_byte(self.gate_w, b"G")
         self._close(self.gate_w)
         _write_manifest(self.manifest_w, self.manifest, min(self.deadline, time.monotonic_ns() + TRANSITION_NS))
@@ -739,8 +857,9 @@ class LaunchLifecycle:
     LinuxGuest implements exact launch and process primitives. A separately
     reviewed collector supplies capture/current observations, and a reviewed
     real wire/draining adapter must consume the returned peer and lease key.
-    The existing synthetic verifier does not yet support listener absence
-    during actual graceful drain; no substitute permissive callback here.
+    The separate kind-aware lab controller must mark a fresh owner stop
+    before TERM and verify retained-fence drain after listener absence.
+    No substitute permissive callback here.
     A host-side hard deadline remains mandatory for stalled kernel/collector.
     """
     def __init__(self, backend, clock=time.monotonic_ns):

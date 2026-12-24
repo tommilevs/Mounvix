@@ -1,13 +1,20 @@
 """Actual local AF_UNIX wire, mocked guest backend and independent evidence only."""
 from dataclasses import replace
 import socket
+import os
+import array
 import unittest
 
-from fence import Observation, Process
+from fence import Observation, Process, Credentials
 from guest_controller import GuestController, WatchdogWindow
 from guest_launch import LaunchLifecycle
 from supervisor import binding_digest, envelope, TTL_MS
-from test_guest_launch import CAPTURE, CONTENT, CREDS, ENDPOINT, KEY, LEADER, OWNER, PLAN, VIEWS
+from test_guest_launch import CAPTURE as BASE_CAPTURE, CONTENT, ENDPOINT, KEY, OWNER, PLAN, VIEWS
+# Actually sent AF_UNIX record credentials in this nonprivileged local test.
+# This fake capture deliberately does not claim UID20001 guest execution.
+LEADER = Process(os.getpid(), 200)
+CREDS = Credentials(os.geteuid(), os.getegid(), (), (0,0,0,0,0), True)
+CAPTURE = replace(BASE_CAPTURE, leader=LEADER, credentials=CREDS)
 
 BIND = binding_digest(CAPTURE.volumes[0].wire(), [v.wire() for v in CAPTURE.volumes[1:]])
 
@@ -22,6 +29,7 @@ def message(kind, seq, ack=False):
 class Backend:
     def __init__(self, parent):
         self.parent = parent
+        self.plan, self.owner = PLAN, OWNER
         self.events = []
         self.dead = False
         self.exec_ok = True
@@ -47,11 +55,13 @@ class Backend:
         return not self.dead
 
 
+@unittest.skipIf(os.geteuid()==0 or os.getegid()==0, "nonprivileged seqpacket fixture only")
 class Tests(unittest.TestCase):
     def setUp(self):
         self.now=1_000_000_000
         self.stop=self.now+50_000_000_000
         self.peer,self.child=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
+        self.peer.setsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED,1)
         self.child.settimeout(.1)
         self.addCleanup(self.peer.close); self.addCleanup(self.child.close)
         self.backend=Backend(self.peer)
@@ -91,6 +101,45 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.controller.state,"quarantined")
         self.assertTrue(self.controller.fence_held)
         self.assertIsNone(self.life.receipt)
+    def test_exact_backend_plan_owner_required(self):
+        for plan,owner in ((replace(PLAN,binary_sha="e"*64),OWNER),
+                           (replace(PLAN,nonce="f"*32),OWNER),
+                           (PLAN,replace(OWNER,supervisor=Process(11,101)))):
+            self.backend.plan=plan; self.backend.owner=owner
+            with self.assertRaises(ValueError):
+                GuestController(life=self.life,plan=PLAN,owner=OWNER,
+                    collect_capture=lambda *_: CAPTURE,collect=self.collect,
+                    watchdog=lambda: self.fail("watchdog before plan bind"),clock=lambda:self.now)
+            self.assertEqual(self.backend.events,[])
+
+    def test_zero_record_cannot_hide_queued_post_ack_packet(self):
+        self.start_active()
+        self.assertTrue(self.controller.begin_graceful_stop())
+        self.exchange("drain",2)
+        self.child.send(b""); self.child.send(b"queued-malformed"); self.child.close()
+        self.backend.dead=True
+        self.assertFalse(self.controller.step())
+        self.assert_hold()
+
+    def test_wrong_kernel_record_credentials_never_grants(self):
+        self.assertTrue(self.controller.start())
+        self.controller.wire_peer.expected=(LEADER.pid+1,CREDS.uid,CREDS.gid)
+        self.child.send(message("acquire",1))
+        self.assertFalse(self.controller.step())
+        self.assert_hold()
+        self.assertEqual(self.requests,[])
+
+    def test_ancillary_rights_never_grants(self):
+        self.assertTrue(self.controller.start())
+        r,w=os.pipe()
+        try:
+            self.child.sendmsg([message("acquire",1)],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[r]))])
+            self.assertFalse(self.controller.step())
+            self.assert_hold()
+            self.assertEqual(self.requests,[])
+        finally:
+            os.close(r); os.close(w)
+
     def test_watchdog_missing_no_launch(self):
         self.controller.watchdog=lambda: None
         self.assertFalse(self.controller.start())
