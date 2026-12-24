@@ -124,10 +124,12 @@ class Expected:
     # only exact immutable digests are admitted. No credentials or paths.
     users: FileDigest
     shares: FileDigest
+    prior_boot_id: str
 
     def checked(self):
         require(exact_hex(self.nonce, NONCE) and exact_hex(self.dmi_uuid, UUID)
-                and exact_hex(self.boot_id, UUID) and pair(self.root_device),
+                and exact_hex(self.boot_id, UUID) and exact_hex(self.prior_boot_id, UUID)
+                and self.boot_id != self.prior_boot_id and pair(self.root_device),
                 "invalid reviewed guest identity")
         specs = self.disks
         for spec, role in zip(specs, (Role.BOOT, Role.STATE, Role.CONTENT, Role.CIDATA)):
@@ -285,9 +287,11 @@ class Observation:
     disks: tuple
     runtime: RuntimeView
     observed_ns: int
+    boot_transition_verified: bool
 
     def checked(self, expected, now_ns):
         require(self.dmi_uuid == expected.dmi_uuid and self.boot_id == expected.boot_id
+                and self.boot_id != expected.prior_boot_id and self.boot_transition_verified is True
                 and self.instance_id == expected.instance_id and self.virtualization == "qemu"
                 and self.interfaces == ("lo",) and self.hypervisor_no_nic_verified is True,
                 "guest or network identity mismatch")

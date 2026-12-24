@@ -18,7 +18,8 @@ def fixture(seed=True):
     content = DiskSpec(Role.CONTENT,(8,32),"mvr1c-"+NONCE[:12],GIB)
     cidata = DiskSpec(Role.CIDATA,(11,0),"seed-owned",2*1024*1024) if seed else None
     e = Expected(NONCE,DMI,BOOT,(8,1),boot,state,content,cidata,
-                 FileDigest("users.json","a"*64,60),FileDigest("shares.json","b"*64,80))
+                 FileDigest("users.json","a"*64,60),FileDigest("shares.json","b"*64,80),
+                 "99999999-8888-7777-6666-555555555555")
     def blank(d,pin):
         return ZeroProof(d.device,d.serial,pin,GIB,0,GIB,0,0,NOW-1,True)
     views = (
@@ -30,7 +31,7 @@ def fixture(seed=True):
         views += (DiskView(cidata,True,True,True,("/dev/sr0",),(),(),(),(),("iso9660",),None,"CIDATA"),)
     rt=RuntimeView(True,True,0,0,0o700,True,True,True,True,701,702)
     o=Observation(DMI,BOOT,e.instance_id,"qemu",("lo",),True,True,True,True,True,
-                  (8,1),(8,0),True,views,rt,NOW)
+                  (8,1),(8,0),True,views,rt,NOW,True)
     return e,o
 
 
@@ -131,6 +132,29 @@ class AdmissionTests(unittest.TestCase):
                 self.assert_refused(e,old)
                 m=RecordingMock(synthetic_receipts(p))
                 with self.assertRaises(Refused):m.simulate(p,old,NOW)
+                self.assertEqual(m.seen,())
+
+    def test_prior_boot_transition_before_admission(self):
+        e,o=fixture()
+        prior="99999999-8888-7777-6666-555555555555"
+        e=replace(e,prior_boot_id=prior)
+        o=replace(o,boot_transition_verified=True)
+        p=admit(e,o,NOW)
+        self.assertEqual(p.expected.prior_boot_id,prior)
+        for old_expected,old_observed in (
+            (replace(e,prior_boot_id=BOOT),o),
+            (replace(e,prior_boot_id=None),o),
+            (replace(e,prior_boot_id="bad"),o),
+            (replace(e,prior_boot_id="00000000-0000-0000-0000-000000000000"),o),
+            (e,replace(o,boot_id=prior)),
+            (e,replace(o,boot_transition_verified=False)),
+            (e,replace(o,boot_transition_verified=1)),
+            (e,replace(o,boot_transition_verified=None)),
+        ):
+            self.assert_refused(old_expected,old_observed)
+            if old_expected==e:
+                m=RecordingMock(synthetic_receipts(p))
+                with self.assertRaises(Refused):m.simulate(p,old_observed,NOW)
                 self.assertEqual(m.seen,())
 
     def test_disk_negative_matrix(self):

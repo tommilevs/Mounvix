@@ -59,6 +59,7 @@ class Manifest:
     boot: ReviewedDisk
     state: ReviewedDisk
     content: ReviewedDisk
+    prior_boot_id: str
     cidata: ReviewedDisk | None = None
     reviewed_boot_id: str | None = None
 
@@ -72,7 +73,9 @@ class Manifest:
 
     def checked(self):
         require(exact_hex(self.nonce, NONCE) and exact_hex(self.dmi_uuid, UUID)
-                and (self.reviewed_boot_id is None or exact_hex(self.reviewed_boot_id, UUID)),
+                and exact_hex(self.prior_boot_id, UUID)
+                and (self.reviewed_boot_id is None or (exact_hex(self.reviewed_boot_id, UUID)
+                                                     and self.reviewed_boot_id != self.prior_boot_id)),
                 "invalid immutable guest manifest")
         for d, role in zip(self.disks,(Role.BOOT,Role.STATE,Role.CONTENT,Role.CIDATA)):
             require(type(d) is ReviewedDisk and d.checked().role is role,
@@ -257,6 +260,8 @@ class InventoryReceipt:
     manifest_sha256: str
     receipt_sha256: str
     line: bytes
+    prior_boot_id: str
+    boot_transition_verified: bool
     status: str = "INVENTORY_ONLY"
 
 
@@ -269,7 +274,7 @@ def identity_gate(manifest, reader):
     actual_uuid=line_text(reader.identity("dmi_uuid")).lower()
     boot_id=line_text(reader.identity("boot_id")).lower()
     require(exact_hex(actual_uuid,UUID) and actual_uuid==manifest.dmi_uuid
-            and exact_hex(boot_id,UUID)
+            and exact_hex(boot_id,UUID) and boot_id!=manifest.prior_boot_id
             and (manifest.reviewed_boot_id is None or boot_id==manifest.reviewed_boot_id)
             and line_text(reader.identity("vendor"))=="QEMU",
             "disposable guest identity mismatch")
@@ -355,12 +360,13 @@ def _probe_inventory(manifest,reader,provenance):
                 and posixpath.normpath(posixpath.join("/dev/disk/by-label",label))=="/dev/"+seed.name,
                 "CIDATA label changed")
     expected_fields={"nonce":manifest.nonce,"dmi_uuid":manifest.dmi_uuid,
-                     "reviewed_boot_id":manifest.reviewed_boot_id,
+                     "reviewed_boot_id":manifest.reviewed_boot_id,"prior_boot_id":manifest.prior_boot_id,
                      "disks":[{"role":d.role.value,"serial":d.serial,"size":d.size,
                                "device":d.device} for d in manifest.disks]}
     manifest_sha=hashlib.sha256(canonical(expected_fields)).hexdigest()
     fields={"version":1,"status":"INVENTORY_ONLY","nonce":manifest.nonce,
             "dmi_uuid":actual_uuid,"boot_id":boot_id,"instance_id":manifest.instance_id,
+            "prior_boot_id":manifest.prior_boot_id,"boot_transition_verified":True,
             "root_device":root.device,"root_disk":boot[1].device,"disks":facts,
             "manifest_sha256":manifest_sha,
             "provenance":provenance,
@@ -372,7 +378,7 @@ def _probe_inventory(manifest,reader,provenance):
     require(len(line)<=MAX_RECEIPT_BYTES, "oversized inventory receipt")
     return InventoryReceipt(manifest.nonce,actual_uuid,boot_id,manifest.instance_id,
                             root.device,boot[1].device,tuple((x[0].role,x[1]) for x in ordered),
-                            manifest_sha,receipt_sha,line)
+                            manifest_sha,receipt_sha,line,manifest.prior_boot_id,True)
 
 
 def probe_inventory(manifest,reader):

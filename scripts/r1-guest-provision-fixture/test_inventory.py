@@ -65,7 +65,7 @@ def manifest(seed=True):
     return Manifest(NONCE,DMI,ReviewedDisk(Role.BOOT,"mvr1b-"+NONCE[:12],8*GIB,(8,0)),
                     ReviewedDisk(Role.STATE,"mvr1s-"+NONCE[:12],GIB),
                     ReviewedDisk(Role.CONTENT,"mvr1c-"+NONCE[:12],GIB),
-                    ReviewedDisk(Role.CIDATA,"seed-exact",2*1024*1024,(11,0)) if seed else None)
+                    "99999999-8888-7777-6666-555555555555",ReviewedDisk(Role.CIDATA,"seed-exact",2*1024*1024,(11,0)) if seed else None)
 
 
 class InventoryTests(unittest.TestCase):
@@ -122,6 +122,26 @@ class InventoryTests(unittest.TestCase):
         for instance in (dedicated,dedicated+"\n"):
             f=Fake();f.identity_values["instance"]=instance
             self.assertEqual(probe_inventory(m,f).instance_id,dedicated)
+
+    def test_prior_boot_transition_before_block_reads(self):
+        prior="99999999-8888-7777-6666-555555555555"
+        m=replace(manifest(),prior_boot_id=prior)
+        r=probe_inventory(m,Fake())
+        self.assertEqual(r.prior_boot_id,prior)
+        self.assertIs(r.boot_transition_verified,True)
+        fields=json.loads(r.line[len(PREFIX):])
+        self.assertEqual(fields["prior_boot_id"],prior)
+        self.assertIs(fields["boot_transition_verified"],True)
+        f=Fake();f.identity_values["boot_id"]=prior+"\n"
+        self.refused(m,f)
+        self.assertNotIn("block_names",f.calls)
+        for previous in (None,"bad","00000000-0000-0000-0000-000000000000",BOOT):
+            f=Fake()
+            self.refused(replace(m,prior_boot_id=previous),f)
+            self.assertNotIn("block_names",f.calls)
+        f=Fake()
+        self.refused(replace(m,reviewed_boot_id=prior),f)
+        self.assertNotIn("block_names",f.calls)
 
     def test_bad_inventory_matrix(self):
         changes=[
