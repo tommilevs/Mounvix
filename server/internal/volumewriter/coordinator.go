@@ -293,8 +293,11 @@ type leaseState struct {
 	proof             FenceProof
 	lastNow           time.Time
 	revoked, released bool
+	claim             featureClaimState
 }
 
+// Deprecated: identity-only compatibility check for old fixtures. A writer
+// constructor must ClaimFeature; this check cannot establish feature ownership.
 func (l *Lease) VerifyExclusive(id volumeguard.Identity) error { return l.Verify(id) }
 func (handle *Lease) Verify(id volumeguard.Identity) error {
 	if handle == nil || handle.state == nil {
@@ -303,6 +306,12 @@ func (handle *Lease) Verify(id volumeguard.Identity) error {
 	l := handle.state
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.claim != claimUnbound {
+		return ErrUnavailable
+	}
+	return l.verifyLocked(id)
+}
+func (l *leaseState) verifyLocked(id volumeguard.Identity) error {
 	if l.owner == nil || l.reservation == nil || l.revoked || l.released || id != l.proof.Identity {
 		return ErrUnavailable
 	}
@@ -345,6 +354,12 @@ func (handle *Lease) Release() error {
 	}
 	if l.released {
 		return nil
+	}
+	if l.claim == claimActive {
+		return ErrBusy
+	}
+	if l.claim == claimUncertain {
+		return ErrCleanupUncertain
 	}
 	l.revoked = true
 	e := l.reservation.external.Release()
