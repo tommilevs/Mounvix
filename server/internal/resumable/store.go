@@ -591,12 +591,9 @@ func (s *Store) Append(owner, id string, offset, length int64, r io.Reader, chec
 	if length > st.Length-st.Offset {
 		return st, ErrInvalid
 	}
-	b, e := io.ReadAll(io.LimitReader(r, length+1))
+	b, e := readExactChunk(r, length)
 	if e != nil {
 		return st, e
-	}
-	if int64(len(b)) != length {
-		return st, ErrInvalid
 	}
 	if check != nil {
 		var h hash.Hash
@@ -645,6 +642,45 @@ func (s *Store) Append(owner, id string, offset, length int64, r io.Reader, chec
 		return State{}, e
 	}
 	return st, nil
+}
+
+// readExactChunk allocates one operation-local bounded buffer, rather than a
+// growing io.ReadAll buffer. The extra byte is the overlength sentinel. No
+// pool, retained memory, or cross-request reuse. Caller already holds the
+// exclusive Store lock and has validated the configured chunk bound.
+func readExactChunk(r io.Reader, length int64) ([]byte, error) {
+	if r == nil || length < 0 || length > 8<<20 {
+		return nil, ErrInvalid
+	}
+	b := make([]byte, int(length)+1)
+	n, empty := 0, 0
+	for n < len(b) {
+		got, err := r.Read(b[n:])
+		if got < 0 || got > len(b)-n {
+			return nil, ErrInvalid
+		}
+		n += got
+		// Preserve underlying non-EOF errors even when the declared length
+		// has arrived (e.g. socket deadline or explicit unexpected EOF).
+		if err != nil {
+			if err != io.EOF {
+				return nil, err
+			}
+			break
+		}
+		if got == 0 {
+			empty++
+			if empty >= 100 {
+				return nil, io.ErrNoProgress
+			}
+		} else {
+			empty = 0
+		}
+	}
+	if int64(n) != length {
+		return nil, ErrInvalid
+	}
+	return b[:n], nil
 }
 
 // Finish verifies exact completed content with bounded streaming SHA256,
