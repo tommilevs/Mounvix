@@ -66,6 +66,7 @@ type App struct {
 	background             sync.WaitGroup
 	started                time.Time
 	telemetry              serverTelemetry
+	diagnostics            requestDiagnostics
 }
 
 // SetCatalogSource configures the signed catalog source before the HTTP server starts.
@@ -476,6 +477,7 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/settings", a.requireAuth(a.handleSettings))
 	a.mux.HandleFunc("/logs", a.requireAdmin(a.handleLogs))
 	a.mux.HandleFunc("/stats", a.requireAdmin(a.handleStats))
+	a.mux.HandleFunc("/api/v1/diagnostics/http", a.handleHTTPDiagnostics)
 	a.mux.HandleFunc("/dav/", a.handleDAV)
 	a.mux.HandleFunc("/media", a.requireAuth(a.handleMediaPage))
 	a.mux.HandleFunc("/api/v1/media/capabilities", a.handleMediaCapabilities)

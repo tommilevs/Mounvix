@@ -18,7 +18,7 @@ var latencyBoundsMS = [...]uint64{1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5
 
 type telemetryCounts struct {
 	Requests, ClientErrors, ServerErrors, InBytes, OutBytes uint64
-	Latency [14]uint64
+	Latency                                                 [14]uint64
 }
 
 func (c *telemetryCounts) add(status int, in, out uint64, elapsed time.Duration) {
@@ -40,14 +40,14 @@ func (c *telemetryCounts) add(status int, in, out uint64, elapsed time.Duration)
 
 type telemetryMinute struct {
 	Minute int64
-	Valid bool
+	Valid  bool
 	Counts telemetryCounts
 }
 
 type serverTelemetry struct {
-	mu sync.Mutex
-	active uint64
-	total telemetryCounts
+	mu      sync.Mutex
+	active  uint64
+	total   telemetryCounts
 	minutes [telemetryMinutes]telemetryMinute
 }
 
@@ -63,7 +63,7 @@ func (m *serverTelemetry) finish(now time.Time, status int, in, out uint64, elap
 	m.active--
 	m.total.add(status, in, out, elapsed)
 	minute := now.Unix() / 60
-	i := int((minute % telemetryMinutes + telemetryMinutes) % telemetryMinutes)
+	i := int((minute%telemetryMinutes + telemetryMinutes) % telemetryMinutes)
 	if !m.minutes[i].Valid || m.minutes[i].Minute != minute {
 		m.minutes[i] = telemetryMinute{Minute: minute, Valid: true}
 	}
@@ -71,14 +71,14 @@ func (m *serverTelemetry) finish(now time.Time, status int, in, out uint64, elap
 }
 
 type telemetryView struct {
-	Total telemetryCounts
-	Active uint64
-	P50, P95, P99 string
+	Total                      telemetryCounts
+	Active                     uint64
+	P50, P95, P99              string
 	RequestPoints, ErrorPoints string
-	PeakRequests uint64
-	ObservedMinutes int
-	RuntimeMiB string
-	Goroutines string
+	PeakRequests               uint64
+	ObservedMinutes            int
+	RuntimeMiB                 string
+	Goroutines                 string
 }
 
 func percentileBound(c telemetryCounts, p uint64) string {
@@ -104,10 +104,10 @@ func (m *serverTelemetry) snapshot(now, started time.Time) telemetryView {
 	total, active, mins := m.total, m.active, m.minutes
 	m.mu.Unlock()
 	v := telemetryView{Total: total, Active: active, P50: percentileBound(total, 50), P95: percentileBound(total, 95), P99: percentileBound(total, 99), RuntimeMiB: "—", Goroutines: "—"}
-	last := now.Unix()/60
-	first := last-telemetryMinutes+1
+	last := now.Unix() / 60
+	first := last - telemetryMinutes + 1
 	if !started.IsZero() && started.Unix()/60 > first {
-		first = started.Unix()/60
+		first = started.Unix() / 60
 	}
 	if first > last {
 		first = last
@@ -116,21 +116,25 @@ func (m *serverTelemetry) snapshot(now, started time.Time) telemetryView {
 	for _, b := range mins {
 		if b.Valid && b.Minute >= first && b.Minute <= last {
 			counts[b.Minute-first] = b.Counts
-			if b.Counts.Requests > v.PeakRequests { v.PeakRequests = b.Counts.Requests }
+			if b.Counts.Requests > v.PeakRequests {
+				v.PeakRequests = b.Counts.Requests
+			}
 		}
 	}
-	v.ObservedMinutes = int(last-first+1)
+	v.ObservedMinutes = int(last - first + 1)
 	peak := v.PeakRequests
-	if peak == 0 { peak = 1 }
+	if peak == 0 {
+		peak = 1
+	}
 	var reqPoints, errPoints strings.Builder
 	for i := 0; i < v.ObservedMinutes; i++ {
-		x := (telemetryMinutes-v.ObservedMinutes+i)*10
+		x := (telemetryMinutes - v.ObservedMinutes + i) * 10
 		fmt.Fprintf(&reqPoints, "%d,%d ", x, 100-int(counts[i].Requests*95/peak))
 		fmt.Fprintf(&errPoints, "%d,%d ", x, 100-int(counts[i].ServerErrors*95/peak))
 	}
 	v.RequestPoints, v.ErrorPoints = strings.TrimSpace(reqPoints.String()), strings.TrimSpace(errPoints.String())
 	// Read only when an administrator opens the page, not on every request.
-	samples := []metrics.Sample{{Name:"/memory/classes/total:bytes"},{Name:"/memory/classes/heap/released:bytes"},{Name:"/sched/goroutines:goroutines"}}
+	samples := []metrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}, {Name: "/sched/goroutines:goroutines"}}
 	metrics.Read(samples)
 	if samples[0].Value.Kind() == metrics.KindUint64 && samples[1].Value.Kind() == metrics.KindUint64 {
 		totalMem, released := samples[0].Value.Uint64(), samples[1].Value.Uint64()
@@ -149,16 +153,16 @@ type telemetryBody struct {
 	n uint64
 }
 
-func (b *telemetryBody) Read(p []byte) (int,error) {
+func (b *telemetryBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
 	b.n += uint64(n)
-	return n,err
+	return n, err
 }
 
 type telemetryWriter struct {
 	http.ResponseWriter
 	status int
-	n uint64
+	n      uint64
 }
 
 func (w *telemetryWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -170,56 +174,75 @@ func (w *telemetryWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-func (w *telemetryWriter) Write(p []byte) (int,error) {
-	if w.status == 0 { w.status = http.StatusOK }
-	n,err := w.ResponseWriter.Write(p)
+func (w *telemetryWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	n, err := w.ResponseWriter.Write(p)
 	w.n += uint64(n)
-	return n,err
+	return n, err
 }
 
 // Keep the underlying net/http transfer fast path when it is available.
-func (w *telemetryWriter) ReadFrom(r io.Reader) (int64,error) {
-	if rf,ok := w.ResponseWriter.(io.ReaderFrom);ok {
-		if w.status == 0 { w.status = http.StatusOK }
-		n,err := rf.ReadFrom(r)
+func (w *telemetryWriter) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		if w.status == 0 {
+			w.status = http.StatusOK
+		}
+		n, err := rf.ReadFrom(r)
 		w.n += uint64(n)
-		return n,err
+		return n, err
 	}
-	return io.Copy(struct{io.Writer}{w},r)
+	return io.Copy(struct{ io.Writer }{w}, r)
 }
 
 func (w *telemetryWriter) Flush() {
-	if w.status == 0 { w.status = http.StatusOK }
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
 	_ = http.NewResponseController(w.ResponseWriter).Flush()
 }
 
-func (a *App) observeHTTP(w http.ResponseWriter,r *http.Request, next func(http.ResponseWriter,*http.Request)) {
+func (a *App) observeHTTP(w http.ResponseWriter, r *http.Request, next func(http.ResponseWriter, *http.Request)) {
 	// WebSocket upgrades need the original optional writer interfaces;
 	// these are intentionally outside these finite HTTP request statistics.
-	if strings.EqualFold(r.Header.Get("Upgrade"),"websocket") {
-		next(w,r)
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		next(w, r)
 		return
 	}
 	a.telemetry.begin()
 	started := time.Now()
-	tw := &telemetryWriter{ResponseWriter:w}
+	requestID := a.diagnostics.newID(a.started)
+	subsystem := diagnosticSubsystem(r.URL.Path, a.configSnapshot().PublicBasePath)
+	w.Header().Set("X-Mounvix-Request-ID", requestID)
+	tw := &telemetryWriter{ResponseWriter: w}
 	var input *telemetryBody
 	if r.Body != nil && r.Body != http.NoBody {
-		input = &telemetryBody{ReadCloser:r.Body}
+		input = &telemetryBody{ReadCloser: r.Body}
 		r.Body = input
 	}
-	defer func(){
+	defer func() {
 		status := tw.status
-		if status == 0 { status = http.StatusOK }
+		if status == 0 {
+			status = http.StatusOK
+		}
 		var in uint64
-		if input != nil { in = input.n }
+		if input != nil {
+			in = input.n
+		}
 		out := tw.n
-		if r.Method == http.MethodHead { out = 0 }
+		if r.Method == http.MethodHead {
+			out = 0
+		}
+		now := time.Now()
+		duration := now.Sub(started)
 		if recovered := recover(); recovered != nil {
-			a.telemetry.finish(time.Now(), http.StatusInternalServerError, in, out, time.Since(started))
+			a.telemetry.finish(now, http.StatusInternalServerError, in, out, duration)
+			a.diagnostics.record(now, requestID, subsystem, r.Method, http.StatusInternalServerError, duration, in, out)
 			panic(recovered)
 		}
-		a.telemetry.finish(time.Now(),status,in,out,time.Since(started))
+		a.telemetry.finish(now, status, in, out, duration)
+		a.diagnostics.record(now, requestID, subsystem, r.Method, status, duration, in, out)
 	}()
-	next(tw,r)
+	next(tw, r)
 }
