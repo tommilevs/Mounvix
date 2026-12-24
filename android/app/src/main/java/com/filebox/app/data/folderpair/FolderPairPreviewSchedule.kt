@@ -38,7 +38,7 @@ internal data class PreviewEnvironment(
 internal enum class PreviewTrigger { CHANGE_HINT, SCHEDULED_FALLBACK }
 internal enum class ScheduleReason {
     NOT_DUE, DISABLED, CANCELLED, POLICY_CHANGED, CLOCK_STALE, RUN_ACTIVE, RECOVERY_REQUIRED,
-    ENVIRONMENT_STALE, WIFI_REQUIRED, CHARGING_REQUIRED, SSID_UNVERIFIED, SSID_NOT_ALLOWED
+    ENVIRONMENT_STALE, WIFI_REQUIRED, CHARGING_REQUIRED, SSID_UNVERIFIED, SSID_NOT_ALLOWED, ADMISSION_UNAVAILABLE
 }
 internal sealed interface PreviewScheduleDecision {
     /** Advisory eligibility only, not a network/write/scheduler permission. */
@@ -171,7 +171,7 @@ internal data class PreviewHistoryEntry(
         require(rowsObserved in 0..SCHEDULE_ROWS_LIMIT)
         if (outcome == PreviewHistoryOutcome.SKIPPED) {
             require(runId == null && skipReason in setOf(ScheduleReason.ENVIRONMENT_STALE, ScheduleReason.WIFI_REQUIRED,
-                ScheduleReason.CHARGING_REQUIRED, ScheduleReason.SSID_UNVERIFIED, ScheduleReason.SSID_NOT_ALLOWED))
+                ScheduleReason.CHARGING_REQUIRED, ScheduleReason.SSID_UNVERIFIED, ScheduleReason.SSID_NOT_ALLOWED, ScheduleReason.ADMISSION_UNAVAILABLE))
             require(startedAtMs == endedAtMs && rowsObserved == 0)
         } else {
             require(runId != null && UUID.fromString(runId).toString() == runId && skipReason == null)
@@ -300,6 +300,20 @@ internal object PreviewScheduleLifecycle {
             last.skipReason == wait.reason && nowMs-last.endedAtMs < policy.minAttemptGapMs) return state
         return append(state.copy(revision=state.revision+1,updatedAtMs=nowMs),
             PreviewHistoryEntry(null,trigger,PreviewHistoryOutcome.SKIPPED,nowMs,nowMs,0,wait.reason))
+    }
+
+    /** Due preview cannot be admitted across process restart without a trusted
+     * signed-route authority. Record an explicit non-completing skip, not a run.
+     */
+    fun recordAdmissionUnavailable(policy: FolderPairPreviewSchedulePolicy,state: PreviewScheduleState,
+                                   env: PreviewEnvironment?,nowMs: Long): PreviewScheduleState? {
+        if (!valid(policy,state,nowMs)) return null
+        val due=policy.evaluate(state,env,nowMs) as? PreviewScheduleDecision.Eligible ?: return null
+        val last=state.history.lastOrNull()
+        if(last?.outcome==PreviewHistoryOutcome.SKIPPED && last.trigger==due.trigger &&
+            last.skipReason==ScheduleReason.ADMISSION_UNAVAILABLE && nowMs-last.endedAtMs<policy.minAttemptGapMs) return state
+        return append(state.copy(revision=state.revision+1,updatedAtMs=nowMs),
+            PreviewHistoryEntry(null,due.trigger,PreviewHistoryOutcome.SKIPPED,nowMs,nowMs,0,ScheduleReason.ADMISSION_UNAVAILABLE))
     }
 
     private fun close(state: PreviewScheduleState,run: ActivePreviewCheckpoint,outcome: PreviewHistoryOutcome,nowMs: Long): PreviewScheduleState? {
