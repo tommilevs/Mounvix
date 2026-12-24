@@ -13,6 +13,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 
 /**
@@ -31,7 +33,8 @@ internal data class DavProofContext(
     val depth: Int,
     val status: Int,
     val decodedBodySha256: String,
-    val headers: Map<String, List<String>>
+    val headers: Map<String, List<String>>,
+    val requestNonce: String? = null
 )
 
 internal data class DavResponseProof(
@@ -58,6 +61,7 @@ internal class OkHttpFolderPairTransport private constructor(
         this(baseUri, user, password, verifier, null)
 
     private val binding = DavRootBinding(baseUri, false)
+    private val nonceRandom = SecureRandom()
     // Never clone a client that could carry permissive TLS, cookies, interceptors,
     // a proxy authenticator or cached responses from a different profile.
     private val client = OkHttpClient.Builder()
@@ -90,6 +94,9 @@ internal class OkHttpFolderPairTransport private constructor(
             .header("Cache-Control", "no-store")
         if (user.isNotEmpty() || password.isNotEmpty())
             builder.header("Authorization", Credentials.basic(user, password))
+        val nonce = if (verifier != null) Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(ByteArray(32).also(nonceRandom::nextBytes)) else null
+        if (nonce != null) builder.header(SignedDavProofVerifier.NONCE_HEADER, nonce)
         val httpRequest = builder.build()
         if (!httpRequest.url.isHttps || httpRequest.url.encodedPath != request.uri.rawPath) throw DavUnavailable()
         val call = client.newCall(httpRequest)
@@ -135,7 +142,7 @@ internal class OkHttpFolderPairTransport private constructor(
                 val proof = if (mayProve) verifier?.verify(DavProofContext(request.uri, request.depth,
                     response.code, MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") {
                         "%02x".format(it.toInt() and 255)
-                    }, response.headers.toMultimap())) else null
+                    }, response.headers.toMultimap(), nonce)) else null
                 check()
                 val root = proof?.verifiedRootId?.takeIf { it.isNotBlank() && it.length <= 512 }
                 return Result(request.uri, redirected, response.code, root,
