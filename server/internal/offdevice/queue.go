@@ -144,13 +144,15 @@ type Completion struct {
 type Operation string
 
 const (
-	OpEnqueue   Operation = "enqueue"
-	OpClaim     Operation = "claim"
-	OpHeartbeat Operation = "heartbeat"
-	OpComplete  Operation = "complete"
-	OpInspect   Operation = "inspect"
-	OpCancel    Operation = "cancel"
-	OpSweep     Operation = "sweep"
+	OpEnqueue     Operation = "enqueue"
+	OpClaim       Operation = "claim"
+	OpHeartbeat   Operation = "heartbeat"
+	OpComplete    Operation = "complete"
+	OpInspect     Operation = "inspect"
+	OpCancel      Operation = "cancel"
+	OpSweep       Operation = "sweep"
+	OpReadObject  Operation = "read_object"
+	OpWriteObject Operation = "write_object"
 )
 
 type Access struct {
@@ -164,6 +166,7 @@ type Access struct {
 	ResultSHA256 string
 	ResultBytes  int64
 	JobID        string
+	Attempt      int
 }
 type Limits struct {
 	MaxRecords         int
@@ -320,7 +323,7 @@ func (q *Queue) validBinding(owner, worker, endpoint string, c Capability) bool 
 	return ok && supports(b, c)
 }
 func access(j Job, op Operation) Access {
-	return Access{Operation: op, OwnerID: j.OwnerID, WorkerID: j.WorkerID, EndpointID: j.EndpointID, Capability: j.Capability, InputRef: j.InputRef, JobID: j.ID}
+	return Access{Operation: op, OwnerID: j.OwnerID, WorkerID: j.WorkerID, EndpointID: j.EndpointID, Capability: j.Capability, InputRef: j.InputRef, JobID: j.ID, Attempt: j.Attempts}
 }
 func (q *Queue) rootOK() bool {
 	ri, e := q.root.Stat(".")

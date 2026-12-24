@@ -16,3 +16,37 @@ ACL provider, verified state isolation, logging redaction and bounded TLS
 server header/write deadlines. Fixture only: real loopback TLS with
 independent synthetic endpoint mapping; production socket auth rejects that
 mapping. No OCR, face, AI or video computation, no real media transfer.
+## Explicit object transfer gate (not enabled by default)
+
+Optional WorkerRouteOptions.Objects enables only authenticated GET /input and
+PUT /output. Headers X-Mounvix-Job, X-Mounvix-Lease, X-Mounvix-Capability bind
+the current pinned worker and exact live job attempt. Do not log these headers;
+never allow query tokens, proxy auth, forwarding identities, public listeners
+or non-TLS traffic. No caller path/object ref/hash is accepted by payload
+routes. Descriptor and immutable version originate from trusted local object
+authority. Existing result control verifies independently committed result for
+the same job attempt before a success receipt. Without Objects, payload routes
+fail closed and existing control-only route remains available.
+
+Each stream has one 64 KiB buffer, maximum 16 MiB per object, fixed 15-second
+maximum deadline (existing route option), one active route request and existing
+rate limit. Recheck current worker enrollment, ACL, lease digest, expiry and
+attempt before every chunk and commit; no lease renewal. An explicit local
+owner Cancel may enter while object transfer waits for data; other transitions
+remain serialized. Socket IO occurs outside authorization locks. Revocation
+cannot recall previously transmitted authenticated bytes; final digest detects
+invalid/truncated streams, and receiver must never accept partial input or
+retry uncertain publication automatically. Close denies new operations and
+waits for the transfer/cancel to drain.
+
+The ObjectAuthority remains an explicit trusted integration contract, not a
+production implementation. It must provision per-attempt immutable
+descriptor/handle, enforce current ACL, authoritative byte/count reserve,
+private anchored staging, no-overwrite publication, independent digest/length
+verification, cancellation/deadline, durable uncertainty reconciliation and
+safe abort. No ambient path fallback. A result descriptor must remain private
+until the corresponding accepted receipt; cleanup after an expired/cancelled
+attempt belongs to the owner, never an arbitrary worker request. Tests use
+only disposable byte fixtures and fixed temporary result/staging files, real
+loopback mTLS with test-only endpoint mapping, and hard-link create-only
+publication. No external transfer, actual processing or default registration.

@@ -60,6 +60,7 @@ type WorkerRouteOptions struct {
 	Enrollment        WorkerEnrollment
 	Transport         *peertransport.Pair
 	Policy            WorkerRoutePolicy
+	Objects           ObjectAuthority
 	Limits            Limits
 	Now               func() time.Time
 	BodyTimeout       time.Duration
@@ -78,19 +79,21 @@ type workerContext struct {
 // no other Queue writer may bypass this route contract. No automatic route,
 // listener, dial, network fallback, owner endpoint, or worker execution.
 type DedicatedWorkerRoute struct {
-	mu                    sync.Mutex
-	closing, closed, busy bool
-	closeErr              error
-	lock                  *os.File
-	q                     *Queue
-	protocol              http.Handler
-	auth                  peerprotocol.Auth
-	enrollment            WorkerEnrollment
-	policy                WorkerRoutePolicy
-	requests, limit       int
-	window                time.Duration
-	bodyTimeout           time.Duration
-	since                 time.Time
+	mu                       sync.Mutex
+	closing, closed, busy    bool
+	objectActive, cancelBusy bool
+	closeErr                 error
+	lock                     *os.File
+	q                        *Queue
+	protocol                 http.Handler
+	auth                     peerprotocol.Auth
+	enrollment               WorkerEnrollment
+	policy                   WorkerRoutePolicy
+	objects                  ObjectAuthority
+	requests, limit          int
+	window                   time.Duration
+	bodyTimeout              time.Duration
+	since                    time.Time
 }
 
 func NewDedicatedWorkerRoute(root *os.Root, o WorkerRouteOptions) (*DedicatedWorkerRoute, error) {
@@ -131,7 +134,7 @@ func newDedicatedWorkerRoute(root *os.Root, o WorkerRouteOptions, authFactory fu
 	if err != nil {
 		return nil, err
 	}
-	g := &DedicatedWorkerRoute{lock: lock, enrollment: e, policy: o.Policy, limit: o.RequestsPerWindow, window: o.RateWindow, bodyTimeout: o.BodyTimeout}
+	g := &DedicatedWorkerRoute{lock: lock, enrollment: e, policy: o.Policy, objects: o.Objects, limit: o.RequestsPerWindow, window: o.RateWindow, bodyTimeout: o.BodyTimeout}
 	q, err := Open(root, Options{Limits: o.Limits, Bindings: []Binding{{OwnerID: w.OwnerID, WorkerID: w.WorkerID, EndpointID: w.EndpointID, Capabilities: e.Capabilities}}, Now: o.Now, Authorize: g.authorize})
 	if err != nil {
 		_ = lock.Close()
@@ -160,6 +163,9 @@ func newDedicatedWorkerRoute(root *os.Root, o WorkerRouteOptions, authFactory fu
 		if a.ResultRef == "" || !hexString(a.ResultSHA256, 32) || a.ResultBytes < 0 || a.ResultBytes > maxResultBytes || g.authorize(ctx, a) != nil {
 			return ErrForbidden
 		}
+		if g.objects != nil && g.objects.VerifyCommitted(ctx, a) != nil {
+			return ErrForbidden
+		}
 		return g.policy.VerifyResult(ctx, a)
 	}})
 	if err != nil {
@@ -176,7 +182,7 @@ func (g *DedicatedWorkerRoute) authorize(ctx context.Context, a Access) error {
 	w := e.Identity
 	caller, authenticated := ctx.Value(workerContextKey{}).(workerContext)
 	switch a.Operation {
-	case OpClaim, OpHeartbeat, OpComplete:
+	case OpClaim, OpHeartbeat, OpComplete, OpReadObject, OpWriteObject:
 		if !authenticated || caller.route != g || caller.identity != w || a.OwnerID != w.OwnerID || a.WorkerID != w.WorkerID || a.EndpointID != w.EndpointID || !e.allows(a.Capability) || g.policy.VerifyWorker(ctx, e.copy()) != nil {
 			return ErrForbidden
 		}
@@ -199,7 +205,7 @@ func (g *DedicatedWorkerRoute) enter(worker bool) error {
 	if g.closing || g.closed {
 		return ErrUnavailable
 	}
-	if g.busy {
+	if g.busy || g.cancelBusy {
 		return ErrBusy
 	}
 	if worker {
@@ -227,7 +233,7 @@ func (g *DedicatedWorkerRoute) Close() error {
 	if g.closed {
 		return g.closeErr
 	}
-	if g.busy {
+	if g.busy || g.cancelBusy {
 		return ErrBusy
 	}
 	g.closeErr = g.lock.Close()
@@ -265,10 +271,20 @@ func (g *DedicatedWorkerRoute) Inspect(ctx context.Context, id string) (Job, err
 	return job, nil
 }
 func (g *DedicatedWorkerRoute) Cancel(ctx context.Context, id string) (Job, error) {
-	if err := g.enter(false); err != nil {
-		return Job{}, err
+	g.mu.Lock()
+	special := g.objectActive && !g.cancelBusy && !g.closing && !g.closed
+	if special {
+		g.cancelBusy = true
 	}
-	defer g.leave()
+	g.mu.Unlock()
+	if special {
+		defer func() { g.mu.Lock(); g.cancelBusy = false; g.mu.Unlock() }()
+	} else {
+		if err := g.enter(false); err != nil {
+			return Job{}, err
+		}
+		defer g.leave()
+	}
 	var job Job
 	err := g.ownerTransition(ctx, func(granted context.Context) error {
 		var e error
@@ -359,6 +375,10 @@ func (g *DedicatedWorkerRoute) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	// No cookie, Basic token, forwarding headers, query or alternate path.
 	if g == nil || r == nil || r.URL == nil || r.TLS == nil || !r.TLS.HandshakeComplete || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" {
 		denyWorker(w, r, ErrForbidden)
+		return
+	}
+	if r.URL.Path == "/input" || r.URL.Path == "/output" {
+		g.serveObject(w, r)
 		return
 	}
 	if r.Method != http.MethodPost {
