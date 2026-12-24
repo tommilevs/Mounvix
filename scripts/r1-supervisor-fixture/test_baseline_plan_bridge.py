@@ -20,6 +20,7 @@ from fence import Volume, VolumeView, ContentReceipt, MAX_AGE_NS
 from linux_observation import StatMeta
 from content_receipt import canonical_tree, RAW_SIZE
 from test_content_receipt import entries
+from test_census_fixture import synthetic_test_receipt
 from test_fence import OWNER
 
 
@@ -64,7 +65,7 @@ class Tests(unittest.TestCase):
             keeper=BaselineKeeperWindow(hold,"d"*64,"prelaunch-baseline",NOW+1,NOW+1000,t,True,True,True)
             witness=BaselineWitness(hold,t,t+MAX_AGE_NS,*([True]*17),keeper)
             top=BaselineTopology(spec,i+1,t,kw["views"],(),(spec.owner.supervisor,),(),(),(),(),(),True)
-            samples.append(BaselineSample(BaselineAdmission(top,witness),t))
+            samples.append(BaselineSample(BaselineAdmission(top,witness,synthetic_test_receipt(spec,final,witness,i+1,t)),t))
         windows=tuple(BaselineWindow(samples[2*i],samples[2*i+1],
             ContentReceipt(p.volume.device,RAW_SIZE,"a"*64,canonical_tree(p,f.entries)))
             for i,(p,f) in enumerate(zip(spec.volumes,final.volumes)))

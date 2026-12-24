@@ -12,6 +12,7 @@ from content_receipt import RAW_SIZE, canonical_tree
 from fence import VolumeView, Process, MAX_AGE_NS
 from linux_observation import PinFD, StatMeta
 from test_content_receipt import Raw, entries
+from test_census_fixture import synthetic_test_receipt
 from test_guest_observation_reader import SPEC, OWNER
 
 NOW=100_000_000_000
@@ -60,7 +61,7 @@ def make_admitter(spec,final,clock):
             True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,keeper)
         top=BaselineTopology(spec,seq[0],clock.now,tuple(x.view for x in final.volumes),
             spec.pins,(spec.owner.supervisor,),(),(),(),(),(),True)
-        return BaselineAdmission(top,witness)
+        return BaselineAdmission(top,witness,synthetic_test_receipt(spec,final,witness,seq[0],clock.now))
     return admit
 
 class Tests(unittest.TestCase):

@@ -30,6 +30,8 @@ Before any raw O_PATH:
 - exact expected protected supervisor FDInfo+metadata; this is NOT complete
   all-process/task/FD/alias inventory. The caller must independently verify it.
 
+A separate typed local PrelaunchCensusReceipt is mandatory on BaselineAdmission
+(see PRELAUNCH_CENSUS.md); it does not replace independent host evidence.
 Two identical bounded samples plus repeated exact guest identity and current
 admission precede the raw API; any error/unknown/drift/stale proof refuses.
 Raw O_PATH followed by expected own O_RDONLY FD, actual exact BLKROGET and

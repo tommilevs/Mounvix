@@ -340,6 +340,7 @@ class PrelaunchLinuxReceiptReader(ReadOnlyPrimitives):
         with self._dir(("dev",),budget) as dev,self._dir(("run","mounvix-r1-lab",spec.nonce,label),budget) as root:
             budget.check()
             admission.checked(spec,self._final,self._now())
+            admission.require_current(self._now())
             pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dev)
             try:
                 meta=_meta(os.fstat(pin))
@@ -348,6 +349,7 @@ class PrelaunchLinuxReceiptReader(ReadOnlyPrimitives):
                 with self._dir(("proc",str(spec.owner.supervisor.pid),"fd"),budget) as fds:
                     admission.checked(spec,self._final,self._now())
                     budget.check()
+                    admission.require_current(self._now())
                     raw=os.open(str(pin),os.O_RDONLY|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=fds)
                     try:
                         require(_meta(os.fstat(raw))==meta)

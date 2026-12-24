@@ -310,11 +310,33 @@ class BaselineTopology:
 class BaselineAdmission:
     topology: BaselineTopology
     witness: BaselineWitness
+    census: "PrelaunchCensusReceipt"
 
     def checked(self,spec,final,now):
         require(type(self.topology) is BaselineTopology and type(self.witness) is BaselineWitness)
         self.topology.checked(spec,final,now)
         self.witness.checked(spec,final,now)
+        from prelaunch_census import PrelaunchCensusReceipt
+        require(type(self.census) is PrelaunchCensusReceipt)
+        local=self.census.checked(spec,final,self.witness.hold,now)
+        require(self.census.sequence==self.topology.sequence and self.census.observed_ns<=self.topology.observed_ns
+                and self.census.authority.keeper.binding==self.witness.keeper.binding
+                and (local.pins,local.namespace_members,local.cgroup_members,local.children,local.foreign_fd_holders)
+                ==(self.topology.pins,self.topology.namespace_members,self.topology.cgroup_members,
+                   self.topology.children,self.topology.foreign_fd_holders))
+        return self
+
+
+    def require_current(self,now):
+        """Cheap clock-only recheck AFTER full validation of immutable evidence."""
+        w=self.witness
+        a=self.census.authority
+        require(number(now,0) and max(self.topology.observed_ns,w.observed_ns,w.keeper.observed_ns,
+                    self.census.observed_ns,a.observed_ns,a.keeper.observed_ns)<=now
+                and now<=min(self.topology.observed_ns+MAX_AGE_NS,w.valid_until_ns,
+                    w.keeper.observed_ns+MAX_AGE_NS,w.keeper.stop_ns-1,
+                    self.census.census.started_ns+MAX_AGE_NS,a.valid_until_ns,
+                    a.keeper.observed_ns+MAX_AGE_NS,a.keeper.stop_ns-1))
         return self
 
 
@@ -419,6 +441,7 @@ def collect_baseline_receipts(spec,final,reader,fresh_admission,*,clock=time.mon
     for p,f in zip(spec.volumes,final.volumes):
         before=fresh()
         before.admission.checked(spec,final,budget.check())
+        before.admission.require_current(budget.check())
         # The supplied actual reader (source in guest_baseline_readonly) MUST independently
         # enforce guest identity/RO exact pins/current admission before opening;
         # fake tests use memory only. Do not construct a fake Capture to use

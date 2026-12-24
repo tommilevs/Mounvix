@@ -32,6 +32,8 @@ task/thread, raw-alias, protected FD and endpoint completeness, continuous
 exclusive RO/no writers, keeper/watchdog current, provision-final proof and
 executable no writers and actual dedicated boot transition must independently be verified.
 Previously used bootstrap iid and the prior boot UUID are not acceptable. Validity at most 250ms.
+BaselineAdmission also requires the exact typed local PrelaunchCensusReceipt
+(see PRELAUNCH_CENSUS.md), same hold/keeper/sequence, no boolean-only fallback.
 BaselineTopology includes exact current sole private namespace member (root
 supervisor), empty child/cgroup/listeners/lease/foreign protected FD owners,
 and exact pre-approved RO/CLOEXEC protected pin tuple (empty only if independently

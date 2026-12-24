@@ -332,78 +332,9 @@ class LinuxBlockedReader:
 
     def _scan_owners(self,keys,child_stamp,b):
         self._allowed(b)
-        # Complete task enumeration, not only TGID leaders. Kernel threads
-        # are not skipped or inferred empty: actual FD directories required,
-        # unavailable/unstable metadata => HOLD. No target contents opened.
-        holders={k:set() for k in keys}
-        count_tasks=count_fds=0; census={}
-        proc=self._open_dir(("proc",),b)
-        try:
-            pids=self._pids(proc,b)
-            need(1 in pids and self.spec.owner.supervisor.pid in pids and child_stamp.pid in pids)
-            for pid in pids:
-                leader=self._subdir(proc,str(pid),b)
-                try:
-                    stamp=parse_proc_stat(self._read_at(leader,"stat",8192,b))
-                    need(stamp.pid==pid)
-                    task=self._subdir(leader,"task",b)
-                    try:
-                        tids=numeric_names(self._names(task,MAX_TASKS,b),MAX_TASKS,1)
-                        need(pid in tids)
-                        if pid in (child_stamp.pid,self.spec.owner.supervisor.pid):
-                            need(tids==(pid,) and stamp.process()==(child_stamp if pid==child_stamp.pid else self.spec.owner.supervisor))
-                        count_tasks+=len(tids); need(count_tasks<=MAX_TASKS)
-                        stamps=[]
-                        for tid in tids:
-                            t=self._subdir(task,str(tid),b)
-                            try:
-                                ts=parse_proc_stat(self._read_at(t,"stat",8192,b)); need(ts.pid==tid)
-                                stamps.append((tid,ts))
-                                fds=self._subdir(t,"fd",b)
-                                try:
-                                    nums=numeric_names(self._names(fds,MAX_FDS,b),MAX_FDS,0)
-                                    count_fds+=len(nums); need(count_fds<=MAX_TOTAL_FDS)
-                                    for n in nums:
-                                        name=str(n)
-                                        a=(self._link(fds,name,b),self._stat(fds,name,b,follow=True))
-                                        z=(self._link(fds,name,b),self._stat(fds,name,b,follow=True))
-                                        need(a==z)
-                                        key=(a[1].dev,a[1].inode)
-                                        if key in holders:
-                                            # Any PID1 holder is a refusal, not an omitted owner.
-                                            need(pid>1)
-                                            holders[key].add((stamp.process(),n))
-                                    need(numeric_names(self._names(fds,MAX_FDS,b),MAX_FDS,0)==nums)
-                                finally: os.close(fds)
-                                need(parse_proc_stat(self._read_at(t,"stat",8192,b))==ts)
-                            finally: os.close(t)
-                        need(numeric_names(self._names(task,MAX_TASKS,b),MAX_TASKS,1)==tids)
-                    finally: os.close(task)
-                    need(parse_proc_stat(self._read_at(leader,"stat",8192,b))==stamp)
-                    census[pid]=(stamp,tuple(stamps))
-                finally: os.close(leader)
-            need(self._pids(proc,b)==pids)
-            # Second exact identity/task census after the complete metadata
-            # scan. No claim of atomic kernel snapshot; any churn is HOLD.
-            for pid,(stamp,stamps) in census.items():
-                leader=self._subdir(proc,str(pid),b)
-                try:
-                    need(parse_proc_stat(self._read_at(leader,"stat",8192,b))==stamp)
-                    task=self._subdir(leader,"task",b)
-                    try:
-                        tids=tuple(tid for tid,_ in stamps)
-                        need(numeric_names(self._names(task,MAX_TASKS,b),MAX_TASKS,1)==tids)
-                        for tid,ts in stamps:
-                            t=self._subdir(task,str(tid),b)
-                            try: need(parse_proc_stat(self._read_at(t,"stat",8192,b))==ts)
-                            finally: os.close(t)
-                        need(numeric_names(self._names(task,MAX_TASKS,b),MAX_TASKS,1)==tids)
-                    finally: os.close(task)
-                    need(parse_proc_stat(self._read_at(leader,"stat",8192,b))==stamp)
-                finally: os.close(leader)
-            need(self._pids(proc,b)==pids)
-        finally: os.close(proc)
-        return tuple(FDOwners(dev,ino,tuple(sorted(v))) for (dev,ino),v in holders.items())
+        from guest_task_census import GuardCensusIO, scan_task_fds, special_owners
+        census=scan_task_fds(GuardCensusIO(self),self.spec.owner,child_stamp,b,full=False)
+        return tuple(FDOwners(dev,ino,holders) for dev,ino,holders in special_owners(census,keys))
 
     def _cgroup(self,leader,b):
         self._allowed(b)
