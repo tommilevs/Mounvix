@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -157,5 +158,100 @@ func TestJobPressureCachedResourcesNoRetimestamp(t *testing.T) {
 	report, err := p.observeCachedResources(m, "fixture-volume", in)
 	if err != nil || report.Capacity != pressureobs.TargetMismatch || report.Local == pressureobs.Valid {
 		t.Fatal("cached capacity inferred wrong target identity", report, err)
+	}
+}
+
+func TestJobPressureCachedAcquisitionSerializesObservation(t *testing.T) {
+	type cachedObserver func(*jobPressure, *hostMetrics, string, pressureobs.Input) (pressureobs.Report, error)
+	for _, tc := range []struct {
+		name    string
+		observe cachedObserver
+	}{
+		{"explicit-capacity", (*jobPressure).observeCached},
+		{"cached-resources", (*jobPressure).observeCachedResources},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, clock, _ := pressureFixture(t, pressure.Requirements{})
+			m := &hostMetrics{}
+			firstTime := clock.now()
+			in := pressureInput(firstTime, 1000)
+			m.record(firstTime, in.Host.Snapshot, nil)
+			m.capacity.recordWindow(firstTime.Add(-time.Millisecond), firstTime, in.Capacity.Snapshot)
+
+			// Block only the existing in-memory host cache. The first call
+			// observes the clock under the pressure lock, then must wait for
+			// this cache; no sleeps or actual sampler I/O are involved.
+			m.mu.Lock()
+			locked := true
+			defer func() {
+				if locked {
+					m.mu.Unlock()
+				}
+			}()
+			entered := make(chan struct{})
+			var once sync.Once
+			p.now = func() time.Time {
+				now := clock.now()
+				once.Do(func() { close(entered) })
+				return now
+			}
+			type result struct {
+				report pressureobs.Report
+				err    error
+			}
+			first := make(chan result, 1)
+			go func() {
+				r, e := tc.observe(p, m, "fixture-volume", in)
+				first <- result{r, e}
+			}()
+			select {
+			case <-entered:
+			case <-time.After(2 * time.Second):
+				t.Fatal("cached observer did not enter before acquiring host cache")
+			}
+			// Deterministic: host cache is still held here. An observer which
+			// gathers before taking p.mu would allow this lock to succeed.
+			if p.mu.TryLock() {
+				p.mu.Unlock()
+				t.Fatal("cache gathering was outside observation serialization")
+			}
+			clock.advance(2 * time.Second)
+			secondTime := clock.now()
+			revoked := pressureInput(secondTime, 2000)
+			revoked.Target.Verified = false
+			secondStarted := make(chan struct{})
+			second := make(chan result, 1)
+			go func() {
+				close(secondStarted)
+				r, e := p.observe("fixture-volume", revoked)
+				second <- result{r, e}
+			}()
+			<-secondStarted
+			m.mu.Unlock()
+			locked = false
+			var a, b result
+			select {
+			case a = <-first:
+			case <-time.After(2 * time.Second):
+				t.Fatal("cached observation failed to drain")
+			}
+			select {
+			case b = <-second:
+			case <-time.After(2 * time.Second):
+				t.Fatal("later observation failed to drain")
+			}
+			if a.err != nil || a.report.Local != pressureobs.Valid {
+				t.Fatal("first observation invalid", a)
+			}
+			if b.err != nil || b.report.Local == pressureobs.Valid || b.report.Target != pressureobs.Unavailable {
+				t.Fatal("revocation not observed", b)
+			}
+			p.mu.Lock()
+			last, valid := p.lastCycle, p.localValid
+			p.mu.Unlock()
+			if last != secondTime || valid {
+				t.Fatal("earlier cached observation overwrote later revocation", last, valid)
+			}
+		})
 	}
 }

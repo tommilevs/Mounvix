@@ -182,8 +182,14 @@ func (h *hostCapacityState) latestPressureCapacity(now time.Time) pressureobs.Ca
 // passive collector. Panel capacity completion timestamp is NOT a capacity
 // observation start time. Never use cached throughput or infer WAN/VPN health.
 func (p *jobPressure) observeCached(m *hostMetrics, volumeID string, in pressureobs.Input) (pressureobs.Report, error) {
+	if p == nil || !p.enabled {
+		return pressureobs.Report{}, nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
 	in.Host = m.latestPressureHost()
-	return p.observe(volumeID, in)
+	return p.observeLocked(now, volumeID, in)
 }
 
 // observeCachedResources explicitly sources host and capacity from existing
@@ -194,11 +200,18 @@ func (p *jobPressure) observeCachedResources(m *hostMetrics, volumeID string, in
 	if p == nil || !p.enabled {
 		return pressureobs.Report{}, nil
 	}
+	// Serialize acquisition with all other gate observations. The cache
+	// mutexes protect only fixed in-memory values; collectors never acquire
+	// p.mu and hold no disk/network work under their cache locks.
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
 	in.Capacity = pressureobs.CapacityObservation{}
 	if m != nil {
-		in.Capacity = m.capacity.latestPressureCapacity(p.now())
+		in.Capacity = m.capacity.latestPressureCapacity(now)
 	}
-	return p.observeCached(m, volumeID, in)
+	in.Host = m.latestPressureHost()
+	return p.observeLocked(now, volumeID, in)
 }
 
 func (p *jobPressure) observe(volumeID string, in pressureobs.Input) (pressureobs.Report, error) {
@@ -207,7 +220,12 @@ func (p *jobPressure) observe(volumeID string, in pressureobs.Input) (pressureob
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	now := p.now()
+	return p.observeLocked(p.now(), volumeID, in)
+}
+
+// observeLocked applies an observation while p.mu is held. Cached callers
+// hold the same lock from before acquisition through publication.
+func (p *jobPressure) observeLocked(now time.Time, volumeID string, in pressureobs.Input) (pressureobs.Report, error) {
 	// Identity disagreement or missing verification immediately blocks the
 	// local gate. Health observations are still independent and timestamped.
 	if volumeID != p.cfg.VolumeID {
