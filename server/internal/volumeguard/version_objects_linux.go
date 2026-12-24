@@ -70,14 +70,25 @@ func versionFile(s string) bool { return s == "blob" || s == "receipt.json" }
 // trusted independent-storage authority. Production caller must use Open
 // for the destination UUID. Never expose this stage via other adapters.
 func OpenVersionObjects(p *PinnedRoot, verify func() error) (*VersionObjectRoot, error) {
+	return openVersionObjects(p, verify, true)
+}
+
+// OpenExistingVersionObjects never initializes missing source storage.
+func OpenExistingVersionObjects(p *PinnedRoot, verify func() error) (*VersionObjectRoot, error) {
+	return openVersionObjects(p, verify, false)
+}
+func openVersionObjects(p *PinnedRoot, verify func() error, initialize bool) (*VersionObjectRoot, error) {
 	if p == nil || verify == nil || verify() != nil || p.VerifyMarker() != nil {
 		return nil, ErrUnavailable
 	}
-	e := unix.Mkdirat(int(p.dir.Fd()), VersionObjectsName, 0700)
-	if e != nil && !errors.Is(e, os.ErrExist) {
-		return nil, e
+	created := false
+	if initialize {
+		e := unix.Mkdirat(int(p.dir.Fd()), VersionObjectsName, 0700)
+		if e != nil && !errors.Is(e, os.ErrExist) {
+			return nil, e
+		}
+		created = e == nil
 	}
-	created := e == nil
 	f, e := openPathAt(p.dir, VersionObjectsName)
 	if e != nil {
 		return nil, ErrUnavailable
