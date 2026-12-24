@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "scope": "Known Tink 1.24.0 Android draft dependency delta only",
+  "status": "NOT_RELEASE_COMPLETE",
+  "releaseGates": [
+    "Resolve final releaseRuntimeClasspath and independently verify artifact provenance, checksums/signatures, metadata, complete licensing and all packaged components including shaded code.",
+    "Review compatibility and applicable notices against actual shipped component/source inventory; resolve remaining transitive/version selections including org.jetbrains:annotations and Kotlin variants.",
+    "Verify byte-identical license assets and readable attributions inside actual signed release APK and accompanying distribution. This manifest alone does not establish compliance.",
+    "Keep feature disabled and do not publish release until gates are verified."
+  ],
+  "licenses": [
+    {
+      "file": "LICENSE-APACHE-2.0.txt",
+      "spdx": "Apache-2.0",
+      "source": "https://github.com/tink-crypto/tink-java/blob/v1.24.0/LICENSE",
+      "gitBlob": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "file": "LICENSE-protobuf-v33.6.txt",
+      "spdx": "BSD-3-Clause",
+      "source": "https://github.com/protocolbuffers/protobuf/blob/v33.6/LICENSE",
+      "gitBlob": "19b305b00060a774a9180fb916c14b49edb2008f",
+      "sha256": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+    },
+    {
+      "file": "LICENSE-jsr305-BSD-3-Clause.txt",
+      "spdx": "BSD-3-Clause",
+      "source": "https://chromium.googlesource.com/external/jsr-305/+/fdfdc61084f5084c0ea2fd344c3840c4bda3e893/ri/LICENSE",
+      "gitBlob": "67366813ab6aa39c88b5c65af4067bd785d90278",
+      "sha256": "fb9bdee1ef51ee85a17d04fda7fbf0ea2af92454b151a252c13cea7a720f3a8b"
+    },
+    {
+      "file": "LICENSE-CC-BY-2.5.txt",
+      "spdx": "CC-BY-2.5",
+      "source": "https://github.com/spdx/license-list-data/blob/v3.26.0/text/CC-BY-2.5.txt",
+      "canonical": "https://creativecommons.org/licenses/by/2.5/legalcode",
+      "gitBlob": "c20d60f8ab93e5c50b31bbac2a8ae3917c24bc9d",
+      "sha256": "82d2eddedf451177a12c9753e518352f7f90fd4ca3542111c499be981e9a9600"
+    }
+  ],
+  "components": [
+    {
+      "gav": "com.google.crypto.tink:tink-android:1.24.0",
+      "artifact": "tink-android-1.24.0.jar",
+      "observedSha256": "86ff5d879d4ac5e827ae3974c90fce1a25e7c2698538af833ed824efbfe4c06e",
+      "licenses": [
+        "LICENSE-APACHE-2.0.txt"
+      ],
+      "source": "https://github.com/tink-crypto/tink-java/tree/v1.24.0",
+      "copyrightEvidence": "https://github.com/tink-crypto/tink-java/blob/v1.24.0/src/main/java/com/google/crypto/tink/StreamingAead.java",
+      "attribution": "Google Inc. (2017 copyright in StreamingAead.java); Tink contributors",
+      "embedded": [
+        "com.google.protobuf:protobuf-javalite:4.33.6"
+      ]
+    },
+    {
+      "gav": "com.google.protobuf:protobuf-javalite:4.33.6",
+      "embeddedIn": "com.google.crypto.tink:tink-android:1.24.0",
+      "namespace": "com.google.crypto.tink.shaded.protobuf",
+      "licenseScope": "Relocated classes observed inside Tink jar; exact upstream build pins protobuf 33.6 / Java 4.33.6, both Java and javalite listed. Verify exact final packaged embedded inventory.",
+      "licenses": [
+        "LICENSE-protobuf-v33.6.txt"
+      ],
+      "source": "https://github.com/protocolbuffers/protobuf/tree/v33.6",
+      "provenance": [
+        "https://github.com/tink-crypto/tink-java/blob/v1.24.0/MODULE.bazel",
+        "https://github.com/tink-crypto/tink-java/blob/v1.24.0/BUILD.bazel",
+        "https://github.com/tink-crypto/tink-java/blob/v1.24.0/jar_jar_rules.txt"
+      ],
+      "attribution": "Copyright 2008 Google Inc. All rights reserved."
+    },
+    {
+      "gav": "com.google.code.gson:gson:2.13.2",
+      "artifact": "gson-2.13.2.jar",
+      "observedSha256": "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0",
+      "licenses": [
+        "LICENSE-APACHE-2.0.txt"
+      ],
+      "source": "https://github.com/google/gson/tree/gson-parent-2.13.2",
+      "copyrightEvidence": "https://github.com/google/gson/blob/gson-parent-2.13.2/gson/src/main/java/com/google/gson/Gson.java",
+      "attribution": "Google Inc. (2008 copyright in Gson.java); Gson contributors"
+    },
+    {
+      "gav": "androidx.annotation:annotation-jvm:1.8.2",
+      "artifact": "annotation-jvm-1.8.2.jar",
+      "observedSha256": "9aab326d9492800991854360ac248f493ce7f7c3183519309b78ace9e240f6f6",
+      "licenses": [
+        "LICENSE-APACHE-2.0.txt"
+      ],
+      "source": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2-sources.jar",
+      "sourceSha256": "5add69d7bb907ade52823bf4b15730a1a32cfce6657bfbe7eb865b00107a6369",
+      "sourceBytes": 67324,
+      "attribution": "Copyright 2013-2024 The Android Open Source Project (observed source header years)"
+    },
+    {
+      "gav": "com.google.code.findbugs:jsr305:3.0.2",
+      "artifact": "jsr305-3.0.2.jar",
+      "observedSha256": "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
+      "licenses": [
+        "LICENSE-APACHE-2.0.txt",
+        "LICENSE-jsr305-BSD-3-Clause.txt",
+        "LICENSE-CC-BY-2.5.txt"
+      ],
+      "source": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2-sources.jar",
+      "sourceSha256": "1c9e85e272d0708c6a591dc74828c71603053b48cc75ae83cce56912a2aa063b",
+      "sourceBytes": 18102,
+      "attribution": "Copyright (c) 2007-2009 JSR305 expert group; Copyright (c) 2005 Brian Goetz",
+      "licenseScope": "Exact embedded binary POM declares Apache-2.0. Upstream reference implementation BSD notice retained. Exact source archive has CC-BY-2.5 headers for javax/annotation/concurrent/{GuardedBy,Immutable,NotThreadSafe,ThreadSafe}.java, 27 other Java files lack license headers. Retain all applicable notices; review exact distribution/compatibility before shipping.",
+      "jcipSource": "http://www.jcip.net",
+      "upstreamReferenceLicense": "https://chromium.googlesource.com/external/jsr-305/+/fdfdc61084f5084c0ea2fd344c3840c4bda3e893/ri/LICENSE"
+    },
+    {
+      "gav": "com.google.errorprone:error_prone_annotations:2.41.0",
+      "artifact": "error_prone_annotations-2.41.0.jar",
+      "observedSha256": "a56e782b5b50811ac204073a355a21d915a2107fce13ec711331ad036f660fcc",
+      "licenses": [
+        "LICENSE-APACHE-2.0.txt"
+      ],
+      "source": "https://github.com/google/error-prone/tree/v2.41.0",
+      "copyrightEvidence": "https://github.com/google/error-prone/blob/v2.41.0/annotations/src/main/java/com/google/errorprone/annotations/CheckReturnValue.java",
+      "attribution": "Copyright 2017 The Error Prone Authors (CheckReturnValue.java)"
+    },
+    {
+      "gav": "org.jetbrains.kotlin:kotlin-stdlib:1.9.22",
+      "artifact": "kotlin-stdlib-1.9.22.jar",
+      "observedSha256": "6abe146c27864138b874ccccfe5f534e3eb923c99a1b7b5d45494ee5694f3e0a",
+      "licenses": [
+        "LICENSE-APACHE-2.0.txt"
+      ],
+      "source": "https://github.com/JetBrains/kotlin/tree/v1.9.22",
+      "copyrightEvidence": "https://github.com/JetBrains/kotlin/blob/v1.9.22/libraries/stdlib/src/kotlin/collections/Collections.kt",
+      "attribution": "Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors",
+      "unresolved": [
+        "Effective Gradle module graph, selected org.jetbrains:annotations version, stdlib jdk7/jdk8/common variants, other packaged transitive components."
+      ]
+    }
+  ],
+  "evidenceLimits": [
+    "observedSha256 denotes hashes of locally cached binary JARs, not an independent authenticity proof for every artifact.",
+    "Source archive SHA256 denotes bytes read from the official publisher repository over HTTPS; source licenses not inferred solely from POM.",
+    "Version-pinned source headers shown are representative attribution evidence, not exhaustive source audit.",
+    "No release APK inspected or built. No release workflow modified."
+  ]
+}

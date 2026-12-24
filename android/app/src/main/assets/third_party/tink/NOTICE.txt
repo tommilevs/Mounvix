@@ -1,0 +1,55 @@
+Mounvix Android - third-party notices for the Tink draft dependency delta
+
+This directory records known components, not the complete APK license inventory.
+Mounvix's existing LICENSE and NOTICE remain unchanged. No legal compatibility
+conclusion or production release approval is implied.
+
+Tink 1.24.0 (com.google.crypto.tink:tink-android)
+  Google Inc. and Tink contributors. Apache License 2.0.
+  Source: https://github.com/tink-crypto/tink-java/tree/v1.24.0
+  Full license: LICENSE-APACHE-2.0.txt
+
+Protobuf 33.6 / Java 4.33.6 (embedded in Tink Android)
+  Copyright 2008 Google Inc. All rights reserved.
+  Relocated into com.google.crypto.tink.shaded.protobuf by Tink.
+  Source: https://github.com/protocolbuffers/protobuf/tree/v33.6
+  Full upstream license: LICENSE-protobuf-v33.6.txt
+
+Gson 2.13.2
+  Google Inc. and Gson contributors. Apache License 2.0.
+  Source: https://github.com/google/gson/tree/gson-parent-2.13.2
+  Full license: LICENSE-APACHE-2.0.txt
+
+AndroidX Annotation JVM 1.8.2
+  Copyright 2013-2024 The Android Open Source Project (source header years).
+  Apache License 2.0. Source: https://developer.android.com/jetpack/androidx/releases/annotation
+  Full license: LICENSE-APACHE-2.0.txt
+
+JSR305 3.0.2 (com.google.code.findbugs:jsr305)
+  Copyright (c) 2007-2009, JSR305 expert group. All rights reserved.
+  Upstream reference implementation BSD terms: LICENSE-jsr305-BSD-3-Clause.txt
+  Artifact's embedded POM also specifies Apache License 2.0:
+  LICENSE-APACHE-2.0.txt.
+  The four concurrent annotations GuardedBy, Immutable, NotThreadSafe,
+  ThreadSafe carry separate explicit attribution:
+    Copyright (c) 2005 Brian Goetz
+    Released under the Creative Commons Attribution License 2.5
+    https://creativecommons.org/licenses/by/2.5/
+    Official home: http://www.jcip.net
+    Full legal terms: LICENSE-CC-BY-2.5.txt
+  Source archive: https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2-sources.jar
+  No claim that a single license covers all JSR305 files.
+
+Error Prone Annotations 2.41.0
+  The Error Prone Authors. Apache License 2.0.
+  Source: https://github.com/google/error-prone/tree/v2.41.0
+  Full license: LICENSE-APACHE-2.0.txt
+
+Kotlin Standard Library 1.9.22
+  Copyright 2010-2023 JetBrains s.r.o. and Kotlin Programming Language contributors.
+  Apache License 2.0. Source: https://github.com/JetBrains/kotlin/tree/v1.9.22
+  Full license: LICENSE-APACHE-2.0.txt
+
+See manifest.json for exact coordinates, evidence hashes, provenance and
+unresolved release gates. The release dependency graph and packaged component
+inventory must be independently reviewed before shipping.
