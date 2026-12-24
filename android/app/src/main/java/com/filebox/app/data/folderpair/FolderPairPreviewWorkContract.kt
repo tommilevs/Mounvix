@@ -91,6 +91,24 @@ internal sealed interface PreviewRegistrationRead {
     data class Saved(val registration:PreviewWorkRegistration):PreviewRegistrationRead
     data object Unavailable:PreviewRegistrationRead
 }
+/** Advisory comparison of the exact saved descriptor, not platform status.
+ * The registration coordinator and read-only review share the identical
+ * no-migration check; active/inactive are intentionally irrelevant here.
+ */
+internal enum class PreviewRegistrationCompatibility { NO_RECORD, MATCHES, DIFFERENT, UNAVAILABLE }
+
+internal fun previewRegistrationCompatibility(
+    read: PreviewRegistrationRead,
+    config: LiveFolderPairConfig,
+    profile: LiveProfileIdentity,
+    spec: PreviewWorkPolicySpec
+): PreviewRegistrationCompatibility = when (read) {
+    PreviewRegistrationRead.Missing -> PreviewRegistrationCompatibility.NO_RECORD
+    PreviewRegistrationRead.Unavailable -> PreviewRegistrationCompatibility.UNAVAILABLE
+    is PreviewRegistrationRead.Saved -> if (read.registration.matches(config, profile) && read.registration.spec == spec)
+        PreviewRegistrationCompatibility.MATCHES else PreviewRegistrationCompatibility.DIFFERENT
+}
+
 internal interface PreviewWorkRegistry {
     fun load(pairId:String):PreviewRegistrationRead
     fun save(registration:PreviewWorkRegistration,expected:PreviewRegistrationRead):Boolean
@@ -118,10 +136,12 @@ internal class FolderPairPreviewWorkCoordinator(
         return try {
             val spec=PreviewWorkPolicySpec.from(policy)
             val read=registry.load(config.pairId)
-            if(read==PreviewRegistrationRead.Unavailable)return WorkRegistrationOutcome.UNAVAILABLE
+            when (previewRegistrationCompatibility(read, config, profile, spec)) {
+                PreviewRegistrationCompatibility.UNAVAILABLE -> return WorkRegistrationOutcome.UNAVAILABLE
+                PreviewRegistrationCompatibility.DIFFERENT -> return WorkRegistrationOutcome.DENIED // no implicit migration
+                PreviewRegistrationCompatibility.NO_RECORD, PreviewRegistrationCompatibility.MATCHES -> Unit
+            }
             val previous=(read as? PreviewRegistrationRead.Saved)?.registration
-            if(previous!=null&&(!previous.matches(config,profile)||previous.spec!=spec))
-                return WorkRegistrationOutcome.DENIED // require separately reviewed reset/re-enrollment
             when(val state=journal.load(policy)){
                 ScheduleLoad.Missing -> if(journal.save(policy,PreviewScheduleLifecycle.initialize(policy,nowMs),state)==null)
                     return WorkRegistrationOutcome.UNAVAILABLE

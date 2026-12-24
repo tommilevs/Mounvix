@@ -168,7 +168,8 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
                             // no SAF query, grant acquisition or WorkManager.
                             readPolicyReviewCurrent(reviewProfile, existing.config,
                                 facade::currentProfileIdentity, facade::load,
-                                { AndroidFolderPairPreviewWork.hasReadGrant(context, it) })
+                                { AndroidFolderPairPreviewWork.hasReadGrant(context, it) },
+                                { AndroidFolderPairPreviewWork.registry(context).load(it) })
                         }
                     }
                 }

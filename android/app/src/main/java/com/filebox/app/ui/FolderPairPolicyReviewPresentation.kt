@@ -7,7 +7,10 @@ import com.mounvix.app.data.folderpair.PreviewPolicyDraft
 import com.mounvix.app.data.folderpair.PreviewPolicyDraftAssessment
 import com.mounvix.app.data.folderpair.PreviewPolicyDraftEditor
 import com.mounvix.app.data.folderpair.PreviewPolicyDraftStatus
+import com.mounvix.app.data.folderpair.PreviewRegistrationCompatibility
+import com.mounvix.app.data.folderpair.PreviewRegistrationRead
 import com.mounvix.app.data.folderpair.PreviewWorkPolicySpec
+import com.mounvix.app.data.folderpair.previewRegistrationCompatibility
 
 /** Pure presentation/advisory review; never returns a registrar or a route. */
 /** Fresh explicit-review metadata only; the grant is a point-in-time local
@@ -16,7 +19,8 @@ import com.mounvix.app.data.folderpair.PreviewWorkPolicySpec
 internal data class PolicyReviewCurrent(
     val profile: LiveProfileIdentity?,
     val pair: LiveConfigRead,
-    val localReadGrantVerified: Boolean
+    val localReadGrantVerified: Boolean,
+    val registration: PreviewRegistrationRead = PreviewRegistrationRead.Unavailable
 )
 
 internal fun readPolicyReviewCurrent(
@@ -24,7 +28,8 @@ internal fun readPolicyReviewCurrent(
     expectedPair: LiveFolderPairConfig,
     currentProfile: () -> LiveProfileIdentity?,
     currentConfig: () -> LiveConfigRead,
-    hasExactReadGrant: (LiveFolderPairConfig) -> Boolean
+    hasExactReadGrant: (LiveFolderPairConfig) -> Boolean,
+    loadRegistration: (String) -> PreviewRegistrationRead
 ): PolicyReviewCurrent {
     val profile = currentProfile()
     if (profile != expectedProfile) return PolicyReviewCurrent(profile, LiveConfigRead.Unavailable, false)
@@ -35,13 +40,24 @@ internal fun readPolicyReviewCurrent(
     if (after != profile) return PolicyReviewCurrent(after, LiveConfigRead.Unavailable, false)
     val afterRecord = currentConfig()
     val finalProfile = currentProfile()
-    return if (finalProfile != profile) PolicyReviewCurrent(finalProfile, LiveConfigRead.Unavailable, false)
-    else PolicyReviewCurrent(profile, afterRecord, granted && afterRecord == record)
+    if (finalProfile != profile) return PolicyReviewCurrent(finalProfile, LiveConfigRead.Unavailable, false)
+    if (!granted || afterRecord != record) return PolicyReviewCurrent(profile, afterRecord, false)
+    // One bounded private metadata read for this exact saved pair only.
+    val registration = try { loadRegistration(expectedPair.pairId) }
+        catch (_: RuntimeException) { PreviewRegistrationRead.Unavailable }
+    val registryProfile = currentProfile()
+    if (registryProfile != profile) return PolicyReviewCurrent(registryProfile, LiveConfigRead.Unavailable, false)
+    val registryRecord = currentConfig()
+    val registryFinalProfile = currentProfile()
+    return if (registryFinalProfile != profile) PolicyReviewCurrent(registryFinalProfile, LiveConfigRead.Unavailable, false)
+    else if (registryRecord != record) PolicyReviewCurrent(profile, registryRecord, false)
+    else PolicyReviewCurrent(profile, registryRecord, true, registration)
 }
 
 internal data class PolicyReviewDisplay(
     val status: PreviewPolicyDraftStatus,
-    val lines: List<String>
+    val lines: List<String>,
+    val registrationCompatibility: PreviewRegistrationCompatibility? = null
 ) {
     val resetsDraft: Boolean get() = status in setOf(PreviewPolicyDraftStatus.PROFILE_REQUIRED,
         PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE, PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
@@ -73,7 +89,10 @@ internal fun reviewPolicyDraft(
     val candidate = result.candidate
     val spec = if (result.status == PreviewPolicyDraftStatus.READY_FOR_REVIEW &&
         currentProfile != null && candidate?.matches(currentProfile, currentPair) == true) candidate.spec else null
-    if (spec != null) return PolicyReviewDisplay(result.status, policyReviewLines(spec))
+    if (spec != null && currentProfile != null) {
+        val compatibility = previewRegistrationCompatibility(current.registration, expectedPair, currentProfile, spec)
+        return PolicyReviewDisplay(result.status, policyReviewLines(spec) + policyRegistrationLine(compatibility), compatibility)
+    }
     val status = if (result.status == PreviewPolicyDraftStatus.READY_FOR_REVIEW)
         PreviewPolicyDraftStatus.ENROLLMENT_CHANGED else result.status
     return PolicyReviewDisplay(status, listOf(when (status) {
@@ -84,6 +103,17 @@ internal fun reviewPolicyDraft(
         PreviewPolicyDraftStatus.UTC_WINDOW_INVALID -> "Выберите дни и допустимое время UTC ЧЧ:ММ. Начало раньше конца; только конец может быть 24:00."
         PreviewPolicyDraftStatus.READY_FOR_REVIEW -> error("unreachable")
     }))
+}
+
+private fun policyRegistrationLine(compatibility: PreviewRegistrationCompatibility): String = when (compatibility) {
+    PreviewRegistrationCompatibility.NO_RECORD ->
+        "На момент проверки сохранённая запись регистрации отсутствует. Это не готовность к регистрации."
+    PreviewRegistrationCompatibility.MATCHES ->
+        "Черновик совпадает с сохранённой записью условий. Это не статус фоновой задачи."
+    PreviewRegistrationCompatibility.DIFFERENT ->
+        "Сохранённая запись условий или её привязка отличается. Автоматическая замена запрещена; требуется отдельный пересмотр."
+    PreviewRegistrationCompatibility.UNAVAILABLE ->
+        "Сохранённая запись условий недоступна или не подтверждена. Состояние неизвестно; замена не предлагается."
 }
 
 private val utcDayLabels = listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")

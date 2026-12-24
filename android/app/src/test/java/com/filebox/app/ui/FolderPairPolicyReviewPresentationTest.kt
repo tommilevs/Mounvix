@@ -72,23 +72,24 @@ class FolderPairPolicyReviewPresentationTest {
         val record = LiveConfigRead.Saved(config)
         val ready = readPolicyReviewCurrent(profile, config,
             { calls += "profile"; profile }, { calls += "config"; record },
-            { checked -> assertEquals(config, checked); calls += "grant"; true })
-        assertEquals(listOf("profile", "config", "grant", "profile", "config", "profile"), calls)
+            { checked -> assertEquals(config, checked); calls += "grant"; true },
+            { pairId -> assertEquals(config.pairId, pairId); calls += "registry"; PreviewRegistrationRead.Missing })
+        assertEquals(listOf("profile", "config", "grant", "profile", "config", "profile", "registry", "profile", "config", "profile"), calls)
         assertTrue(ready.localReadGrantVerified)
         assertEquals(PreviewPolicyDraftStatus.READY_FOR_REVIEW,
             reviewPolicyDraft(profile, config, ready, PreviewPolicyDraft(optIn = true)).status)
         for (check in listOf<() -> Boolean>({ false }, { throw SecurityException() })) {
-            val unknown = readPolicyReviewCurrent(profile, config, { profile }, { record }, { check() })
+            val unknown = readPolicyReviewCurrent(profile, config, { profile }, { record }, { check() }, { error("must not read registry after unverified grant") })
             assertEquals(PreviewPolicyDraftStatus.LOCAL_GRANT_UNVERIFIED,
                 reviewPolicyDraft(profile, config, unknown, PreviewPolicyDraft(optIn = true)).status)
         }
         val other = profile.copy(key = "b".repeat(64))
         val wrongProfile = readPolicyReviewCurrent(profile, config, { other },
-            { error("must not read unrelated profile") }, { error("must not check unrelated grant") })
+            { error("must not read unrelated profile") }, { error("must not check unrelated grant") }, { error("must not read unrelated registry") })
         assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
             reviewPolicyDraft(profile, config, wrongProfile, PreviewPolicyDraft(optIn = true)).status)
         val changed = LiveConfigRead.Saved(config.copy(direction = PairDirection.LEFT_TO_RIGHT))
-        val wrongPair = readPolicyReviewCurrent(profile, config, { profile }, { changed }, { error("must not check changed pair") })
+        val wrongPair = readPolicyReviewCurrent(profile, config, { profile }, { changed }, { error("must not check changed pair") }, { error("must not read changed pair registry") })
         assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
             reviewPolicyDraft(profile, config, wrongPair, PreviewPolicyDraft(optIn = true)).status)
     }
@@ -98,7 +99,7 @@ class FolderPairPolicyReviewPresentationTest {
         val changed = LiveConfigRead.Saved(config.copy(remoteRootUri = "https://fixture.invalid/app/dav/changed/"))
         var configReads = 0
         val changedPair = readPolicyReviewCurrent(profile, config, { profile },
-            { if (configReads++ == 0) original else changed }, { true })
+            { if (configReads++ == 0) original else changed }, { true }, { error("must not read changed pair registry") })
         assertFalse(changedPair.localReadGrantVerified)
         val candidate = reviewPolicyDraft(profile, config, changedPair, PreviewPolicyDraft(optIn = true))
         assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED, candidate.status)
@@ -106,10 +107,63 @@ class FolderPairPolicyReviewPresentationTest {
         var profileReads = 0
         val changedProfile = readPolicyReviewCurrent(profile, config,
             { if (profileReads++ == 0) profile else profile.copy(key = "b".repeat(64)) },
-            { original }, { true })
+            { original }, { true }, { error("must not read changed profile registry") })
         assertFalse(changedProfile.localReadGrantVerified)
         assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
             reviewPolicyDraft(profile, config, changedProfile, PreviewPolicyDraft(optIn = true)).status)
+    }
+
+    @Test fun exactRegistryComparisonDistinguishesFourAdvisoryStatesWithoutActiveClaim() {
+        val draft = PreviewPolicyDraft(optIn = true, restrictSsids = true, ssidNames = listOf("private fixture"))
+        val spec = PreviewPolicyDraftEditor.assess(profile, LiveConfigRead.Saved(config), config, draft).candidate!!.spec
+        val reg = PreviewWorkRegistration(profile.key, enrollmentFingerprint(config), spec,
+            "ab0399f1-0fb1-45ab-8d24-0f4390ce2789", true, 0, 1000)
+        fun display(read: PreviewRegistrationRead) = reviewPolicyDraft(profile, config,
+            PolicyReviewCurrent(profile, LiveConfigRead.Saved(config), true, read), draft)
+        val missing = display(PreviewRegistrationRead.Missing)
+        assertEquals(PreviewRegistrationCompatibility.NO_RECORD, missing.registrationCompatibility)
+        assertTrue(missing.lines.any { it.contains("отсутствует") })
+        for (active in listOf(true, false)) {
+            val same = display(PreviewRegistrationRead.Saved(reg.copy(active = active)))
+            assertEquals(PreviewRegistrationCompatibility.MATCHES, same.registrationCompatibility)
+            assertTrue(same.lines.any { it.contains("не статус фоновой задачи") })
+        }
+        // Equal SSID count is not equal exact policy.
+        val changedSpec = spec.copy(ssids = setOf(SsidFingerprint.fromExactBytes(byteArrayOf(2))))
+        val changed = display(PreviewRegistrationRead.Saved(reg.copy(spec = changedSpec)))
+        assertEquals(PreviewRegistrationCompatibility.DIFFERENT, changed.registrationCompatibility)
+        assertTrue(changed.lines.any { it.contains("Автоматическая замена запрещена") })
+        val changedRoot = display(PreviewRegistrationRead.Saved(reg.copy(enrollmentDigest =
+            enrollmentFingerprint(config.copy(remoteRootUri = "https://fixture.invalid/app/dav/other/")))))
+        assertEquals(PreviewRegistrationCompatibility.DIFFERENT, changedRoot.registrationCompatibility)
+        val unknown = display(PreviewRegistrationRead.Unavailable)
+        assertEquals(PreviewRegistrationCompatibility.UNAVAILABLE, unknown.registrationCompatibility)
+        assertTrue(unknown.lines.any { it.contains("Состояние неизвестно") })
+        for (shown in listOf(missing, changed, changedRoot, unknown)) {
+            assertEquals(PreviewPolicyDraftStatus.READY_FOR_REVIEW, shown.status) // input validation only
+            val joined = shown.lines.joinToString()
+            assertFalse(joined.contains("private fixture"))
+            assertFalse(joined.contains(reg.registrationId))
+            assertFalse(joined.contains(spec.ssids.single().sha256))
+            assertFalse(joined.contains(reg.enrollmentDigest))
+        }
+    }
+
+    @Test fun registryReadIsExactOnceAfterGrantAndStalenessSuppressesComparison() {
+        val record = LiveConfigRead.Saved(config)
+        var reads = 0
+        val unknown = readPolicyReviewCurrent(profile, config, { profile }, { record }, { true },
+            { pairId -> assertEquals(config.pairId, pairId); reads++; throw SecurityException() })
+        assertEquals(1, reads)
+        assertEquals(PreviewRegistrationCompatibility.UNAVAILABLE,
+            reviewPolicyDraft(profile, config, unknown, PreviewPolicyDraft(optIn = true)).registrationCompatibility)
+        var current = record
+        val changed = readPolicyReviewCurrent(profile, config, { profile }, { current }, { true },
+            { pairId -> assertEquals(config.pairId, pairId); current = LiveConfigRead.Saved(config.copy(direction = PairDirection.LEFT_TO_RIGHT)); PreviewRegistrationRead.Missing })
+        val blocked = reviewPolicyDraft(profile, config, changed, PreviewPolicyDraft(optIn = true))
+        assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED, blocked.status)
+        assertNull(blocked.registrationCompatibility)
+        assertTrue(blocked.resetsDraft)
     }
 
     companion object {
