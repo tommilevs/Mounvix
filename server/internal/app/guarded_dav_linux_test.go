@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 	"golang.org/x/net/webdav"
 )
 
@@ -44,6 +45,16 @@ func TestGuardedWebDAVAnchorsOperationsAndProtectsMarker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This direct primitive test deliberately uses a typed test-only claim.
+	// Production App does not configure this gate for ordinary DAV.
+	identity := volumeguard.Identity{MountPoint: original, UUID: "12345678-1234-1234-1234-123456789abc", Marker: "test-marker"}
+	lease := &fixtureDAVLease{identity: identity}
+	claim, err := lease.ClaimFeature(identity, volumewriter.DAV)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer claim.CloseAfterDrain(nil)
+	fs.writeCheck = func(context.Context) error { return claim.VerifyFeature(identity, volumewriter.DAV) }
 	// Model mount path replacement: the verified directory stays pinned.
 	detached := filepath.Join(parent, "detached")
 	if err = os.Rename(original, detached); err != nil {

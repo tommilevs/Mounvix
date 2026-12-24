@@ -4,6 +4,7 @@ package volumeguard
 
 import (
 	"os"
+	"strconv"
 	"syscall"
 )
 
@@ -19,6 +20,23 @@ func (p *PinnedRoot) VerifiedMountInstance() (uint64, error) {
 		return 0, ErrUnavailable
 	}
 	return p.mountID, nil
+}
+
+// VerifyCurrentMount checks that the held verified instance is still at the
+// exact configured mountpoint. It cannot redirect a held descriptor.
+func (p *PinnedRoot) VerifyCurrentMount(id Identity) error {
+	if !id.valid() || p == nil || p.markerValue != id.Marker {
+		return ErrUnavailable
+	}
+	pinned, e := p.VerifiedMountInstance()
+	if e != nil {
+		return ErrUnavailable
+	}
+	m, e := currentMount(id.MountPoint)
+	if e != nil || m.id != strconv.FormatUint(pinned, 10) {
+		return ErrUnavailable
+	}
+	return nil
 }
 
 // SameProofMetadata includes kernel change time, not just user-restorable

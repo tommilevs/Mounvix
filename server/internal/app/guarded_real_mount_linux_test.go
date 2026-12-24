@@ -298,11 +298,43 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	if status, _ := request("PROPFIND", "", ""); status != http.StatusMultiStatus {
 		t.Fatalf("mounted PROPFIND=%d, want 207", status)
 	}
-	if status, _ := request("MKCOL", "docs", ""); status != http.StatusCreated {
-		t.Fatalf("mounted MKCOL=%d", status)
+	// Default guarded DAV remains read-only even with correct device, marker
+	// and admin RW ACL. A dedicated test-only typed claim on this disposable
+	// mount proves the explicitly admitted write path, not production fencing.
+	if status, _ := request("MKCOL", "docs", ""); status != http.StatusServiceUnavailable {
+		t.Fatal("default mounted mkdir admitted")
 	}
-	if status, _ := request("PUT", "docs/a", "disk content"); status != http.StatusCreated {
-		t.Fatalf("mounted PUT=%d", status)
+	if status, _ := request("PUT", "default-denied", "bad"); status != http.StatusServiceUnavailable {
+		t.Fatal("default mounted PUT admitted")
+	}
+	lease := &fixtureDAVLease{identity: identity}
+	writer, err := a.newGuardedDAVWriter("share", lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writerServer := httptest.NewServer(writer)
+	writerRequest := func(method, name, body string) int {
+		req, err := http.NewRequest(method, writerServer.URL+"/dav/share/"+name, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth("admin", testAdminPassword)
+		resp, err := writerServer.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if status := writerRequest("MKCOL", "docs", ""); status != http.StatusCreated {
+		t.Fatalf("claimed MKCOL=%d", status)
+	}
+	if status := writerRequest("PUT", "docs/a", "disk content"); status != http.StatusCreated {
+		t.Fatalf("claimed PUT=%d", status)
+	}
+	writerServer.Close()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if status, body := request("GET", "docs/a", ""); status != http.StatusOK || body != "disk content" {
 		t.Fatalf("mounted GET=%d", status)
@@ -397,10 +429,8 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer admitted.Close()
-	admittedFS, err := newGuardedWebDAVFS(admitted)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Test the pinned path-admission primitive directly, independent of the
+	// default-disabled HTTP writer gate.
 	// A lexically unrelated application state path can alias the volume
 	// through a bind mount; check actual device identity, not prefixes.
 	aliasState := t.TempDir()
@@ -415,20 +445,20 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	assertUnavailable()
 	// The mount was attached after admission. The pinned parent walk must
 	// still reject the same-filesystem bind mount before any mutation.
-	if f, err := admittedFS.OpenFile(context.Background(), "nested/canary", os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+	if f, err := admitted.OpenFile("nested/canary", os.O_CREATE|os.O_WRONLY, 0600); err == nil {
 		f.Close()
 		t.Fatal("late bind create accepted")
 	}
-	if err := admittedFS.Mkdir(context.Background(), "nested/newdir", 0700); err == nil {
+	if err := admitted.Mkdir("nested/newdir", 0700); err == nil {
 		t.Fatal("late bind mkdir accepted")
 	}
-	if err := admittedFS.RemoveAll(context.Background(), "nested/a"); err == nil {
+	if err := admitted.Remove("nested/a"); err == nil {
 		t.Fatal("late bind remove accepted")
 	}
-	if err := admittedFS.Rename(context.Background(), "nested/a", "late-bind-moved"); err == nil {
+	if err := admitted.Rename("nested/a", "late-bind-moved"); err == nil {
 		t.Fatal("late bind rename accepted")
 	}
-	if _, err := admittedFS.Stat(context.Background(), "nested/a"); err == nil {
+	if _, err := admitted.Stat("nested/a"); err == nil {
 		t.Fatal("late bind stat accepted")
 	}
 	nestedUnmount(false)
@@ -451,12 +481,10 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer pin.Close()
-	fs, err := newGuardedWebDAVFS(pin)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// Preserve the lower-level descriptor anchoring regression even though the
+	// production DAV writer gate now additionally rejects detached instances.
 	goodUnmount(true)
-	f, err := fs.OpenFile(context.Background(), "detached-canary", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	f, err := pin.OpenFile("detached-canary", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err == nil {
 		_, writeErr := f.Write([]byte("pinned only"))
 		closeErr := f.Close()

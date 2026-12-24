@@ -40,6 +40,16 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	var files webdav.FileSystem = protectedWebDAVFS{root: root.Path, app: a}
 	if root.VolumeGuard != nil {
+		if !isSafeMethod(r.Method) && !guardedDAVMethodAllowed(r) {
+			http.Error(w, "guarded operation unavailable", http.StatusForbidden)
+			return
+		}
+		writerToken, claimErr := a.guardedDAVWriterToken(r, root)
+		if !isSafeMethod(r.Method) && claimErr != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "guarded DAV writer claim required", http.StatusServiceUnavailable)
+			return
+		}
 		pinned, err := volumeguard.Open(*root.VolumeGuard)
 		if err != nil {
 			w.Header().Set("Retry-After", "30")
@@ -47,7 +57,11 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		defer pinned.Close()
+		defer func() {
+			if e := pinned.Close(); e != nil && writerToken != nil {
+				writerToken.writer.noteCloseError(e)
+			}
+		}()
 		guarded, err := newGuardedWebDAVFS(pinned)
 		if err != nil || !guardedStateIsolated(a.configSnapshot(), a.cfgPath, pinned) {
 			w.Header().Set("Retry-After", "30")
@@ -55,10 +69,29 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		// A same-origin authorized client still must not start unbounded
-		// recursive operations on a guarded router volume.
 		if !guardedDAVMethodAllowed(r) {
-			http.Error(w, "guarded recursive operation unavailable", http.StatusForbidden)
+			http.Error(w, "guarded operation unavailable", http.StatusForbidden)
+			return
+		}
+		if writerToken != nil {
+			guarded.closeError = writerToken.writer.noteCloseError
+		}
+		if !isSafeMethod(r.Method) {
+			guard := a.guardedDAVWriteCheck(r, u.Name, root, pinned)
+			if e := guard(r.Context()); e != nil {
+				http.Error(w, "guarded DAV write unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			guarded.writeCheck = guard
+		}
+		if r.Method == http.MethodOptions {
+			allow := "OPTIONS, GET, HEAD, PROPFIND"
+			if _, e := a.guardedDAVWriterToken(r, root); e == nil {
+				allow += ", PUT, MKCOL, MOVE, DELETE"
+			}
+			w.Header().Set("Allow", allow)
+			w.Header().Set("DAV", "1")
+			w.WriteHeader(http.StatusOK)
 			return
 		}
 		files = guarded
@@ -217,6 +250,8 @@ func guardedDAVMethodAllowed(r *http.Request) bool {
 	case "PROPFIND":
 		depth := r.Header.Values("Depth")
 		return len(depth) == 1 && (depth[0] == "0" || depth[0] == "1")
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPut, "MKCOL", "MOVE", http.MethodDelete:
+		return true
 	}
-	return true
+	return false
 }
