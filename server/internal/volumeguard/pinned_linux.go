@@ -242,6 +242,10 @@ func (p *PinnedRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.Fil
 		return nil, err
 	}
 	defer parent.Close()
+	return p.openFileAt(parent, leaf, flags, perm)
+}
+
+func (p *PinnedRoot) openFileAt(parent *os.File, leaf string, flags int, perm os.FileMode) (*os.File, error) {
 	if leaf == "." && flags&(os.O_WRONLY|os.O_RDWR|os.O_CREATE|os.O_TRUNC|os.O_APPEND) != 0 {
 		return nil, os.ErrPermission
 	}
