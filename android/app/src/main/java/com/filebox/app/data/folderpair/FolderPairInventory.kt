@@ -124,6 +124,7 @@ class FolderPairInventoryIndex internal constructor(
 ) {
     private val id = UUID.randomUUID().toString()
     private val ordered = Collections.unmodifiableList(candidates.toList())
+    private val byPath by lazy(LazyThreadSafetyMode.PUBLICATION) { ordered.associateBy { it.relativePath } }
     val size: Int get() = ordered.size
 
     fun page(token: InventoryPageToken? = null, limit: Int = FolderPairPlanner.MAX_PAGE_SIZE): InventoryCandidatePage {
@@ -135,6 +136,12 @@ class FolderPairInventoryIndex internal constructor(
         val end = minOf(offset + limit, ordered.size)
         return InventoryCandidatePage(ordered.subList(offset, end).toList(),
             if (end < ordered.size) InventoryPageToken(id, end) else null)
+    }
+
+    /** Selection is local, exact and bounded; no unlisted path can be injected. */
+    internal fun selected(paths: List<String>): InventoryCandidatePage {
+        require(paths.size in 1..FolderPairPlanner.MAX_PAGE_SIZE && paths.distinct().size == paths.size)
+        return InventoryCandidatePage(paths.map { requireNotNull(byPath[it]) { "path outside inventory" } }, null)
     }
 }
 
@@ -304,13 +311,34 @@ object FolderPairInventory {
         token: InventoryPageToken? = null,
         limit: Int = 100,
         cancellation: InventoryCancellation = InventoryCancellation.NONE
+    ): InventoryEvidenceResult =
+        observe(index, left, right, historyRevisionNow, cancellation) { index.page(token, limit) }
+
+    /** Re-probe reviewed paths only, after building a fresh complete cross-page index. */
+    fun observePaths(
+        index: FolderPairInventoryIndex,
+        left: FolderPairInventoryEndpoint,
+        right: FolderPairInventoryEndpoint,
+        historyRevisionNow: Long,
+        paths: List<String>,
+        cancellation: InventoryCancellation = InventoryCancellation.NONE
+    ): InventoryEvidenceResult =
+        observe(index, left, right, historyRevisionNow, cancellation) { index.selected(paths) }
+
+    private fun observe(
+        index: FolderPairInventoryIndex,
+        left: FolderPairInventoryEndpoint,
+        right: FolderPairInventoryEndpoint,
+        historyRevisionNow: Long,
+        cancellation: InventoryCancellation,
+        select: () -> InventoryCandidatePage
     ): InventoryEvidenceResult {
         return try {
             checkCancelled(cancellation)
             if (historyRevisionNow != index.historyRevision) throw Blocked(InventoryFailure.HISTORY_CHANGED)
             if (left.rootId != index.identity.leftRootId || right.rootId != index.identity.rightRootId)
                 throw Blocked(InventoryFailure.WRONG_ENDPOINT)
-            val page = try { index.page(token, limit) }
+            val page = try { select() }
             catch (_: IllegalArgumentException) { throw Blocked(InventoryFailure.INVALID_CURSOR) }
             val rows = page.candidates.map { candidate ->
                 checkCancelled(cancellation)
