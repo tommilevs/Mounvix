@@ -61,8 +61,8 @@ test("ZIP is manifest only and preview link is inert and same origin", async () 
 });
 
 test("rename sends exact same-origin CSRF JSON and only inert result text", async () => {
-  const raw = '{"dry_run":true,"items":[{"source":"<img src=x onerror=alert(1)>","destination":"x"}]}';
-  const f = fixture("rename", {paths: "a.txt", operation: "prefix", text: "new-"}, json(raw));
+  const raw = '{"dry_run":true,"items":[{"source":"<img src=x onerror=alert(1)>.txt","destination":"new-<img src=x onerror=alert(1)>.txt","directory":false,"unchanged":false}]}';
+  const f = fixture("rename", {paths: "<img src=x onerror=alert(1)>.txt", operation: "prefix", text: "new-"}, json(raw));
   await f.run();
   assert.equal(f.calls.length, 1);
   const {url, opts} = f.calls[0];
@@ -72,7 +72,7 @@ test("rename sends exact same-origin CSRF JSON and only inert result text", asyn
   assert.equal(opts.redirect, "error");
   assert.equal(opts.headers["X-CSRF-Token"], "fixture-csrf-token");
   assert.equal(opts.headers["Content-Type"], "application/json");
-  assert.deepEqual(JSON.parse(opts.body), {root: 'root "<img', paths: ["a.txt"], operation: "prefix", text: "new-"});
+  assert.deepEqual(JSON.parse(opts.body), {root: 'root "<img', paths: ["<img src=x onerror=alert(1)>.txt"], operation: "prefix", text: "new-"});
   assert.equal(f.output.textContent, raw);
   assert.match(f.status.textContent, /No changes were made/);
   assert.equal(f.root.disabled, false);
@@ -159,4 +159,62 @@ test("metadata search reasons are bounded and localized", async () => {
   assert.match(ru.status.textContent, /\u041d\u0430\u0431\u043b\u044e\u0434\u0430\u0435\u043c\u044b\u0435 \u0441\u043e\u0432\u043f\u0430\u0434\u0435\u043d\u0438\u044f: 1\./);
   assert.match(ru.status.textContent, /\u043b\u0438\u043c\u0438\u0442 \u0437\u0430\u043f\u0438\u0441\u0435\u0439/);
   assert.equal(ru.output.textContent, raw);
+});
+
+test("rename dry-run distinguishes actual proposed changes and explicit no-ops", async () => {
+  const fields = {paths:"docs/a.txt\ndocs/hostile.txt", operation:"replace", text:"a", replacement:"x"};
+  const report = {dry_run:true, items:[
+    {source:"docs/a.txt", destination:"docs/x.txt", directory:false, unchanged:false},
+    {source:"docs/hostile.txt", destination:"docs/hostile.txt", directory:false, unchanged:true}
+  ]};
+  const raw = JSON.stringify(report);
+  const f = fixture("rename", fields, json(raw));
+  await f.run();
+  assert.match(f.status.textContent, /No changes were made.*Selected items: 2.*Proposed changes: 1.*Unchanged: 1/);
+  assert.equal(f.output.textContent, raw);
+  assert.equal(f.calls.length, 1);
+  const noop = JSON.stringify({dry_run:true, items:[{source:"docs",destination:"docs",directory:true,unchanged:true}]});
+  const n = fixture("rename", {paths:"docs", operation:"replace", text:"absent", replacement:"x"}, json(noop), "/mounvix/api/v1/rename/preview", "ru");
+  await n.run();
+  assert.match(n.status.textContent, /Выбрано элементов: 1.*Предлагаемых изменений: 0.*Без изменений: 1/);
+  assert.equal(n.output.textContent, noop);
+  assert.equal(n.calls.length, 1);
+  n.change();
+  assert.equal(n.status.textContent, "");
+  assert.equal(n.output.textContent, "");
+});
+
+test("rename malformed or mismatched dry-run result is unknown, never complete", async () => {
+  const a = {source:"docs/a.txt", destination:"docs/x.txt", directory:false, unchanged:false};
+  const b = {source:"docs/b.txt", destination:"docs/b.txt", directory:false, unchanged:true};
+  const fields = {paths:"docs/a.txt\ndocs/b.txt", operation:"replace", text:"a", replacement:"x"};
+  const variants = [
+    {dry_run:true,items:[a]},
+    {dry_run:true,items:[b,a]},
+    {dry_run:true,items:[a,{...b,source:"docs/other.txt"}]},
+    {dry_run:true,items:[a,{...b,unchanged:false}]},
+    {dry_run:true,items:[{...a,unchanged:true},b]},
+    {dry_run:true,items:[a,{...b,directory:"false"}]},
+    {dry_run:true,items:[a,{...b,directory:undefined}]},
+    {dry_run:true,items:[a,{...b,destination:null}]},
+    {dry_run:true,items:[a,{...b,destination:"../outside",unchanged:false}]},
+    {dry_run:true,items:[a,{...b,destination:"outside/b.txt",unchanged:false}]},
+    {dry_run:true,items:[a,{...b,destination:a.destination,unchanged:false}]},
+    {dry_run:true,items:[a,null]},
+    {dry_run:true,items:[]},
+    {dry_run:false,items:[a,b]}
+  ];
+  for (const report of variants) {
+    const f = fixture("rename", fields, json(JSON.stringify(report)));
+    await f.run();
+    assert.match(f.status.textContent, /Unavailable or unknown/);
+    assert.doesNotMatch(f.status.textContent, /No changes were made|Selected items|Proposed changes|Unchanged/);
+    assert.equal(f.output.textContent, "");
+    assert.equal(f.calls.length, 1);
+  }
+  const duplicate = fixture("rename", {paths:"docs/a.txt\ndocs/a.txt",operation:"replace",text:"a",replacement:"x"},
+    json(JSON.stringify({dry_run:true,items:[a,a]})));
+  await duplicate.run();
+  assert.match(duplicate.status.textContent,/Unavailable or unknown/);
+  assert.equal(duplicate.output.textContent,"");
 });

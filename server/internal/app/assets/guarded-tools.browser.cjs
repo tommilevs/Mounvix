@@ -261,9 +261,14 @@ async function main() {
   assert.match(manifest.status,/Transfer not started/);
   assert.deepEqual(JSON.parse(manifest.raw),{root:"share",paths:["docs/a.txt","docs/hostile.txt"]});
   assert.equal(requests.filter(r=>r.path==="/mounvix/api/v1/archive/zip").length,0);
-  const rename=await submit("rename",{paths:"docs/a.txt",operation:"prefix",text:"preview-"});
-  assert.match(rename.status,/No changes were made/);
-  assert.equal(JSON.parse(rename.raw).items[0].destination,"docs/preview-a.txt");
+  const rename=await submit("rename",{paths:"docs/a.txt\ndocs/hostile.txt",operation:"replace",text:"a.txt",replacement:"preview-a.txt"});
+  assert.match(rename.status,/No changes were made.*Selected items: 2.*Proposed changes: 1.*Unchanged: 1/);
+  assert.deepEqual(JSON.parse(rename.raw).items,[
+    {source:"docs/a.txt",destination:"docs/preview-a.txt",directory:false,unchanged:false},
+    {source:"docs/hostile.txt",destination:"docs/hostile.txt",directory:false,unchanged:true}
+  ]);
+  assert.equal(requests.filter(r=>r.path==="/mounvix/api/v1/rename/preview"&&r.method==="POST"&&r.csrf).length,1);
+  console.log("BROWSER_RENAME_MIXED_PASS observed selected=2 proposed=1 unchanged=1");
   const usage=await submit("usage",{subtree:"docs"});
   assert.match(usage.status,/Partial \/ unknown/);
   assert.equal(JSON.parse(usage.raw).traversal_complete,false);
