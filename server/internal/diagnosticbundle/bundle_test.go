@@ -18,6 +18,8 @@ func TestBundleEncodedBoundAndFinite(t *testing.T) {
 		h.History[i] = Minute{true, c}
 	}
 	s := Snapshot{HTTP: h, Diagnostics: Diagnostics{max, max, max, max, max, max, max}, Host: Host{Available, &HostGauge{100, 100, max, max, [3]float64{math.MaxFloat64, math.MaxFloat64, math.MaxFloat64}}}, Capacity: Capacity{Available, true, &CapacityGauge{max, 100}}, Disk: IO{Available, true, &IOGauge{max, math.MaxFloat64, math.MaxFloat64}}, Network: IO{Available, true, &IOGauge{max, math.MaxFloat64, math.MaxFloat64}}, Checkpoints: Checkpoints{Saved, Failed, Blocked}}
+	jobs := JobCounts{max, max, max, max, max, max, max, max, &max}
+	s.Jobs = JobDiagnostics{Journal: JobJournal{Available, &JobJournalGauge{max, max, jobs, jobs}}, Manager: JobManager{Available, &JobManagerGauge{true, true, max, max, max}}, RetryCount: &max, TransferBytes: &max}
 	b, e := Encode(s)
 	if e != nil || len(b) > MaxBytes || !json.Valid(b) {
 		t.Fatalf("maximal fixture len=%d err=%v", len(b), e)
