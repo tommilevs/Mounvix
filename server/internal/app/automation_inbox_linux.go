@@ -377,7 +377,11 @@ func (p *AutomationInboxPanel) browserActor(r *http.Request) (automationSession,
 	if _, e := hex.DecodeString(token); e != nil {
 		return automationSession{}, http.StatusUnauthorized
 	}
-	p.store.mu.Lock()
+	// Browser GET is also a bounded, fail-closed read. Do not wait behind
+	// an unrelated store mutation before reaching the inbox authority lease.
+	if !p.store.mu.TryLock() {
+		return automationSession{}, http.StatusServiceUnavailable
+	}
 	defer p.store.mu.Unlock()
 	sess, ok := p.store.sessions[token]
 	if !ok || !sess.Browser || !p.now().Before(sess.Exp) {
@@ -419,7 +423,11 @@ func (p *AutomationInboxPanel) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	}
 	s, status := p.browserActor(r)
 	if status != 0 {
-		http.Error(w, http.StatusText(status), status)
+		if status == http.StatusServiceUnavailable {
+			http.Error(w, "automation inbox unavailable", status)
+		} else {
+			http.Error(w, http.StatusText(status), status)
+		}
 		return
 	}
 	after, limit, e := parseAutomationInboxQuery(r.URL.RawQuery)
