@@ -84,6 +84,10 @@ func (a *App) handleThumb(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if root, found := a.findRoot(r.URL.Query().Get("root")); found && root.VolumeGuard != nil {
+		a.serveGuardedStillPreview(w, r, root, a.openGuardedStillVolume)
+		return
+	}
 	rootName, _, full, ok := a.resolveUserPath(w, r, u)
 	if !ok {
 		return
@@ -177,10 +181,34 @@ func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if root.VolumeGuard != nil {
-			http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		if full, err := safeJoin(root.Path, v.Path); err == nil && !a.isAppDataPath(full) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			v.Path = r.URL.Query().Get("path")
+			entries, e := a.guardedStillEntries(r, root, v.Path, a.openGuardedStillVolume)
+			if e != nil {
+				guardedGalleryFailure(w, e)
+				return
+			}
+			freshUser, ok := a.cookieUser(r)
+			if !ok || a.userPerm(freshUser, root.Name) == "" {
+				guardedGalleryFailure(w, os.ErrPermission)
+				return
+			}
+			v.User = freshUser
+			v.Entries = entries
+			// Do not expose paths of other ACL-restricted guarded roots in the form.
+			v.Cfg.Roots = make([]Root, 0, len(cfg.Roots))
+			for _, candidate := range cfg.Roots {
+				if a.userPerm(freshUser, candidate.Name) != "" {
+					v.Cfg.Roots = append(v.Cfg.Roots, candidate)
+				}
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+		} else if full, err := safeJoin(root.Path, v.Path); err == nil && !a.isAppDataPath(full) {
 			if entries, err := os.ReadDir(full); err == nil {
 				for _, e := range entries {
 					if e.IsDir() {
