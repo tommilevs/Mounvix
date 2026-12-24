@@ -1,5 +1,5 @@
 // Read bounded Linux block and network byte counters. No I/O is generated on user files.
-package sysmetrics
+package sysio
 
 import (
 	"bufio"

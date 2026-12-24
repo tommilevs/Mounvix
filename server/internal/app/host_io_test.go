@@ -1,7 +1,7 @@
 package app
 
 import (
-	"github.com/tommilevs/Mounvix/server/internal/sysmetrics"
+	"github.com/tommilevs/Mounvix/server/internal/sysio"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-func ioFixture(in, out uint64, identity string) sysmetrics.IOSnapshot {
-	s := sysmetrics.IOCounterSet{Available: true, Counters: map[string]sysmetrics.IOCounter{"fixture": {Identity: identity, InBytes: in, OutBytes: out}}}
-	return sysmetrics.IOSnapshot{Disk: s, Network: s}
+func ioFixture(in, out uint64, identity string) sysio.IOSnapshot {
+	s := sysio.IOCounterSet{Available: true, Counters: map[string]sysio.IOCounter{"fixture": {Identity: identity, InBytes: in, OutBytes: out}}}
+	return sysio.IOSnapshot{Disk: s, Network: s}
 }
 func TestHostIORealElapsedAndUnits(t *testing.T) {
 	var h hostIOHistory
@@ -47,7 +47,7 @@ func TestHostIOMissingResetAndBoundedHistory(t *testing.T) {
 	if v.Disk.State != "host_waiting" || v.Disk.Rows[0].In != "—" || v.Disk.Observed != 59 {
 		t.Fatalf("reset treated as data: %+v", v)
 	}
-	h.record(end.Add(2*time.Minute), sysmetrics.IOSnapshot{})
+	h.record(end.Add(2*time.Minute), sysio.IOSnapshot{})
 	v = h.snapshot(end.Add(2*time.Minute), "fixture", "fixture")
 	if v.Disk.State != "host_unavailable" || v.Disk.Rows[0].In != "—" {
 		t.Fatalf("missing source: %+v", v)

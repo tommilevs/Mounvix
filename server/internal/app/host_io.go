@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/tommilevs/Mounvix/server/internal/sysmetrics"
+	"github.com/tommilevs/Mounvix/server/internal/sysio"
 )
 
 type hostIORate struct{ In, Out float64 }
@@ -22,14 +22,14 @@ type hostIOMinute struct {
 }
 type hostIOHistory struct {
 	mu         sync.Mutex
-	previous   sysmetrics.IOSnapshot
+	previous   sysio.IOSnapshot
 	previousAt time.Time
 	minutes    [hostHistoryMinutes]hostIOMinute
 }
 
 // Rates are based on elapsed time between real samples, not the configured tick.
 // Missing sources, reset counters, replaced block IDs, and large gaps require a new baseline.
-func ioRates(before, after sysmetrics.IOCounterSet, elapsed time.Duration) hostIORateSet {
+func ioRates(before, after sysio.IOCounterSet, elapsed time.Duration) hostIORateSet {
 	v := hostIORateSet{Available: after.Available, Partial: after.Partial}
 	if !before.Available || !after.Available || elapsed < time.Second || elapsed > 2*hostSampleInterval {
 		return v
@@ -44,7 +44,7 @@ func ioRates(before, after sysmetrics.IOCounterSet, elapsed time.Duration) hostI
 	}
 	return v
 }
-func (h *hostIOHistory) record(at time.Time, s sysmetrics.IOSnapshot) {
+func (h *hostIOHistory) record(at time.Time, s sysio.IOSnapshot) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	minute := at.Unix() / 60

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tommilevs/Mounvix/server/internal/sysio"
 	"github.com/tommilevs/Mounvix/server/internal/sysmetrics"
 )
 
@@ -83,7 +84,7 @@ func (m *hostMetrics) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		ioSnapshot := sysmetrics.ReadIO("/proc", "/sys")
+		ioSnapshot := sysio.ReadIO("/proc", "/sys")
 		if ctx.Err() != nil {
 			return
 		}

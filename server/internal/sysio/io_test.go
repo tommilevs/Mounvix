@@ -1,4 +1,4 @@
-package sysmetrics
+package sysio
 
 import (
 	"fmt"
