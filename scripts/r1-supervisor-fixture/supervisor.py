@@ -138,16 +138,19 @@ class SyntheticLease:
     observation() is an explicitly synthetic callback, NOT a host proof.
     A clean wire receipt changes only protocol_state, never fence_held.
     """
-    def __init__(self, *, fixture=False, key, binding, observation, clock=time.monotonic_ns):
+    def __init__(self, *, fixture=False, key, binding, observation=None,
+                 operation_observation=None, clock=time.monotonic_ns):
         if (
             fixture is not True or type(key) is not bytes or len(key) != 32 or not any(key)
             or type(binding) is not str or HEX64.fullmatch(binding) is None
-            or not callable(observation) or not callable(clock)
+            or not ((callable(observation) and operation_observation is None)
+                    or (observation is None and callable(operation_observation)))
+            or not callable(clock)
         ):
             reject()
         self._key = key
         self._binding = binding
-        self._observe = observation
+        self._observe = operation_observation if operation_observation is not None else lambda _kind: observation()
         self._clock = clock
         self._last = -1
         self._sequence = 0
@@ -204,6 +207,8 @@ class SyntheticLease:
 
     def respond(self, raw):
         if self._state not in ("awaiting-acquire", "active"):
+            if self._state == "drained-wire-only":
+                self.fail()  # unexpected post-drain request is uncertainty, not another grant
             return None
         try:
             received = self._now()
@@ -216,7 +221,7 @@ class SyntheticLease:
                 or msg["challenge"] in self._nonces
                 or (self._state == "awaiting-acquire" and kind != "acquire")
                 or (self._state == "active" and (kind == "acquire" or received >= self._expiry))
-                or self._observe() is not True
+                or self._observe(kind) is not True
             ):
                 reject()
             now = self._now()

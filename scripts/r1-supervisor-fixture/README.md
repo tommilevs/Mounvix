@@ -203,12 +203,37 @@ does not establish trusted completeness, and cannot authorize physical
 release. On unknown or mismatch retain/quarantine the exact disposable VM
 and its disks for independent reconciliation; no automatic deletion.
 
-The existing synthetic serving callback currently requires a listening
-endpoint. Real Go graceful Shutdown closes the listener before drain ACK;
-explicit independently initiated draining observation (no new acquire/
-renew) is a separate lifecycle contract. Do not bypass the serving gate or
-claim a clean drain when listener disappeared unexpectedly.
+### Explicit owner-marked graceful stop
+
+Real Go Shutdown closes the listener before `CloseAfterDrain` sends its
+signed drain request. The synthetic owner must call
+`begin_graceful_stop(fresh_live_observation)` while the wire lease is still
+active/unexpired and the full exact listener/lease/child/RO fence is proven,
+**before** requesting shutdown through a separately authorized real
+supervisor. This fixture has no process signalling action. A kind-aware
+observation callback receives the authenticated wire request kind only after
+the existing schema/HMAC/sequence/binding/lease checks. Ordinary serving
+permits acquire/verify only and always requires exact listening endpoint
+and actual independent lease inode/owner. Only the explicit draining phase
+admits a signed drain, requiring the same known child, credentials,
+namespaces/cgroup, complete retained RO volume and FD identity, exact
+connected child lease inode/owner, and known absent listener. The parser
+represents listener and lease ownership independently; an absent listener
+in ordinary serving is still denied.
+
+No acquire or verify/renew after the owner's stop. Go's verify ticker may
+race a slow Shutdown; denial intentionally produces uncertainty rather
+than claiming clean drain. Do not retry or reopen serving. Unsolicited
+drain, duplicate post-drain request, malformed/late wire receipt or unknown
+physical observation cannot become a clean receipt. The owner consumes
+`note_wire(lease)` only as application-level advisory state. Actual
+cgroup/process/FD/lease/listener absence, exact content evidence and fresh
+reconciliation remain mandatory; the modeled fence stays held forever.
+No real authority, process signals, physical drain or VM actions are
+implemented here. Existing no-argument synthetic wire-only callback remains
+supported for protocol fixtures; it must not be used to claim graceful
+owner authority.
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_linux_observation.py test_fence.py test_supervisor.py
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py
 ```

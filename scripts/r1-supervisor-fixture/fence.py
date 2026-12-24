@@ -213,6 +213,8 @@ class Observation:
     endpoint: Endpoint | None
     fd_holders: tuple  # excludes only supervisor's independently pinned fence handles
     listener_owners: tuple
+    lease_owners: tuple
+    lease_inode: int | None
     content: tuple  # empty during use; exact complete baseline receipts after reap
 
 
@@ -254,6 +256,7 @@ class SyntheticFence:
         self._receipt = None
         self._clean_wire = False
         self._wire = None
+        self._drain_verified = False
 
     @property
     def state(self):
@@ -287,6 +290,7 @@ class SyntheticFence:
     def _clear_final(self):
         self._first = None
         self._receipt = None
+        self._drain_verified = False
         if self._state != "quarantined":
             self._state = "reconciling"
 
@@ -303,28 +307,42 @@ class SyntheticFence:
         require(self._state == "serving" and self._wire is None and callable(observation))
         bound = binding_digest(self._capture.volumes[0].wire(), [v.wire() for v in self._capture.volumes[1:]])
 
-        def observe():
-            # Once the owner has stopped serving, do not collect or consume
-            # another numbered observation through the revoked wire path.
-            if self._state != "serving":
+        def observe(kind):
+            # Kind is already authenticated by the existing wire MAC. Never
+            # consume a numbered observation through a revoked operation.
+            if self._state == "serving":
+                if kind not in ("acquire", "verify"):
+                    self.begin_reconcile()
+                    return False
+                check = self.verify_live
+            elif self._state == "draining":
+                if kind != "drain":
+                    # Go can tick verify during a slow Shutdown. Denial means
+                    # uncertainty, never renewal after the owner's stop.
+                    self.begin_reconcile()
+                    return False
+                check = self.verify_drain
+            else:
                 return False
             try:
-                return self.verify_live(observation())
+                return check(observation())
             except Exception:
                 self._quarantine()
                 return False
 
-        self._wire = SyntheticLease(fixture=True, key=key, binding=bound, observation=observe, clock=self._clock)
+        self._wire = SyntheticLease(fixture=True, key=key, binding=bound,
+                                    operation_observation=observe, clock=self._clock)
         return self._wire
 
     def note_wire(self, lease):
-        # Only an advisory wire receipt while serving. Late acknowledgements
-        # can never undo sticky uncertainty or complete a physical drain.
-        if self._state != "serving" or self._wire is None or lease is not self._wire:
+        # A terminal wire receipt is advisory only. Clean needs the explicit
+        # root-marked phase and its independent retained-fence drain proof.
+        if self._state not in ("serving", "draining") or self._wire is None or lease is not self._wire:
             return False
         if lease.protocol_state not in ("drained-wire-only", "reconcile-required"):
             return False
-        self._clean_wire = lease.protocol_state == "drained-wire-only" and lease.clean_receipt is True
+        self._clean_wire = (self._state == "draining" and self._drain_verified
+                            and lease.protocol_state == "drained-wire-only" and lease.clean_receipt is True)
         self.begin_reconcile()
         return True
 
@@ -340,13 +358,18 @@ class SyntheticFence:
             require(type(view) is VolumeView and view.checked().volume == expected)
         require(obs.nondelegated is True and obs.migration_blocked is True and obs.device_acl_exact is True)
         tracked, members, reaped = (process_set(x) for x in (obs.tracked, obs.members, obs.reaped))
-        fds, listeners = (process_set(x) for x in (obs.fd_holders, obs.listener_owners))
+        fds, listeners, leases = (process_set(x) for x in (obs.fd_holders, obs.listener_owners, obs.lease_owners))
         # Never accept a reused numeric PID or a disappearing tracked member.
         require(self._tracked <= tracked and self._reaped <= reaped
                 and (self._first is None or tracked == self._tracked)
                 and self._capture.owner.supervisor.pid not in {p.pid for p in tracked}
                 and members <= tracked and reaped <= tracked and not members & reaped
-                and fds <= members and listeners <= members and obs.populated is bool(members))
+                and fds <= members and listeners <= fds and leases <= fds and obs.populated is bool(members))
+        if obs.lease_inode is not None:
+            require(number(obs.lease_inode) and obs.lease_inode == self._capture.endpoint.child_lease_inode
+                    and bool(leases))
+        else:
+            require(not leases)
         if obs.leader_now is not None:
             require(type(obs.leader_now) is Process and obs.leader_now.checked() == self._capture.leader
                     and obs.leader_now in members)
@@ -365,13 +388,13 @@ class SyntheticFence:
         require(type(obs.content) is tuple and len(obs.content) <= len(self._capture.content))
         self._tracked, self._reaped = tracked, reaped
         self._last_seq, self._last_at = obs.sequence, obs.observed_ns
-        return members, reaped, fds, listeners
+        return members, reaped, fds, listeners, leases
 
     def verify_live(self, obs):
         if self._state != "serving":
             return False
         try:
-            members, reaped, fds, listeners = self._common(obs)
+            members, reaped, fds, listeners, leases = self._common(obs)
             expected = frozenset((self._capture.leader,))
             if self._tracked != expected:
                 # A known extra process is not allowed to continue serving.
@@ -380,7 +403,45 @@ class SyntheticFence:
                 return False
             require(members == expected and obs.leader_now == self._capture.leader
                     and obs.credentials == self._capture.credentials and obs.endpoint == self._capture.endpoint
-                    and fds == expected and listeners == expected and not reaped and obs.content == ())
+                    and fds == listeners == leases == expected and not reaped and obs.content == ())
+            return True
+        except Exception:
+            self._quarantine()
+            return False
+
+    def begin_graceful_stop(self, obs):
+        """Independent owner mark before asking the child to shut down.
+
+        The fixture has no host signalling API. A fresh complete serving
+        observation and the existing active wire session must precede the
+        transition; the stop itself is a separate trusted owner's operation.
+        """
+        if self._state != "serving" or self._wire is None:
+            return False
+        self._wire.check_expiry()
+        if self._wire.protocol_state != "active":
+            if self._wire.protocol_state == "reconcile-required":
+                self.begin_reconcile()
+            return False
+        if not self.verify_live(obs):
+            return False
+        self._state = "draining"
+        return True
+
+    def verify_drain(self, obs):
+        """Only explicit graceful-stop state permits a listener-less proof."""
+        if self._state != "draining" or self._drain_verified:
+            return False
+        try:
+            members, reaped, fds, listeners, leases = self._common(obs)
+            expected = frozenset((self._capture.leader,))
+            if self._tracked != expected:
+                self.begin_reconcile()
+                return False
+            require(members == expected and obs.leader_now == self._capture.leader
+                    and obs.credentials == self._capture.credentials and obs.endpoint is None
+                    and not listeners and fds == leases == expected and not reaped and obs.content == ())
+            self._drain_verified = True
             return True
         except Exception:
             self._quarantine()
@@ -390,8 +451,8 @@ class SyntheticFence:
         if self._state not in ("reconciling", "eligible-synthetic"):
             return None
         try:
-            members, reaped, fds, listeners = self._common(obs)
-            if members or fds or listeners or obs.endpoint is not None or reaped != self._tracked:
+            members, reaped, fds, listeners, leases = self._common(obs)
+            if members or fds or listeners or leases or obs.endpoint is not None or reaped != self._tracked:
                 require(obs.content == ())
                 # Complete known-but-not-drained observation, not a fresh receipt.
                 self._clear_final()

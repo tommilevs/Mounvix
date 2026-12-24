@@ -655,9 +655,11 @@ def assemble_observation(capture, snap):
     expected_listener = (capture.endpoint.listener_inode, capture.endpoint.address, capture.endpoint.port)
     require(listeners in ((), (expected_listener,))
             and bool(listeners) == bool(listener_owners))
-    endpoint = capture.endpoint if listeners and lease_owners else None
-    # A missing lease holder while listening is uncertain, not a clean drain.
-    require(not listeners or bool(lease_owners))
+    # The listener and lease ownership are independent observations. A
+    # graceful Shutdown closes the listener before the child drains its
+    # lease. Only the explicit owner-marked fence state can admit that.
+    endpoint = capture.endpoint if listeners else None
+    lease_inode = capture.endpoint.child_lease_inode if lease_owners else None
     before_unix = unix_socket_types(snap.unix_sockets).get(capture.endpoint.child_lease_inode)
     after_unix = unix_socket_types(snap.unix_sockets_after).get(capture.endpoint.child_lease_inode)
     require(before_unix == after_unix and ((bool(lease_owners) and before_unix == (5, 3))
@@ -668,4 +670,5 @@ def assemble_observation(capture, snap):
     return Observation(snap.sequence, snap.observed_ns, owner, views, True, populated,
                        snap.nondelegated, snap.migration_blocked, snap.device_acl_exact,
                        snap.tracked, members, snap.reaped, leader, creds, endpoint,
-                       tuple(sorted(fd_holders)), tuple(sorted(listener_owners)), snap.content)
+                       tuple(sorted(fd_holders)), tuple(sorted(listener_owners)), tuple(sorted(lease_owners)),
+                       lease_inode, snap.content)

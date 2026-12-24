@@ -18,7 +18,9 @@ class ActualChildCompatibility(unittest.TestCase):
         b = binding_digest(dict(STATE, mount_point="/state<&>\u2028\u2029-é"), [CONTENT])
         for mode in ("clean", "uncertain", "disconnect"):
             with self.subTest(mode=mode):
-                lease = SyntheticLease(fixture=True, key=KEY, binding=b, observation=lambda: True)
+                kinds = []
+                lease = SyntheticLease(fixture=True, key=KEY, binding=b,
+                                       operation_observation=lambda kind: kinds.append(kind) or True)
                 client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 # The actual child binary has its own hard 5s Go test deadline.
                 # No process signalling, privilege or external service here.
@@ -49,6 +51,7 @@ class ActualChildCompatibility(unittest.TestCase):
                             output, _ = child.communicate(timeout=8)
                         self.assertEqual(child.returncode, 0, "actual child test failed")
                         self.assertIn(b"PASS: TestIndependentPythonSupervisorWire", output)
+                self.assertEqual(kinds, ["acquire"] if mode == "disconnect" else ["acquire", "verify", "drain"])
                 self.assertTrue(lease.fence_held)
                 self.assertEqual(lease.clean_receipt, mode == "clean")
                 self.assertEqual(lease.protocol_state,

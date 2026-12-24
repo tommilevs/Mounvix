@@ -41,11 +41,16 @@ class Fixture:
                            (LEADER,), () if final else (LEADER,), (LEADER,) if final else (),
                            None if final else LEADER, None if final else CREDS,
                            None if final else ENDPOINT, () if final else (LEADER,),
-                           () if final else (LEADER,), DIGESTS if final else ())
+                           () if final else (LEADER,), () if final else (LEADER,),
+                           None if final else ENDPOINT.child_lease_inode, DIGESTS if final else ())
         return replace(base, **change)
 
     def wire(self):
-        return self.fence.make_wire(key=KEY, observation=self.sample)
+        def observe():
+            if self.fence.state == "draining":
+                return self.sample(endpoint=None, listener_owners=())
+            return self.sample()
+        return self.fence.make_wire(key=KEY, observation=observe)
 
 
 class FenceTests(unittest.TestCase):
@@ -87,8 +92,10 @@ class FenceTests(unittest.TestCase):
         lease = f.wire()
         with self.assertRaises(ValueError):
             f.wire()
-        for kind, sequence in (("acquire", 1), ("verify", 2), ("drain", 3)):
+        for kind, sequence in (("acquire", 1), ("verify", 2)):
             ack(lease.respond(packet(kind, sequence)), kind, sequence)
+        self.assertTrue(f.fence.begin_graceful_stop(f.sample()))
+        ack(lease.respond(packet("drain", 3)), "drain", 3)
         self.assertTrue(lease.clean_receipt)
         self.assertTrue(f.fence.note_wire(lease))
         self.assertTrue(f.fence.clean_wire)
@@ -100,7 +107,7 @@ class FenceTests(unittest.TestCase):
         self.assertEqual(receipt.reaped, (LEADER,))
         self.assertEqual(receipt.final_content, DIGESTS)
         self.assertLess(receipt.first_observed_ns, receipt.observed_ns)
-        self.assertEqual((receipt.first_sequence, receipt.final_sequence), (4, 5))
+        self.assertEqual((receipt.first_sequence, receipt.final_sequence), (5, 6))
         self.assertTrue(f.fence.fence_held)
         self.assertEqual(f.fence.state, "eligible-synthetic")
         self.assertFalse(f.fence.note_wire(lease))
@@ -115,6 +122,7 @@ class FenceTests(unittest.TestCase):
         self.assertFalse(f.fence.clean_wire)
         actual = f.wire()
         ack(actual.respond(packet()), "acquire", 1)
+        self.assertTrue(f.fence.begin_graceful_stop(f.sample()))
         # Actual clean application receipt came in, but owner independently
         # began reconciliation before consuming it. Late ACK is not evidence.
         ack(actual.respond(packet("drain", 2)), "drain", 2)
@@ -204,7 +212,8 @@ class FenceTests(unittest.TestCase):
         self.assertFalse(f.fence.note_wire(lease))
         lingering = f.sample(final=True, tracked=(LEADER, DESCENDANT), members=(DESCENDANT,),
                              populated=True, fd_holders=(DESCENDANT,), listener_owners=(DESCENDANT,),
-                             endpoint=ENDPOINT, content=())
+                             endpoint=ENDPOINT, lease_owners=(DESCENDANT,),
+                             lease_inode=ENDPOINT.child_lease_inode, content=())
         self.assertIsNone(f.fence.reconcile(lingering))
         self.assertTrue(f.fence.fence_held)
         fully = dict(tracked=(LEADER, DESCENDANT), reaped=(LEADER, DESCENDANT))
