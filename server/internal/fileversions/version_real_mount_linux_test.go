@@ -223,6 +223,38 @@ func newHostedVersionVolume(t *testing.T) volumeguard.Identity {
 	return id
 }
 
+// Only exact anonymous initialization of the private receipt index is allowed;
+// every actual record/restore-plan operation retains the fixture owner check.
+// This is a test-only grant, not a production authority or owner fallback.
+func authorizeHostedVersionIndex(_ context.Context, a Access) error {
+	if a.Operation == OpInitialize {
+		if a == (Access{Operation: OpInitialize}) {
+			return nil
+		}
+		return ErrForbidden
+	}
+	if a.Owner != "fixture-owner" {
+		return ErrForbidden
+	}
+	return nil
+}
+
+// Runs without hosted opt-in or root; catches fixture policy mistakes before
+// the privileged dual-volume acceptance lane allocates any device.
+func TestHostedVersionIndexInitializationScope(t *testing.T) {
+	c := context.Background()
+	for _, a := range []Access{{Operation: OpInitialize}, {Operation: OpRecord, Owner: "fixture-owner"}, {Operation: OpRestorePlan, Owner: "fixture-owner"}} {
+		if e := authorizeHostedVersionIndex(c, a); e != nil {
+			t.Fatal("valid fixture scope", a, e)
+		}
+	}
+	for _, a := range []Access{{Operation: OpInitialize, Owner: "fixture-owner"}, {Operation: OpInitialize, Path: "original.bin"}, {Operation: OpInitialize, Metadata: FileMetadata{Known: true, Mode: 0644}}, {Operation: OpRecord}, {Operation: OpRecord, Owner: "other"}, {Operation: OpRestorePlan, Owner: "other"}} {
+		if e := authorizeHostedVersionIndex(c, a); !errors.Is(e, ErrForbidden) {
+			t.Fatal("invalid fixture scope accepted", a, e)
+		}
+	}
+}
+
 // Hosted-only actual ext4 mount/UUID/device proof + synthetic test-only fence.
 // Existing public OpenProvider and OpenGuarded Index are exercised; restore
 // remains the private opt-in executor, NOT an enabled production route.
@@ -291,12 +323,7 @@ func TestHostedDualExt4VersionRestore(t *testing.T) {
 	index, e := OpenGuarded(c, source, state, Options{Limits: Limits{MaxRecords: 4, MaxPerFile: 2, KeepLatest: 1, MaxFileBytes: 2 << 20, MaxTotalBytes: 4 << 20, MaxOwnerBytes: 4 << 20, MaxAge: time.Hour}, Isolated: func(p *volumeguard.PinnedRoot) bool {
 		info, e := state.Stat(".")
 		return e == nil && !p.SharesFilesystem(info)
-	}, Authorize: func(_ context.Context, a Access) error {
-		if a.Owner != "fixture-owner" {
-			return ErrForbidden
-		}
-		return nil
-	}, RecordGrant: func(_ context.Context, a Access) (func(), error) {
+	}, Authorize: authorizeHostedVersionIndex, RecordGrant: func(_ context.Context, a Access) (func(), error) {
 		if a.Owner != "fixture-owner" || a.Metadata != metadata {
 			return nil, ErrForbidden
 		}
