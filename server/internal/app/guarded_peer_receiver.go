@@ -14,6 +14,7 @@ import (
 	"github.com/tommilevs/Mounvix/server/internal/peertransfer"
 	"github.com/tommilevs/Mounvix/server/internal/peertransport"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
 
 // PeerReceiveApproval is an immutable, local human-approved selection for ONE
@@ -44,16 +45,18 @@ type GuardedPeerOptions struct {
 	Timeout       time.Duration
 }
 type GuardedPeerReceiver struct {
-	mu           sync.Mutex
-	closed, busy bool
-	handler      *peerprotocol.Handler
+	mu                    sync.Mutex
+	closed, busy, closing bool
+	handler               *peerprotocol.Handler
+	claim                 volumewriter.FeatureClaim
+	closeErr              error
 }
 
 func (g *GuardedPeerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	g.mu.Lock()
-	if g.closed || g.busy {
+	if g.closed || g.closing || g.busy {
 		g.mu.Unlock()
 		w.Header().Set("Connection", "close")
 		if r != nil {
@@ -74,11 +77,16 @@ func (g *GuardedPeerReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 func (g *GuardedPeerReceiver) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.closing = true
+	if g.closed {
+		return g.closeErr
+	}
 	if g.busy {
 		return peertransfer.ErrBusy
 	}
+	g.closeErr = g.claim.CloseAfterDrain(nil)
 	g.closed = true
-	return nil
+	return g.closeErr
 }
 
 // NewGuardedPeerReceiver creates an isolated direct-LAN handler, no listener,
@@ -104,11 +112,32 @@ func (a *App) newGuardedPeerReceiver(opt GuardedPeerOptions, guard *guardedGuest
 		return nil, peertransfer.ErrUnavailable
 	}
 	cfg := a.configSnapshot()
-	if !guardedRootsPresent(cfg.Roots) || validateVolumeGuardConfig(cfg, a.cfgPath) != nil {
+	if len(cfg.Roots) != 1 || !guardedRootsPresent(cfg.Roots) || validateVolumeGuardConfig(cfg, a.cfgPath) != nil {
+		return nil, peertransfer.ErrUnavailable
+	}
+	root := cfg.Roots[0]
+	if root.Name != ap.Root || root.ReadOnly || root.VolumeGuard == nil {
+		return nil, peertransfer.ErrUnavailable
+	}
+	// Attach exactly one receiver lifetime to the explicit PeerUpload claim;
+	// no identity-only verification or multi-root fallback.
+	claim, e := opt.Lease.ClaimFeature(*root.VolumeGuard, volumewriter.PeerUpload)
+	if e != nil || claim == nil {
+		return nil, peertransfer.ErrUnavailable
+	}
+	built := false
+	// Failed construction has not started any file writes/worker/store; all
+	// readonly temporary volume descriptors are closed before this defer.
+	defer func() {
+		if !built {
+			_ = claim.CloseAfterDrain(nil)
+		}
+	}()
+	if claim.VerifyFeature(*root.VolumeGuard, volumewriter.PeerUpload) != nil {
 		return nil, peertransfer.ErrUnavailable
 	}
 	policy := *guard
-	policy.lease = opt.Lease.Verify
+	policy.lease = func(id volumeguard.Identity) error { return claim.VerifyFeature(id, volumewriter.PeerUpload) }
 	target, e := policy.BindTarget(context.Background(), guestdrop.Target{Root: ap.Root, Directory: ap.Directory, Creator: ap.Owner})
 	if e != nil {
 		return nil, peertransfer.ErrUnavailable
@@ -158,7 +187,8 @@ func (a *App) newGuardedPeerReceiver(opt GuardedPeerOptions, guard *guardedGuest
 	if e != nil {
 		return nil, e
 	}
-	return &GuardedPeerReceiver{handler: handler}, nil
+	built = true
+	return &GuardedPeerReceiver{handler: handler, claim: claim}, nil
 }
 
 type guardedPeerDestination struct {

@@ -15,6 +15,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -35,6 +36,7 @@ import (
 	"github.com/tommilevs/Mounvix/server/internal/peertransfer"
 	"github.com/tommilevs/Mounvix/server/internal/peertransport"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
 
 type peerFixtureTrust struct{ sender, receiver peerpair.Peer }
@@ -60,15 +62,6 @@ func (t peerFixtureTrust) WithTrustedBindings(_ context.Context, peers []peerpai
 type peerFixtureApproval struct{ ok atomic.Bool }
 
 func (a *peerFixtureApproval) Verify(PeerReceiveApproval) error {
-	if !a.ok.Load() {
-		return peertransfer.ErrUnavailable
-	}
-	return nil
-}
-
-type peerFixtureLease struct{ ok atomic.Bool }
-
-func (a *peerFixtureLease) Verify(volumeguard.Identity) error {
 	if !a.ok.Load() {
 		return peertransfer.ErrUnavailable
 	}
@@ -105,7 +98,7 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 	}
 	defer os.RemoveAll(state)
 	marker := strings.Repeat("a", 32)
-	id := volumeguard.Identity{MountPoint: mount, UUID: "11111111-2222-3333-4444-555555555555", Marker: marker}
+	id := volumeguard.Identity{MountPoint: mount, UUID: "11111111-2222-3333-4444-555555555556", Marker: marker}
 	if e = os.WriteFile(filepath.Join(mount, volumeguard.MarkerName), []byte(marker), 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -115,6 +108,7 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 		}
 	}
 	a := &App{cfg: Config{DataDir: state, PluginDir: filepath.Join(state, "plugins"), Roots: []Root{{Name: "share", Path: mount, VolumeGuard: &id}}}, cfgPath: filepath.Join(state, "config.json"), store: &Store{users: []*User{{Name: "owner", Role: "user", ACL: map[string]string{"share": "rw"}}}}}
+	coordinator, authority := newRouteWriterFixture(t, id)
 	guard := a.newGuardedGuestPolicy()
 	guard.open = func(got volumeguard.Identity) (*volumeguard.PinnedRoot, error) {
 		if got != id {
@@ -192,9 +186,7 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 			approval := PeerReceiveApproval{PairID: pending.ID, Sender: pending.Sender, Receiver: pending.Receiver, Metadata: pending.Metadata, ExpiresAt: pending.ExpiresAt, Actor: "recipient", Owner: "owner", Root: "share", Directory: directory, Batch: batch}
 			consent := &peerFixtureApproval{}
 			consent.ok.Store(true)
-			lease := &peerFixtureLease{}
-			lease.ok.Store(true)
-			opt := GuardedPeerOptions{Enabled: true, Lease: lease, Approval: approval, LocalApproval: consent, Manager: manager, Transport: serverPair, Timeout: 3 * time.Second}
+			opt := GuardedPeerOptions{Enabled: true, Approval: approval, LocalApproval: consent, Manager: manager, Transport: serverPair, Timeout: 3 * time.Second}
 			if mode == "capacity" {
 				opt.Receiver.ReserveBytes = uint64(16) << 40
 			}
@@ -220,6 +212,36 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 					return peerprotocol.Binding{Local: recipient.Peer, Remote: sender.Peer, Actor: actor, Batch: batch}, e
 				}
 			}
+			if mode == "success" {
+				wrong, e := coordinator.Acquire(ctx, id, volumewriter.GuestUpload)
+				if e != nil {
+					t.Fatal(e)
+				}
+				opt.Lease = wrong
+				if _, e = a.newGuardedPeerReceiver(opt, guard, factory); e == nil {
+					t.Fatal("wrong-feature lease accepted")
+				}
+				if e = wrong.Release(); e != nil {
+					t.Fatal(e)
+				}
+				prod, e := coordinator.Acquire(ctx, id, volumewriter.PeerUpload)
+				if e != nil {
+					t.Fatal(e)
+				}
+				opt.Lease = prod
+				if _, e = a.NewGuardedPeerReceiver(opt); e == nil {
+					t.Fatal("ordinary directory accepted by production")
+				}
+				if e = prod.Release(); e != nil {
+					t.Fatal("failed readonly constructor did not drain claim", e)
+				}
+			}
+			lease, e := coordinator.Acquire(ctx, id, volumewriter.PeerUpload)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer lease.Release()
+			opt.Lease = lease
 			if mode == "stage-hidden" {
 				// Normal guard cannot open the reserved stage even with exact marker.
 				pin, e := guard.open(id)
@@ -239,12 +261,12 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 				if _, e = a.newGuardedPeerReceiver(opt, guard, factory); e == nil {
 					t.Fatal("weak stage accepted")
 				}
+				if e = lease.Release(); e != nil {
+					t.Fatal("failed stage validation retained active claim", e)
+				}
 				return
 			}
 			if mode == "success" {
-				if _, e = a.NewGuardedPeerReceiver(opt); e == nil {
-					t.Fatal("ordinary directory accepted by production")
-				}
 				off := opt
 				off.Enabled = false
 				if _, e = a.newGuardedPeerReceiver(off, guard, factory); e == nil {
@@ -260,12 +282,25 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 					t.Fatal("normal app accepted")
 				}
 				a.mux = nil
+				a.cfg.Roots = append(a.cfg.Roots, Root{Name: "other", Path: mount, VolumeGuard: &id})
+				if _, e = a.newGuardedPeerReceiver(opt, guard, factory); e == nil {
+					t.Fatal("multi-root dedicated mode accepted")
+				}
+				a.cfg.Roots = a.cfg.Roots[:1]
 			}
 			route, e := a.newGuardedPeerReceiver(opt, guard, factory)
 			if e != nil {
 				t.Fatal(e)
 			}
 			defer route.Close()
+			if mode == "success" {
+				if _, e = a.newGuardedPeerReceiver(opt, guard, factory); e == nil {
+					t.Fatal("same lease reused")
+				}
+				if e = lease.Release(); !errors.Is(e, volumewriter.ErrBusy) {
+					t.Fatal("released active claim")
+				}
+			}
 			srv.Config.Handler = route
 			srv.StartTLS()
 			tr := &http.Transport{TLSClientConfig: clientPair.ClientConfig()}
@@ -289,7 +324,8 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 				a.store.mu.Unlock()
 				defer func() { a.store.mu.Lock(); a.store.users[0].ACL["share"] = "rw"; a.store.mu.Unlock() }()
 			case "lease":
-				lease.ok.Store(false)
+				authority.valid.Store(false)
+				defer authority.valid.Store(true)
 			case "approval":
 				consent.ok.Store(false)
 			case "dir-reuse", "stage-reuse":
@@ -413,6 +449,32 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 			stage, e := os.ReadDir(filepath.Join(mount, ".mounvix-peer-staging"))
 			if e != nil || len(stage) != 0 {
 				t.Fatal("private partial staging retained")
+			}
+			if mode == "success" {
+				route.mu.Lock()
+				route.busy = true
+				route.mu.Unlock()
+				if e = route.Close(); !errors.Is(e, peertransfer.ErrBusy) {
+					t.Fatal("busy close")
+				}
+				if e = lease.Release(); !errors.Is(e, volumewriter.ErrBusy) {
+					t.Fatal("busy claim released")
+				}
+				if status = request(grant); status != 503 {
+					t.Fatal("closing route accepts requests")
+				}
+				route.mu.Lock()
+				route.busy = false
+				route.mu.Unlock()
+				if e = route.Close(); e != nil {
+					t.Fatal(e)
+				}
+				if status = request(grant); status != 503 {
+					t.Fatal("closed route accepts requests")
+				}
+				if e = lease.Release(); e != nil {
+					t.Fatal("drained claim did not release", e)
+				}
 			}
 		})
 	}
