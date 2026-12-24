@@ -14,7 +14,18 @@ internal enum class PairFileType(val extensions: Set<String>) {
     ARCHIVE(setOf("zip", "7z", "rar", "tar", "gz"))
 }
 
-internal enum class PairDateGrouping { NONE, EXIF_YEAR_MONTH, EXIF_YEAR_MONTH_DAY }
+/** Existing EXIF-only modes retain their names and strict semantics.
+ * Explicit new modes permit only verified-absent EXIF to use bounded UTC mtime.
+ */
+internal enum class PairDateGrouping {
+    NONE, EXIF_YEAR_MONTH, EXIF_YEAR_MONTH_DAY,
+    EXIF_OR_MTIME_YEAR_MONTH, EXIF_OR_MTIME_YEAR_MONTH_DAY;
+
+    val allowsMtimeFallback: Boolean get() =
+        this == EXIF_OR_MTIME_YEAR_MONTH || this == EXIF_OR_MTIME_YEAR_MONTH_DAY
+    val includesDay: Boolean get() =
+        this == EXIF_YEAR_MONTH_DAY || this == EXIF_OR_MTIME_YEAR_MONTH_DAY
+}
 internal enum class RuleEligibility { ELIGIBLE, EXCLUDED, UNKNOWN_METADATA, UNVERIFIED }
 
 /** Pure pair-bound settings. Include groups/extensions are OR; filename masks

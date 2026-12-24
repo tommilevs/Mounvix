@@ -1,6 +1,7 @@
 package com.mounvix.app.data.folderpair
 
 import java.text.Normalizer
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -19,7 +20,11 @@ internal data class ExifDateEvidence(
     val quality: EvidenceQuality,
     val headerBytes: Int,
     val dateTimeOriginal: String?,
-    val offsetTimeOriginal: String? = null
+    val offsetTimeOriginal: String? = null,
+    /** Explicit absence proof from a trusted bounded reader. Null date alone
+     * is UNKNOWN, not absence; never set this for invalid or partial reads.
+     */
+    val originalDateAbsentVerified: Boolean = false
 )
 
 /** Independent target/ancestor probe (not omission from any file listing). */
@@ -42,6 +47,7 @@ internal enum class DateGroupingStatus {
     METADATA_UNKNOWN, DESTINATION_UNKNOWN, DESTINATION_CONFLICT, PROPOSED
 }
 internal enum class DateGroupingFailure { POLICY_MISMATCH, EXPIRED, CANCELLED, LIMIT, AMBIGUOUS_EVIDENCE }
+internal enum class DateGroupingDateSource { EXIF_ORIGINAL, MTIME_UTC }
 
 internal data class DateGroupingRow(
     val originalPath: String,
@@ -51,7 +57,11 @@ internal data class DateGroupingRow(
      * evidence and cross-preview collision checks. Never changes the planner.
      */
     val proposedPath: String?,
-    val status: DateGroupingStatus
+    val status: DateGroupingStatus,
+    /** Provenance for an actual path proposal or unchanged original layout.
+     * UTC mtime must never be shown as an EXIF local capture date.
+     */
+    val dateSource: DateGroupingDateSource? = null
 )
 
 internal sealed interface DateGroupingResult {
@@ -61,8 +71,9 @@ internal sealed interface DateGroupingResult {
 
 /** Client-side dry-run only. Takes the complete immutable preview, including
  * filtered/blocked/conflict rows, so grouping cannot hide collisions across
- * pages. No fallback to mtime/filename date, no inferred absence, no updates
- * relocated and no write/trash/receipt/scheduler/network methods.
+ * pages. Explicit opt-in modes allow UTC mtime only when EXIF absence was
+ * positively verified; missing/invalid evidence and filename dates are never
+ * used. No inferred absence, updates relocated or write/trash/receipt/scheduler/network methods.
  */
 internal object FolderPairDateGrouping {
     private const val MAX_HEADER_BYTES = 64 * 1024
@@ -70,7 +81,8 @@ internal object FolderPairDateGrouping {
         .withResolverStyle(ResolverStyle.STRICT)
     private data class Key(val root: String, val canonical: String)
     private data class Existing(val path: String, val evidence: SideEvidence?)
-    private data class Candidate(val original: PreviewRow, val root: String, val target: String)
+    private data class Candidate(val original: PreviewRow, val root: String, val target: String, val dateSource: DateGroupingDateSource)
+    private data class GroupingDate(val date: LocalDateTime, val source: DateGroupingDateSource)
     private enum class Presence { MISSING, DIRECTORY, OTHER, UNKNOWN, CONFLICT }
 
     fun plan(
@@ -142,8 +154,9 @@ internal object FolderPairDateGrouping {
 
         val output = LinkedHashMap<String, DateGroupingRow>()
         val candidates = ArrayList<Candidate>()
-        fun emit(row: PreviewRow, root: String?, status: DateGroupingStatus, path: String? = null) {
-            output[row.relativePath] = DateGroupingRow(row.relativePath, row.action, root, path, status)
+        fun emit(row: PreviewRow, root: String?, status: DateGroupingStatus, path: String? = null,
+                 dateSource: DateGroupingDateSource? = null) {
+            output[row.relativePath] = DateGroupingRow(row.relativePath, row.action, root, path, status, dateSource)
         }
         for (row in ordered) {
             if (cancellation.isCancelled()) return blocked(DateGroupingFailure.CANCELLED)
@@ -171,18 +184,22 @@ internal object FolderPairDateGrouping {
                 evidence.quality != EvidenceQuality.VERIFIED) {
                 emit(row, targetRoot, DateGroupingStatus.METADATA_UNKNOWN); continue
             }
-            val date = captureDate(evidence)
-            if (date == null) { emit(row, targetRoot, DateGroupingStatus.METADATA_UNKNOWN); continue }
-            // EXIF DateTimeOriginal denotes the original local capture date.
-            // We validate an optional offset but never infer one or convert UTC.
+            val chosen = groupingDate(evidence, version, rules.grouping, preview.createdAtMs)
+            if (chosen == null) { emit(row, targetRoot, DateGroupingStatus.METADATA_UNKNOWN); continue }
+            val date = chosen.date
+            // EXIF is the original local capture date, whereas explicitly
+            // permitted mtime uses UTC. Keep those sources distinguishable.
             val year = date.year.toString().padStart(4, '0')
             val month = date.monthValue.toString().padStart(2, '0')
             val day = date.dayOfMonth.toString().padStart(2, '0')
             val target = year + "/" + month + "/" +
-                (if (rules.grouping == PairDateGrouping.EXIF_YEAR_MONTH_DAY) day + "/" else "") + leaf
+                (if (rules.grouping.includesDay) day + "/" else "") + leaf
             if (!validPath(target)) { emit(row, targetRoot, DateGroupingStatus.UNSAFE_NAME); continue }
-            if (target == row.relativePath) { emit(row, targetRoot, DateGroupingStatus.ORIGINAL_LAYOUT); continue }
-            candidates.add(Candidate(row, targetRoot, target))
+            if (target == row.relativePath) {
+                emit(row, targetRoot, DateGroupingStatus.ORIGINAL_LAYOUT, dateSource = chosen.source)
+                continue
+            }
+            candidates.add(Candidate(row, targetRoot, target, chosen.source))
         }
 
         val groupedTargets = candidates.groupBy { key(it.root, it.target) }
@@ -244,12 +261,35 @@ internal object FolderPairDateGrouping {
             when {
                 unsafe -> emit(c.original, c.root, DateGroupingStatus.DESTINATION_CONFLICT)
                 unknown -> emit(c.original, c.root, DateGroupingStatus.DESTINATION_UNKNOWN)
-                else -> emit(c.original, c.root, DateGroupingStatus.PROPOSED, c.target)
+                else -> emit(c.original, c.root, DateGroupingStatus.PROPOSED, c.target, c.dateSource)
             }
         }
         if (cancellation.isCancelled()) return blocked(DateGroupingFailure.CANCELLED)
         // Keep original order and all non-proposal rows. Nothing is mutated.
         return DateGroupingResult.Ready(ordered.map { output[it.relativePath] ?: return blocked(DateGroupingFailure.AMBIGUOUS_EVIDENCE) })
+    }
+
+    /** Only explicit, internally consistent absence may select UTC mtime.
+     * The whole timestamp precision interval must fit one selected calendar
+     * bucket and not extend beyond the time of the verified preview.
+     */
+    private fun groupingDate(evidence: ExifDateEvidence, version: FileVersion,
+                             grouping: PairDateGrouping, observedAtMs: Long): GroupingDate? {
+        if (!evidence.originalDateAbsentVerified)
+            return captureDate(evidence)?.let { GroupingDate(it, DateGroupingDateSource.EXIF_ORIGINAL) }
+        if (!grouping.allowsMtimeFallback || evidence.dateTimeOriginal != null ||
+            evidence.offsetTimeOriginal != null) return null
+        val modified = version.modifiedMs ?: return null
+        val precisionTail = version.timestampPrecisionMs - 1
+        if (modified > observedAtMs || precisionTail > observedAtMs - modified) return null
+        return try {
+            val first = LocalDateTime.ofInstant(Instant.ofEpochMilli(modified), ZoneOffset.UTC)
+            val last = LocalDateTime.ofInstant(Instant.ofEpochMilli(modified + precisionTail), ZoneOffset.UTC)
+            if (first.year !in 1900..2100 || first.year != last.year ||
+                first.month != last.month || grouping.includesDay && first.dayOfMonth != last.dayOfMonth)
+                return null
+            GroupingDate(first, DateGroupingDateSource.MTIME_UTC)
+        } catch (_: Exception) { null }
     }
 
     private fun captureDate(evidence: ExifDateEvidence): LocalDateTime? { return try {

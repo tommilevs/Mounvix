@@ -50,6 +50,28 @@ class FolderPairPreviewWorkContractTest {
             FolderPairPreviewWorkRunner(registry,journal).run(reg.input,currentProfile,currentConfig,grant,environment,{at},cancellation)
     }
 
+    @Test fun groupingNamesPersistExactlyWithoutImplicitMigrationOrScheduling(){
+        val c=config()
+        val modes=listOf(PairDateGrouping.NONE, PairDateGrouping.EXIF_YEAR_MONTH, PairDateGrouping.EXIF_YEAR_MONTH_DAY,
+            PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH, PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH_DAY)
+        val fingerprints=HashSet<String>()
+        for(mode in modes){
+            val p=FolderPairPreviewSchedulePolicy(c.identity,c.direction,FolderPairRuleSettings.create(c.identity,grouping=mode),enabled=true)
+            assertTrue(fingerprints.add(p.fingerprint))
+            val spec=PreviewWorkPolicySpec.from(p)
+            val registration=PreviewWorkRegistration(profile.key,enrollmentFingerprint(c),spec,
+                "ab0399f1-0fb1-45ab-8d24-0f4390ce2789",true,0,now)
+            val dir=temp.newFolder()
+            // Isolated codec fixture only: no WorkPort, coordinator, platform or scheduler.
+            val store=PreviewWorkRegistrationStore(dir)
+            assertTrue(store.save(registration,PreviewRegistrationRead.Missing))
+            val loaded=(PreviewWorkRegistrationStore(dir).load(c.pairId) as PreviewRegistrationRead.Saved).registration
+            assertEquals(mode,loaded.spec.grouping)
+            assertEquals(p.fingerprint,loaded.spec.policy().fingerprint)
+            assertEquals(registration,loaded)
+        }
+    }
+
     @Test fun noDefaultRegistrationAndOnlyExplicitCurrentEnrollmentUpsertsUniqueWork(){
         val f=Fixture();val c=config();val p=policy(c)
         assertEquals(WorkRegistrationOutcome.DENIED,f.coordinator.register(c,profile,LiveConfigRead.Saved(c),p,false,now))
