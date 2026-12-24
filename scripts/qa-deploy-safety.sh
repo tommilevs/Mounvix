@@ -121,6 +121,13 @@ if ! (
   failures=$((failures + 1))
 fi
 
+require scripts/deploy-router.sh 'du -skx' 'router DataDir sizing must use a filesystem boundary'
+require scripts/deploy-router.sh 'tar[[:space:]].*--one-file-system' 'router recovery archive must stay on the filesystem'
+reject scripts/deploy-router.sh 'grep -Fq.*MOUNVIX_DATA_DIR' 'router DataDir identity must not use a substring match'
+if ! bash "$ROOT/scripts/qa-router-datadir-preflight.sh"; then
+  echo 'FAIL: router DataDir preflight QA failed' >&2
+  failures=$((failures + 1))
+fi
 if (( failures != 0 )); then
   echo "Deployment-safety QA failed: $failures invariant(s) missing." >&2
   exit 1

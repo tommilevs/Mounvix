@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # Upgrade the existing Mounvix Entware install without replacing config/data.
 # Required: ROUTER_HOST ROUTER_PORT ROUTER_USER ROUTER_PASS IPK ROLLBACK_IPK
+# Requires router jq --stream, readlink -f, du -x and tar --one-file-system.
+# MOUNVIX_DATA_DIR overrides must be canonical descendants of /opt/var/mounvix.
+# Live DataDir archive is not a quiesced snapshot; this gate does not hold a mount lease.
 set -euo pipefail
 
 : "${ROUTER_HOST:?}" "${ROUTER_USER:?}" "${ROUTER_PASS:?}" "${IPK:?}" "${ROLLBACK_IPK:?}"
 PORT="${ROUTER_PORT:-22}"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$PORT >= 1 && 10#$PORT <= 65535 )) || { echo 'ROUTER_PORT must be an integer between 1 and 65535' >&2; exit 2; }
 MOUNVIX_DATA_DIR="${MOUNVIX_DATA_DIR:-/opt/var/mounvix/data}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 STRICT_HOST_KEY_CHECKING="${ROUTER_STRICT_HOST_KEY_CHECKING:-accept-new}"
 KNOWN_HOSTS="${ROUTER_KNOWN_HOSTS:-${HOME:?}/.ssh/known_hosts}"
 [[ "$MOUNVIX_DATA_DIR" =~ ^/[A-Za-z0-9._/-]+$ && "$MOUNVIX_DATA_DIR" != "/" && "$MOUNVIX_DATA_DIR" != *"/../"* && "$MOUNVIX_DATA_DIR" != *"/.." ]] || { echo 'MOUNVIX_DATA_DIR must be a safe absolute path' >&2; exit 2; }
@@ -58,9 +62,15 @@ printf '%s\n' "$REMOTE_ARCHES" | grep -Eq "^arch[[:space:]]+${PACKAGE_ARCH//./\\
 }
 SERVICE_STATUS="$(rssh '/opt/etc/init.d/S99mounvix status')"
 [[ "$SERVICE_STATUS" == *alive* ]] || { echo "Mounvix service is not alive: $SERVICE_STATUS" >&2; exit 2; }
-rssh "test -s /opt/etc/mounvix/config.json && test -x /opt/bin/mounvix-server && test -d '$MOUNVIX_DATA_DIR' && test ! -L '$MOUNVIX_DATA_DIR' && grep -Fq '$MOUNVIX_DATA_DIR' /opt/etc/mounvix/config.json && command -v tar >/dev/null && command -v gzip >/dev/null && command -v du >/dev/null && command -v sha256sum >/dev/null"
+rssh "test -x /opt/bin/mounvix-server && command -v tar >/dev/null && command -v gzip >/dev/null && command -v du >/dev/null && command -v sha256sum >/dev/null && command -v jq >/dev/null && command -v readlink >/dev/null && command -v awk >/dev/null"
+router_data_preflight() {
+  rssh "sh -s -- '$MOUNVIX_DATA_DIR' /opt/etc/mounvix/config.json /proc/self/mountinfo /opt" < "$SCRIPT_DIR/router-datadir-preflight.sh"
+}
+router_data_preflight
 CONFIG_SHA="$(rssh "sha256sum /opt/etc/mounvix/config.json | awk '{ print \$1 }'")"
-DATA_KB="$(rssh "du -sk '$MOUNVIX_DATA_DIR' | awk '{ print \$1 }'")"
+# Do not hide a failed du behind the remote shell's pipeline exit status.
+DATA_USAGE="$(rssh "du -skx '$MOUNVIX_DATA_DIR'")"
+DATA_KB="$(awk 'NR == 1 {print $1}' <<<"$DATA_USAGE")"
 DF_OUTPUT="$(rssh 'df -Pk /opt')"
 AVAILABLE_KB="$(awk 'NR == 2 {print $4}' <<<"$DF_OUTPUT")"
 [[ "$DATA_KB" =~ ^[0-9]+$ && "$AVAILABLE_KB" =~ ^[0-9]+$ ]] && (( AVAILABLE_KB >= DATA_KB + 65536 )) || { echo "router needs DataDir size plus 64 MiB free; data=${DATA_KB:-unknown} KiB free=${AVAILABLE_KB:-unknown} KiB" >&2; exit 2; }
@@ -77,8 +87,10 @@ REMOTE_NEW_SHA="$(rssh "sha256sum '$REMOTE_NEW' | awk '{ print \$1 }'")"
 REMOTE_OLD_SHA="$(rssh "sha256sum '$REMOTE_OLD' | awk '{ print \$1 }'")"
 [[ "$REMOTE_NEW_SHA" == "$NEW_SHA" && "$REMOTE_OLD_SHA" == "$OLD_SHA" ]] || { echo 'remote package checksum mismatch; no installation attempted' >&2; exit 2; }
 rssh "cp -p '$REMOTE_OLD' '$BACKUP_DIR/rollback.ipk'; printf '%s\\n' '$OLD_SHA' > '$BACKUP_DIR/rollback.sha256'"
+# Recheck mount/config identity immediately before traversal. This is not a mount lease.
+router_data_preflight
 # The owner-deferred bootstrap secret is deliberately excluded: it must not be read or copied.
-rssh "umask 077; cd '$MOUNVIX_DATA_DIR' && tar --exclude=./admin-bootstrap-password -czf '$BACKUP_DIR/data-dir.tar.gz' . && gzip -t '$BACKUP_DIR/data-dir.tar.gz'"
+rssh "umask 077; cd '$MOUNVIX_DATA_DIR' && tar --one-file-system --exclude=./admin-bootstrap-password -czf '$BACKUP_DIR/data-dir.tar.gz' . && gzip -t '$BACKUP_DIR/data-dir.tar.gz'"
 DATA_BACKUP_SHA="$(rssh "sha256sum '$BACKUP_DIR/data-dir.tar.gz' | awk '{ print \$1 }'")"
 rssh "umask 077; sha256sum '$BACKUP_DIR/data-dir.tar.gz' > '$BACKUP_DIR/data-dir.tar.gz.sha256'"
 
