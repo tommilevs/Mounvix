@@ -160,6 +160,27 @@ jobs:
           gzip -t dist/feed/Packages.gz
           cmp <(gzip -dc dist/feed/Packages.gz) dist/feed/Packages
 
+          # Record the actual stripped cross-build products, not dev binaries
+          # or compressed package estimates. RSS requires separate runtime QA.
+          for arch in arm64 arm mipsle mips amd64 386; do
+            binary="dist/server/linux_${arch}/mounvix-server"
+            bytes="$(stat -c '%s' -- "$binary")"
+            sha="$(sha256sum -- "$binary" | awk '{print $1}')"
+            printf 'footprint kind=server arch=%s bytes=%s sha256=%s file=%s\n' "$arch" "$bytes" "$sha" "$binary"
+            if [[ "$arch" == arm64 ]]; then arm64_bytes="$bytes"; fi
+          done
+          for ipk in "${ipks[@]}"; do
+            arch="${ipk##*_}"
+            arch="${arch%.ipk}"
+            bytes="$(stat -c '%s' -- "$ipk")"
+            sha="$(sha256sum -- "$ipk" | awk '{print $1}')"
+            printf 'footprint kind=ipk arch=%s bytes=%s sha256=%s file=%s\n' "$arch" "$bytes" "$sha" "$ipk"
+          done
+          [[ "${arm64_bytes:?missing ARM64 footprint}" =~ ^[0-9]+$ ]] && (( arm64_bytes <= 25000000 )) || {
+            echo "ARM64 stripped server exceeds the 25 MB (25,000,000-byte) design budget: $arm64_bytes" >&2
+            exit 1
+          }
+
       - name: Use the deterministic metrics-plugin toolchain
         uses: actions/setup-go@v5
         with:
