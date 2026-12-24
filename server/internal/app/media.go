@@ -1,6 +1,7 @@
 package app
 
 import (
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -140,6 +141,14 @@ func (a *App) handleFileStream(w http.ResponseWriter, r *http.Request) {
 		a.serveGuardedMediaFile(w, r, u, root)
 		return
 	}
+	// The legacy resolver trims whitespace. Do not silently serve another
+	// object when an ordinary-file query names a whitespace-bearing path.
+	// Exact WebDAV filename handling remains unchanged.
+	rel := r.URL.Query().Get("path")
+	if strings.TrimSpace(rel) != rel {
+		http.Error(w, "ambiguous file path", http.StatusBadRequest)
+		return
+	}
 	_, _, full, ok := a.resolveUserPath(w, r, u)
 	if !ok {
 		return
@@ -155,10 +164,22 @@ func (a *App) handleFileStream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if ct := mimeByExt(full); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	name := filepath.Base(full)
+	ct := mimeByExt(name)
+	// Preserve the established explicit preview types (including PDF), but
+	// never let ServeContent sniff arbitrary uploaded HTML/SVG or unknown
+	// bytes into active same-origin content.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if ct == "" {
+		ct = "application/octet-stream"
+		d := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+		if d == "" || strings.ContainsAny(d, "\r\n") {
+			d = "attachment"
+		}
+		w.Header().Set("Content-Disposition", d)
 	}
-	http.ServeContent(w, r, filepath.Base(full), st.ModTime(), f)
+	w.Header().Set("Content-Type", ct)
+	http.ServeContent(w, r, name, st.ModTime(), f)
 }
 
 func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
