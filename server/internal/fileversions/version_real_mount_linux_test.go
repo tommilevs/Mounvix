@@ -113,6 +113,8 @@ func versionFixtureLoopOwned(device, image string) bool {
 // Creates exactly one new 64MiB sparse regular image and its own loop device.
 // Every cleanup revalidates exact mount and backing image before unmount or
 // detach. On uncertainty retain the fixture; never detach an unknown device.
+// A hard test-process timeout can bypass cleanup and leave a disposable loop
+// until GitHub-hosted VM teardown; never run this harness on a persistent host.
 func newHostedVersionVolume(t *testing.T) volumeguard.Identity {
 	t.Helper()
 	base, e := os.MkdirTemp("", "mounvix-version-fixture-")
@@ -121,6 +123,11 @@ func newHostedVersionVolume(t *testing.T) volumeguard.Identity {
 	}
 	resolved, e := filepath.EvalSymlinks(base)
 	if e != nil || resolved != base || strings.ContainsAny(base, " \t\r\n\\") {
+		// No children have been created: remove only our fresh empty entry.
+		// Never traverse the rejected root recursively.
+		if removeErr := os.Remove(base); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			t.Error("fresh fixture root cleanup", removeErr)
+		}
 		t.Fatal("unsafe fixture root", e)
 	}
 	image, target := filepath.Join(base, "image.ext4"), filepath.Join(base, "mount")
