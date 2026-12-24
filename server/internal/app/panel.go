@@ -23,6 +23,7 @@ func stringsRU() map[string]string {
 		"lang": "Язык", "save": "Сохранить", "settings": "Настройки", "logs": "Логи", "time": "Время", "action": "Действие",
 		"info": "Информация", "stats": "Статистика", "total_users": "Пользователей",
 		"total_roots": "Папок", "total_sessions": "Активных сессий", "audit_events": "Событий аудита",
+		"http_long_title": "HTTP за сутки и неделю", "http_long_note": "Запросы и ошибки за полностью наблюдавшиеся минуты работы. Нулевой трафик отличим от пропусков; первый и незавершённый интервалы не включены. Контрольная запись раз в 15 минут.", "http_long_avg": "Среднее за наблюдавшуюся минуту", "http_long_requests": "Запросы", "http_long_errors": "Ошибки 5xx",
 		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
 		"host_rollup_title": "Долговременная история CPU и RAM", "host_rollup_note": "Среднее доступных минутных снимков за 15 минут (24 часа) и час (7 дней). Пропуски не заполняются нулём. Контрольная запись раз в 15 минут и при штатном завершении; при внезапном отключении последние снимки могут потеряться.", "host_rollup_day": "24 часа, интервалы 15 минут", "host_rollup_week": "7 дней, интервалы 1 час", "host_rollup_waiting": "Ожидаем запись истории", "host_rollup_saved": "История сохранена", "host_rollup_failed": "Не удалось записать историю", "host_rollup_blocked": "Существующий файл истории недоступен или повреждён; сохранён без изменений", "host_rollup_buckets": "Интервалов с данными", "host_rollup_samples": "Минутных снимков",
 		"host_capacity_title": "Ёмкость локальных дисков", "host_capacity_note": "Только локальные файловые системы, проверка монтирования в фоне. Не суммируется. Доступно — без зарезервированных блоков.", "host_capacity_mount": "Точка монтирования", "host_capacity_fs": "Файловая система", "host_capacity_total": "Всего, ГиБ", "host_capacity_used": "Занято, ГиБ", "host_capacity_free": "Свободно, ГиБ", "host_capacity_available": "Доступно, ГиБ",
@@ -53,6 +54,7 @@ func stringsEN() map[string]string {
 		"lang": "Language", "save": "Save", "settings": "Settings", "logs": "Logs", "time": "Time", "action": "Action",
 		"info": "Info", "stats": "Stats", "total_users": "Users", "total_roots": "Folders",
 		"total_sessions": "Active sessions", "audit_events": "Audit events",
+		"http_long_title": "HTTP over 24 hours and 7 days", "http_long_note": "Requests and errors in fully observed process minutes. Zero traffic differs from missing data; startup and incomplete minutes are excluded. Checkpoint every 15 minutes.", "http_long_avg": "Average per observed minute", "http_long_requests": "Requests", "http_long_errors": "5xx errors",
 		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
 		"host_rollup_title": "Long-term CPU and RAM history", "host_rollup_note": "Averages of available minute samples in 15-minute (24 hours) and hourly (7 days) bins. Missing data is not zero. Checkpoint every 15 minutes and on graceful shutdown; abrupt shutdown can lose recent samples.", "host_rollup_day": "24 hours, 15-minute intervals", "host_rollup_week": "7 days, hourly intervals", "host_rollup_waiting": "Waiting for history checkpoint", "host_rollup_saved": "History saved", "host_rollup_failed": "Unable to write history", "host_rollup_blocked": "Existing history file unavailable or invalid; preserved unchanged", "host_rollup_buckets": "Intervals with data", "host_rollup_samples": "Minute samples",
 		"host_capacity_title": "Local filesystem capacity", "host_capacity_note": "Only verified local filesystems, sampled in the background. Never summed. Available excludes reserved blocks.", "host_capacity_mount": "Mount point", "host_capacity_fs": "Filesystem", "host_capacity_total": "Total, GiB", "host_capacity_used": "Used, GiB", "host_capacity_free": "Free, GiB", "host_capacity_available": "Available, GiB",
@@ -92,6 +94,7 @@ type view struct {
 	Sessions     int
 	AuditCount   int
 	Telemetry    telemetryView
+	HTTPLong     httpHistoryView
 	HostMetrics  hostMetricView
 	HostIO       hostIOView
 	HostCapacity hostCapacityView
@@ -299,6 +302,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	v.AuditCount = a.store.AuditCount()
 	now := time.Now()
 	v.Telemetry = a.telemetry.snapshot(now, a.started)
+	v.HTTPLong = a.telemetry.history.snapshot(now)
 	v.HostMetrics = a.hostMetrics.snapshot(now)
 	v.HostRollups = a.hostMetrics.rollups.snapshot(now)
 	v.HostIO = a.hostMetrics.io.snapshot(now, r.URL.Query().Get("disk"), r.URL.Query().Get("network"))
@@ -597,6 +601,26 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{if .HostCapacity.Rows}}<div class="table-wrap"><table><tr><th>{{T "host_capacity_mount"}}</th><th>{{T "host_capacity_fs"}}</th><th>{{T "host_capacity_total"}}</th><th>{{T "host_capacity_used"}}</th><th>{{T "host_capacity_free"}}</th><th>{{T "host_capacity_available"}}</th></tr>
 {{range .HostCapacity.Rows}}<tr><td>{{.Mount}}</td><td>{{.FS}}</td><td>{{.Total}}</td><td>{{.Used}}</td><td>{{.Free}}</td><td>{{.Available}}</td></tr>{{end}}
 </table></div>{{end}}</section>
+<section class="telemetry-panel" id="http-long-history">
+<h2>{{T "http_long_title"}}</h2>
+<p class="muted">{{T "http_long_note"}}</p><p>{{T .HTTPLong.State}}</p>
+<h3>{{T "host_rollup_day"}}</h3>
+<p>{{T "host_rollup_buckets"}}: {{.HTTPLong.Day.Observed}} / 96 · {{T "host_rollup_samples"}}: {{.HTTPLong.Day.Minutes}} · {{T "http_long_requests"}}: {{.HTTPLong.Day.Requests}} · {{T "http_long_errors"}}: {{.HTTPLong.Day.Errors}} · P95 {{.HTTPLong.Day.P95}} · {{T "http_long_avg"}} / {{T "host_io_peak"}}: {{.HTTPLong.Day.Max}}</p>
+<svg viewBox="0 0 600 110" role="img" aria-label="{{T "host_rollup_day"}}"><path class="telemetry-grid" d="M0 100H600 M0 52.5H600 M0 5H600"></path>
+{{range .HTTPLong.Day.RequestLines}}<polyline fill="none" stroke="#0d9488" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .HTTPLong.Day.ErrorLines}}<polyline fill="none" stroke="#c97919" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .HTTPLong.Day.RequestPoints}}<circle fill="#0d9488" cx="{{.X}}" cy="{{.Y}}" r="1.5"></circle>{{end}}
+{{range .HTTPLong.Day.ErrorPoints}}<circle fill="#c97919" cx="{{.X}}" cy="{{.Y}}" r="1.5"></circle>{{end}}</svg>
+<div class="telemetry-legend"><span>−24h</span><span>{{T "http_long_requests"}} (teal)</span><span>{{T "http_long_errors"}} (orange)</span><span>0h</span></div>
+<h3>{{T "host_rollup_week"}}</h3>
+<p>{{T "host_rollup_buckets"}}: {{.HTTPLong.Week.Observed}} / 168 · {{T "host_rollup_samples"}}: {{.HTTPLong.Week.Minutes}} · {{T "http_long_requests"}}: {{.HTTPLong.Week.Requests}} · {{T "http_long_errors"}}: {{.HTTPLong.Week.Errors}} · P95 {{.HTTPLong.Week.P95}} · {{T "http_long_avg"}} / {{T "host_io_peak"}}: {{.HTTPLong.Week.Max}}</p>
+<svg viewBox="0 0 600 110" role="img" aria-label="{{T "host_rollup_week"}}"><path class="telemetry-grid" d="M0 100H600 M0 52.5H600 M0 5H600"></path>
+{{range .HTTPLong.Week.RequestLines}}<polyline fill="none" stroke="#0d9488" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .HTTPLong.Week.ErrorLines}}<polyline fill="none" stroke="#c97919" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .HTTPLong.Week.RequestPoints}}<circle fill="#0d9488" cx="{{.X}}" cy="{{.Y}}" r="1.5"></circle>{{end}}
+{{range .HTTPLong.Week.ErrorPoints}}<circle fill="#c97919" cx="{{.X}}" cy="{{.Y}}" r="1.5"></circle>{{end}}</svg>
+<div class="telemetry-legend"><span>−7d</span><span>{{T "http_long_requests"}} (teal)</span><span>{{T "http_long_errors"}} (orange)</span><span>0d</span></div>
+</section>
 <section class="telemetry-panel" id="http-telemetry">
 <h2>{{T "telemetry_title"}}</h2>
 <p class="muted">{{T "telemetry_note"}}</p>
