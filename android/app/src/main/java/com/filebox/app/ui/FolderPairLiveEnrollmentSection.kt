@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.mounvix.app.data.folderpair.AndroidFolderPairPreviewWork
 import com.mounvix.app.data.folderpair.AndroidSafReadOnlyTree
 import com.mounvix.app.data.folderpair.EnrollmentGrant
 import com.mounvix.app.data.folderpair.EnrollmentValidation
@@ -35,12 +36,17 @@ import com.mounvix.app.data.folderpair.LiveEnrollmentDraft
 import com.mounvix.app.data.folderpair.LiveEnrollmentEditor
 import com.mounvix.app.data.folderpair.LiveProfileIdentity
 import com.mounvix.app.data.folderpair.PairDirection
+import com.mounvix.app.data.folderpair.PreviewHistoryOutcome
+import com.mounvix.app.data.folderpair.PreviewPairHealth
+import com.mounvix.app.data.folderpair.PreviewPairHealthReader
+import com.mounvix.app.data.folderpair.ScheduleReason
 import com.mounvix.app.data.folderpair.createAndroidLiveFolderPairPreview
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 
 /**
  * Offline enrollment only. No signed-route admission button, live preview,
@@ -57,6 +63,7 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
     var saved by remember { mutableStateOf<LiveConfigRead>(LiveConfigRead.Missing) }
     var draft by remember { mutableStateOf(LiveEnrollmentDraft()) }
     var busy by remember { mutableStateOf(false) }
+    var health by remember(profileRevision) { mutableStateOf<PreviewPairHealth?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var pickerProfileKey by remember { mutableStateOf<String?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
@@ -67,23 +74,33 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
     } catch (_: RuntimeException) { false }
 
     suspend fun reload() {
-        val result = withContext(Dispatchers.IO) {
+        health = null
+        val (result, pairHealth) = withContext(Dispatchers.IO) {
             val current = facade.currentProfileIdentity()
             val record = if (current == null) LiveConfigRead.Missing else facade.load()
             val grant = (record as? LiveConfigRead.Saved)?.config?.safTreeUri?.let {
                 if (hasPersistedRead(Uri.parse(it))) EnrollmentGrant.PERSISTED_READ else EnrollmentGrant.NONE
             } ?: EnrollmentGrant.NONE
-            Triple(current, record, grant)
+            val pairHealth = if (current != null && record is LiveConfigRead.Saved) {
+                // Constructors for the existing private stores only; no
+                // WorkManager instance, registration, provider scan or write.
+                PreviewPairHealthReader.read(current, record.config, facade::currentProfileIdentity, facade::load,
+                    AndroidFolderPairPreviewWork.registry(context)::load,
+                    AndroidFolderPairPreviewWork.journal(context)::load)
+            } else null
+            Triple(current, record, grant) to pairHealth
         }
         profile = result.first
         saved = result.second
         draft = LiveEnrollmentDraft.from(result.second, result.third)
+        health = pairHealth
     }
 
     LaunchedEffect(profileRevision) {
         activeJob?.cancel()
         pickerProfileKey = null
         profile = null
+        health = null
         draft = LiveEnrollmentDraft()
         busy = true
         try { reload(); status = null }
@@ -95,6 +112,7 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
     fun launchAction(action: suspend () -> Unit) {
         if (busy) return
         busy = true
+        health = null
         status = null
         activeJob = scope.launch {
             try { action() }
@@ -138,6 +156,9 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
         Text(if (profile == null) "Текущий профиль Mounvix не загружен." else "Настройки привязаны к текущему профилю Mounvix.",
             style = MaterialTheme.typography.bodySmall)
         if (existing != null) {
+            if (!busy && profile?.let(existing.config::matchesProfile) == true) {
+                health?.let { SavedPairPreviewHealth(it) }
+            }
             Text("Конфигурация сохранена. Это не разрешение на подключение.")
             OutlinedButton(enabled = editable, modifier = Modifier.fillMaxWidth(),
                 onClick = { forgetConfirmation = existing }) {
@@ -263,6 +284,53 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
             }
         )
     }
+}
+
+@Composable
+private fun SavedPairPreviewHealth(health: PreviewPairHealth) {
+    Text("Журнал предпросмотра пары", style = MaterialTheme.typography.titleSmall)
+    Text("Только локальные записи: запуск фоновых задач, сервер и файлы не проверяются.",
+        style = MaterialTheme.typography.bodySmall)
+    when (health) {
+        PreviewPairHealth.NoRegistration -> Text("Запись регистрации предпросмотра отсутствует.")
+        PreviewPairHealth.Unavailable -> Text("Журнал недоступен или его привязка изменилась.")
+        is PreviewPairHealth.Recorded -> {
+            Text(if (health.registrationActive) "В записи регистрация активна (не статус фоновой задачи)."
+                else "В записи регистрация неактивна (не статус фоновой задачи).")
+            Text("Состояние журнала на: " + Instant.ofEpochMilli(health.snapshotAtMs), style = MaterialTheme.typography.bodySmall)
+            Text("Последний завершённый предпросмотр: " +
+                (health.lastCompletedAtMs?.let { Instant.ofEpochMilli(it).toString() } ?: "нет записи"),
+                style = MaterialTheme.typography.bodySmall)
+            if (health.unfinishedCheckpoint) Text("Есть незавершённая контрольная точка. Это не подтверждает текущий запуск.",
+                style = MaterialTheme.typography.bodySmall)
+            Text("Записей в журнале: ${health.retainedEntries}; вытеснено: ${health.droppedEntries}; показано последних: ${health.recent.size}.",
+                style = MaterialTheme.typography.bodySmall)
+            for (event in health.recent) {
+                val detail = if (event.outcome == PreviewHistoryOutcome.SKIPPED)
+                    previewHealthSkipReason(event.skipReason) else "Наблюдалось строк: ${event.rowsObserved}"
+                Text("${Instant.ofEpochMilli(event.endedAtMs)}: ${previewHealthOutcome(event.outcome)}. $detail",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+private fun previewHealthOutcome(outcome: PreviewHistoryOutcome) = when (outcome) {
+    PreviewHistoryOutcome.COMPLETE -> "Предпросмотр завершён"
+    PreviewHistoryOutcome.BLOCKED -> "Предпросмотр заблокирован"
+    PreviewHistoryOutcome.CANCELLED -> "Предпросмотр отменён"
+    PreviewHistoryOutcome.INTERRUPTED -> "Предпросмотр прерван"
+    PreviewHistoryOutcome.SKIPPED -> "Предпросмотр пропущен"
+}
+
+private fun previewHealthSkipReason(reason: ScheduleReason?): String = when (reason) {
+    ScheduleReason.ENVIRONMENT_STALE -> "Нет свежих сведений об условиях."
+    ScheduleReason.WIFI_REQUIRED -> "Требуется Wi-Fi."
+    ScheduleReason.CHARGING_REQUIRED -> "Требуется зарядка."
+    ScheduleReason.SSID_UNVERIFIED -> "Сеть Wi-Fi не подтверждена."
+    ScheduleReason.SSID_NOT_ALLOWED -> "Сеть Wi-Fi не разрешена."
+    ScheduleReason.ADMISSION_UNAVAILABLE -> "Нет разрешения на проверенный маршрут."
+    else -> "Точная причина ограничения недоступна."
 }
 
 private fun enrollmentDirection(direction: PairDirection) = when (direction) {
