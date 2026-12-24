@@ -249,7 +249,7 @@ func TestExclusiveChunkGateAndAnchoredRoot(t *testing.T) {
 	}
 }
 
-func TestStageSymlinkAndShortDataFailClosed(t *testing.T) {
+func TestShortDataFailsClosed(t *testing.T) {
 	s, root, _, _, _ := fixture(t)
 	a := mustCreate(t, s, "one", "safe", 4, "")
 	mustPatch(t, s, "one", a.ID, 0, "data", nil)
@@ -265,5 +265,129 @@ func TestStageSymlinkAndShortDataFailClosed(t *testing.T) {
 	want(t, e, ErrCorrupt)
 	if _, e = s.Finish(context.Background(), "one", a.ID); !errors.Is(e, ErrCorrupt) {
 		t.Fatal(e)
+	}
+}
+
+func TestStageSymlinksAndScratchRecovery(t *testing.T) {
+	s, root, clock, d, l := fixture(t)
+	a := mustCreate(t, s, "one", "safe", 4, "")
+	if e := root.Remove(data(a.ID)); e != nil {
+		t.Fatal(e)
+	}
+	outside := filepath.Join(t.TempDir(), "keep")
+	if e := os.WriteFile(outside, []byte("original"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e := root.Symlink(outside, data(a.ID)); e != nil {
+		t.Fatal(e)
+	}
+	_, e := s.Head("one", a.ID)
+	want(t, e, ErrCorrupt)
+	_, e = s.Append("one", a.ID, 0, 4, strings.NewReader("evil"), nil)
+	want(t, e, ErrCorrupt)
+	b, e := os.ReadFile(outside)
+	if e != nil || string(b) != "original" {
+		t.Fatal("outside file mutated")
+	}
+	// Separate fixture with stage path aliased to an external directory.
+	other := t.TempDir()
+	external := t.TempDir()
+	if e = os.Symlink(external, filepath.Join(other, StageName)); e != nil {
+		t.Fatal(e)
+	}
+	r, e := os.OpenRoot(other)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer r.Close()
+	_, e = Open(r, l, func() time.Time { return *clock })
+	want(t, e, ErrCorrupt)
+	// Recover an interrupted create/retire scratch with only known regular
+	// files; never recursively delete unfamiliar entries.
+	s2, r2, c2, _, limits := fixture(t)
+	b2 := mustCreate(t, s2, "one", "gone", 4, "")
+	tmp := pathJoinStageNew(b2.ID)
+	if e = r2.Rename(dir(b2.ID), tmp); e != nil {
+		t.Fatal(e)
+	}
+	if e = r2.Remove(pathJoinMeta(tmp)); e != nil {
+		t.Fatal(e)
+	} // crash mid-cleanup
+	s2, e = Open(r2, limits, func() time.Time { return *c2 })
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = r2.Lstat(tmp); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("scratch not recovered")
+	}
+	if _, e = s2.Head("one", b2.ID); !errors.Is(e, ErrNotFound) {
+		t.Fatal(e)
+	}
+	if _, e = os.ReadDir(d); e != nil {
+		t.Fatal(e)
+	}
+}
+func pathJoinStageNew(id string) string { return StageName + "/.new-" + id }
+func pathJoinMeta(d string) string      { return d + "/meta.json" }
+
+func TestCancelPreservesExistingDestinationAndFreesQuota(t *testing.T) {
+	s, root, _, _, _ := fixture(t)
+	a := mustCreate(t, s, "one", "some", 12, "")
+	want(t, s.Cancel("another", a.ID), ErrNotFound)
+	if e := s.Cancel("one", a.ID); e != nil {
+		t.Fatal(e)
+	}
+	_, e := s.Head("one", a.ID)
+	want(t, e, ErrNotFound)
+	b := mustCreate(t, s, "one", "published", 4, "")
+	mustPatch(t, s, "one", b.ID, 0, "data", nil)
+	if _, e = s.Finish(context.Background(), "one", b.ID); e != nil {
+		t.Fatal(e)
+	}
+	want(t, s.Cancel("one", b.ID), ErrCollision)
+	got, e := root.ReadFile("published")
+	if e != nil || string(got) != "data" {
+		t.Fatal("published content changed")
+	}
+}
+
+func TestStreamedMultiChunkReadback(t *testing.T) {
+	dir := t.TempDir()
+	root, e := os.OpenRoot(dir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer root.Close()
+	const chunkBytes = 256 << 10
+	const chunks = 16
+	l := Limits{MaxUploads: 2, MaxOwnerUploads: 2, MaxFileBytes: chunkBytes * chunks,
+		MaxReservedBytes: chunkBytes * chunks, MaxOwnerReservedBytes: chunkBytes * chunks,
+		MaxChunkBytes: chunkBytes, TTL: time.Hour}
+	s, e := Open(root, l, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	payload := strings.Repeat("x", chunkBytes)
+	h := sha256.New()
+	for i := 0; i < chunks; i++ {
+		_, _ = io.WriteString(h, payload)
+	}
+	st := mustCreate(t, s, "one", "sample.bin", chunkBytes*chunks, hex.EncodeToString(h.Sum(nil)))
+	for i := 0; i < chunks; i++ {
+		mustPatch(t, s, "one", st.ID, int64(i*chunkBytes), payload, nil)
+	}
+	done, e := s.Finish(context.Background(), "one", st.ID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f, e := root.Open("sample.bin")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	readback := sha256.New()
+	n, e := io.Copy(readback, f)
+	if e != nil || n != chunkBytes*chunks || hex.EncodeToString(readback.Sum(nil)) != done.SHA256 {
+		t.Fatal("readback mismatch")
 	}
 }

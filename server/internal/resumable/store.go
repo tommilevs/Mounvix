@@ -646,6 +646,41 @@ func (s *Store) Finish(ctx context.Context, owner, id string) (State, error) {
 	return st, nil
 }
 
+// retire moves an active record or receipt out of the visible ID namespace
+// first. A crash during cleanup leaves only our recognized private scratch,
+// recoverable without interpreting a missing metadata file as an active upload.
+func (s *Store) retire(st State) error {
+	temp := path.Join(StageName, ".new-"+st.ID)
+	if _, e := s.root.Lstat(temp); !errors.Is(e, os.ErrNotExist) {
+		return ErrCorrupt
+	}
+	if e := s.root.Rename(dir(st.ID), temp); e != nil {
+		return e
+	}
+	if e := syncDir(s.root, StageName); e != nil {
+		return e
+	}
+	return s.cleanupDir(temp)
+}
+
+// Cancel explicitly terminates an owned, unpublished transfer. It never
+// deletes a public destination, even when interrupted publication left a
+// same-inode destination link before the receipt became durable.
+func (s *Store) Cancel(owner, id string) error {
+	if e := s.lock(); e != nil {
+		return e
+	}
+	defer s.mu.Unlock()
+	st, e := s.authorized(owner, id)
+	if e != nil {
+		return e
+	}
+	if st.Published {
+		return ErrCollision
+	}
+	return s.retire(st)
+}
+
 // SweepExpired only removes known private stage records; it never removes a
 // published destination. The caller chooses when to run it and records errors.
 func (s *Store) SweepExpired() (int, error) {
@@ -662,17 +697,7 @@ func (s *Store) SweepExpired() (int, error) {
 		if s.now().Before(st.Expires) {
 			continue
 		}
-		temp := path.Join(StageName, ".new-"+st.ID)
-		if _, e = s.root.Lstat(temp); !errors.Is(e, os.ErrNotExist) {
-			return n, ErrCorrupt
-		}
-		if e = s.root.Rename(dir(st.ID), temp); e != nil {
-			return n, e
-		}
-		if e = syncDir(s.root, StageName); e != nil {
-			return n, e
-		}
-		if e = s.cleanupDir(temp); e != nil {
+		if e = s.retire(st); e != nil {
 			return n, fmt.Errorf("expire staging: %w", e)
 		}
 		n++
