@@ -663,9 +663,9 @@ func (s *Store) retire(st State) error {
 	return s.cleanupDir(temp)
 }
 
-// Cancel explicitly terminates an owned, unpublished transfer. It never
-// deletes a public destination, even when interrupted publication left a
-// same-inode destination link before the receipt became durable.
+// Cancel explicitly terminates an owned, unpublished transfer. If an
+// interrupted Finish already linked the public destination, cancellation
+// fails and the caller must reconcile Finish. A public file is never removed.
 func (s *Store) Cancel(owner, id string) error {
 	if e := s.lock(); e != nil {
 		return e
@@ -677,6 +677,17 @@ func (s *Store) Cancel(owner, id string) error {
 	}
 	if st.Published {
 		return ErrCollision
+	}
+	staged, e := s.regular(data(id))
+	if e != nil {
+		return e
+	}
+	destination, e := s.root.Lstat(st.Name)
+	if e == nil && os.SameFile(staged, destination) {
+		return ErrCollision
+	}
+	if e != nil && !errors.Is(e, os.ErrNotExist) {
+		return e
 	}
 	return s.retire(st)
 }

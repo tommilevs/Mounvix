@@ -193,6 +193,7 @@ func TestFinishCrashReceiptAndChecksum(t *testing.T) {
 	if e = root.Link(data(a.ID), "ok"); e != nil {
 		t.Fatal(e)
 	}
+	want(t, s.Cancel("two", a.ID), ErrCollision)
 	s, e = Open(root, l, func() time.Time { return *clock })
 	if e != nil {
 		t.Fatal(e)
