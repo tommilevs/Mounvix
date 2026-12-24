@@ -7,8 +7,8 @@ import java.io.File
 import java.net.URI
 
 /**
- * Foreground, opt-in foundation only. This class is not called by any app
- * route, picker, scheduler or demo screen. The sole production factory is
+ * Foreground, opt-in foundation only. Only offline enrollment is exposed in settings;
+ * preview itself is not called by any app route or scheduler. The sole production factory is
  * wired to the existing encrypted FeedRepository profile; credentials remain
  * in that repository and are only borrowed for one admitted read-only run.
  *
@@ -22,6 +22,10 @@ internal class AndroidLiveFolderPairPreview(
 ) {
     private val appContext = context.applicationContext
     private val store = LiveFolderPairConfigStore(File(appContext.noBackupFilesDir, "folderpair-live"))
+
+    fun currentProfileIdentity(): LiveProfileIdentity? = try {
+        loadProfile()?.let(identityOf)
+    } catch (_: Exception) { null }
 
     fun load(): LiveConfigRead { return try {
         val profile = loadProfile() ?: return LiveConfigRead.Unavailable

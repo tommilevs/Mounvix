@@ -158,8 +158,9 @@ internal class AndroidSafReadOnlyTree private constructor(
         private val PROJECTION = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_FLAGS, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)
 
-        fun create(context: Context, treeUri: Uri, timeoutMs: Long = 10_000): AndroidSafReadOnlyTree? {
-            if (timeoutMs !in 100L..30_000L) return null
+        // Pure provider/URI admission check; no query or permission acquisition.
+        // The enrollment picker uses this before persisting a read-only grant.
+        fun validateTreeUri(context: Context, treeUri: Uri): SafTreeBinding? {
             return try {
                 if (treeUri.scheme != ContentResolver.SCHEME_CONTENT || treeUri.authority != SafTreeBinding.LOCAL_AUTHORITY ||
                     treeUri.query != null || treeUri.fragment != null || !DocumentsContract.isTreeUri(treeUri) ||
@@ -170,8 +171,16 @@ internal class AndroidSafReadOnlyTree private constructor(
                 val flags = provider.applicationInfo.flags
                 if (provider.packageName != "com.android.externalstorage" ||
                     flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0) return null
+                SafTreeBinding(SafTreeBinding.LOCAL_AUTHORITY, id)
+            } catch (_: RuntimeException) { null }
+        }
+
+        fun create(context: Context, treeUri: Uri, timeoutMs: Long = 10_000): AndroidSafReadOnlyTree? {
+            if (timeoutMs !in 100L..30_000L) return null
+            val binding = validateTreeUri(context, treeUri) ?: return null
+            return try {
                 AndroidSafReadOnlyTree(context.applicationContext.contentResolver, treeUri,
-                    SafTreeBinding(SafTreeBinding.LOCAL_AUTHORITY, id), timeoutMs).takeIf { it.hasReadGrant() }
+                    binding, timeoutMs).takeIf { it.hasReadGrant() }
             } catch (_: RuntimeException) { null }
         }
     }

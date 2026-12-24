@@ -468,6 +468,7 @@ fun WebDavScreen(
                 onProfileChanged = { folderPairProfileRevision += 1 },
             )
             FolderPairDemoSection(profileRevision = folderPairProfileRevision)
+            FolderPairLiveEnrollmentSection(profileRevision = folderPairProfileRevision)
         }
     }
 }

@@ -1,0 +1,253 @@
+package com.mounvix.app.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.mounvix.app.data.folderpair.AndroidSafReadOnlyTree
+import com.mounvix.app.data.folderpair.EnrollmentGrant
+import com.mounvix.app.data.folderpair.EnrollmentValidation
+import com.mounvix.app.data.folderpair.LiveConfigRead
+import com.mounvix.app.data.folderpair.LiveEnrollmentDraft
+import com.mounvix.app.data.folderpair.LiveEnrollmentEditor
+import com.mounvix.app.data.folderpair.LiveProfileIdentity
+import com.mounvix.app.data.folderpair.PairDirection
+import com.mounvix.app.data.folderpair.createAndroidLiveFolderPairPreview
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Offline enrollment only. No signed-route admission button, live preview,
+ * backend login/probe, data writes, scheduler or broad storage permissions.
+ * A new SAF grant is requested with the system picker by the user; read-only
+ * persistence is deferred until the user explicitly saves a validated record.
+ */
+@Composable
+internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
+    val context = LocalContext.current.applicationContext
+    val facade = remember(context) { createAndroidLiveFolderPairPreview(context) }
+    val scope = rememberCoroutineScope()
+    var profile by remember { mutableStateOf<LiveProfileIdentity?>(null) }
+    var saved by remember { mutableStateOf<LiveConfigRead>(LiveConfigRead.Missing) }
+    var draft by remember { mutableStateOf(LiveEnrollmentDraft()) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var pickerProfileKey by remember { mutableStateOf<String?>(null) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+
+    fun hasPersistedRead(uri: Uri): Boolean = try {
+        AndroidSafReadOnlyTree.create(context, uri) != null
+    } catch (_: RuntimeException) { false }
+
+    suspend fun reload() {
+        val result = withContext(Dispatchers.IO) {
+            val current = facade.currentProfileIdentity()
+            val record = if (current == null) LiveConfigRead.Missing else facade.load()
+            val grant = (record as? LiveConfigRead.Saved)?.config?.safTreeUri?.let {
+                if (hasPersistedRead(Uri.parse(it))) EnrollmentGrant.PERSISTED_READ else EnrollmentGrant.NONE
+            } ?: EnrollmentGrant.NONE
+            Triple(current, record, grant)
+        }
+        profile = result.first
+        saved = result.second
+        draft = LiveEnrollmentDraft.from(result.second, result.third)
+    }
+
+    LaunchedEffect(profileRevision) {
+        activeJob?.cancel()
+        pickerProfileKey = null
+        profile = null
+        draft = LiveEnrollmentDraft()
+        busy = true
+        try { reload(); status = null }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { status = "Не удалось загрузить конфигурацию." }
+        finally { busy = false }
+    }
+
+    fun launchAction(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        status = null
+        activeJob = scope.launch {
+            try { action() }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { status = "Настройки не сохранены." }
+            finally { busy = false }
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val oldKey = pickerProfileKey
+        pickerProfileKey = null
+        if (result.resultCode == Activity.RESULT_OK && oldKey != null && oldKey == profile?.key) {
+            val data = result.data
+            val uri = data?.data
+            if (uri == null || AndroidSafReadOnlyTree.validateTreeUri(context, uri) == null) {
+                status = "Поддерживается только локальная папка системного хранилища Android."
+            } else {
+                val flags = data?.flags ?: 0
+                val grant = when {
+                    hasPersistedRead(uri) -> EnrollmentGrant.PERSISTED_READ
+                    flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0 &&
+                        flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0 -> EnrollmentGrant.PICKED_READ_PERSISTABLE
+                    else -> EnrollmentGrant.NONE
+                }
+                draft = draft.copy(treeUri = uri.toString(), grant = grant,
+                    pinConfirmedOutOfBand = false, replacementConfirmed = false)
+                status = if (grant == EnrollmentGrant.NONE) "Нет сохраняемого разрешения на чтение." else null
+            }
+        }
+    }
+
+    val assessment = remember(profile, saved, draft) { LiveEnrollmentEditor.assess(profile, saved, draft) }
+    val editable = !busy && profile != null && saved != LiveConfigRead.Unavailable
+    val existing = saved as? LiveConfigRead.Saved
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Text("FolderPair — настройка реальной пары", style = MaterialTheme.typography.titleMedium)
+        Text("Реальный просмотр ВЫКЛЮЧЕН. Здесь сохраняются только локальные настройки. Для подключения нужно отдельно развернуть доверенный сервер подписанных DAV-ответов; запуск и фоновые задания недоступны.",
+            style = MaterialTheme.typography.bodySmall)
+        Text(if (profile == null) "Текущий профиль Mounvix не загружен." else "Настройки привязаны к текущему профилю Mounvix.",
+            style = MaterialTheme.typography.bodySmall)
+        if (existing != null) Text("Конфигурация сохранена. Это не разрешение на подключение.")
+        OutlinedButton(enabled = editable, modifier = Modifier.fillMaxWidth(), onClick = {
+            pickerProfileKey = profile?.key
+            picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            })
+        }) { Text("Выбрать локальную папку (только чтение)") }
+        if (draft.treeUri.isNotBlank()) {
+            Text("Папка: " + draft.treeUri, style = MaterialTheme.typography.bodySmall)
+            Text(when (draft.grant) {
+                EnrollmentGrant.PERSISTED_READ -> "Разрешение на чтение сохранено."
+                EnrollmentGrant.PICKED_READ_PERSISTABLE -> "Разрешение будет сохранено только при сохранении пары."
+                EnrollmentGrant.NONE -> "Разрешение на чтение отсутствует; выберите папку снова."
+            }, style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedTextField(value = draft.remoteRootUri, onValueChange = {
+            if (it.length <= 4096) draft = draft.copy(remoteRootUri = it, pinConfirmedOutOfBand = false, replacementConfirmed = false)
+        }, label = { Text("Точный HTTPS URL корня DAV (со слешем)") }, singleLine = true,
+            enabled = editable, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = draft.remoteRootId, onValueChange = {
+            if (it.length <= 512) draft = draft.copy(remoteRootId = it, pinConfirmedOutOfBand = false, replacementConfirmed = false)
+        }, label = { Text("Подписываемый ID корня (от администратора)") }, singleLine = true,
+            enabled = editable, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(value = draft.publicPin, onValueChange = {
+            if (it.length <= 2048) draft = draft.copy(publicPin = it, pinConfirmedOutOfBand = false, replacementConfirmed = false)
+        }, label = { Text("Публичный RSA ключ (PUBLIC KEY PEM / Base64)") },
+            minLines = 3, maxLines = 5, enabled = editable, modifier = Modifier.fillMaxWidth())
+        Text("Импортируйте публичный ключ из независимого доверенного источника. Приватный ключ не принимается.",
+            style = MaterialTheme.typography.bodySmall)
+        assessment.publicFingerprint?.let { fingerprint ->
+            Text("SHA-256 отпечаток: " + fingerprint, style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = draft.pinConfirmedOutOfBand, enabled = editable,
+                    onCheckedChange = { draft = draft.copy(pinConfirmedOutOfBand = it) })
+                Text("Сверил отпечаток с независимым доверенным источником.")
+            }
+        }
+        Text("Направление будущего просмотра: " + enrollmentDirection(draft.direction))
+        for (option in PairDirection.values()) {
+            OutlinedButton(enabled = editable && draft.direction != option,
+                onClick = { draft = draft.copy(direction = option) }, modifier = Modifier.fillMaxWidth()) {
+                Text(enrollmentDirection(option))
+            }
+        }
+        if (assessment.replacesEnrollment) Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = draft.replacementConfirmed, enabled = editable,
+                onCheckedChange = { draft = draft.copy(replacementConfirmed = it) })
+            Text("Заменить прежнюю конфигурацию новой парой (без переноса истории).")
+        }
+        Text(enrollmentStatus(assessment.status), style = MaterialTheme.typography.bodySmall)
+        Button(enabled = editable && assessment.status == EnrollmentValidation.READY,
+            modifier = Modifier.fillMaxWidth(), onClick = {
+                val candidate = assessment.candidate ?: return@Button
+                val expected = saved
+                val selected = draft
+                val current = profile ?: return@Button
+                val replace = assessment.replacesEnrollment
+                launchAction {
+                    val ok = withContext(Dispatchers.IO) {
+                        if (facade.currentProfileIdentity() != current) return@withContext false
+                        val uri = Uri.parse(candidate.safTreeUri)
+                        if (AndroidSafReadOnlyTree.validateTreeUri(context, uri) == null) return@withContext false
+                        val hadGrant = hasPersistedRead(uri)
+                        var newlyPersisted = false
+                        var committed = false
+                        try {
+                            if (!hadGrant) {
+                                if (selected.grant != EnrollmentGrant.PICKED_READ_PERSISTABLE) return@withContext false
+                                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                newlyPersisted = true
+                            }
+                            if (!hasPersistedRead(uri)) return@withContext false
+                            committed = facade.save(candidate, expected, replace)
+                            committed
+                        } catch (_: RuntimeException) { false }
+                        finally {
+                            // Only release the exact read grant acquired by this
+                            // failed save, never a previously persisted grant.
+                            if (newlyPersisted && !committed) runCatching {
+                                context.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                        }
+                    }
+                    reload()
+                    status = if (ok) "Настройки сохранены. Реальный просмотр не включён." else "Не удалось сохранить: проверьте профиль и разрешение."
+                }
+            }) { Text("Сохранить настройки (без подключения)") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = !busy, onClick = { launchAction { reload() } }) { Text("Отмена изменений") }
+            OutlinedButton(enabled = !busy, onClick = { launchAction { reload() } }) { Text("Обновить") }
+        }
+        if (busy) Text("Локальная проверка…")
+        status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+private fun enrollmentDirection(direction: PairDirection) = when (direction) {
+    PairDirection.LEFT_TO_RIGHT -> "Локальная → серверная"
+    PairDirection.RIGHT_TO_LEFT -> "Серверная → локальная"
+    PairDirection.BIDIRECTIONAL -> "Двусторонняя"
+}
+
+private fun enrollmentStatus(validation: EnrollmentValidation) = when (validation) {
+    EnrollmentValidation.PROFILE_REQUIRED -> "Сначала сохраните профиль Mounvix."
+    EnrollmentValidation.RECORD_UNAVAILABLE -> "Сохранённая конфигурация недоступна; не перезаписываем автоматически."
+    EnrollmentValidation.TREE_REQUIRED -> "Выберите локальную папку."
+    EnrollmentValidation.TREE_INVALID -> "Недопустимый локальный источник."
+    EnrollmentValidation.READ_GRANT_REQUIRED -> "Требуется разрешение на чтение выбранной папки."
+    EnrollmentValidation.ROOT_URI_INVALID -> "Нужен канонический HTTPS URL корня со слешем."
+    EnrollmentValidation.ROOT_ID_INVALID -> "Укажите точный подписываемый ID корня."
+    EnrollmentValidation.PUBLIC_PIN_INVALID -> "Нужен действительный публичный RSA ключ 2048–4096 бит."
+    EnrollmentValidation.ROOT_OUTSIDE_PROFILE -> "Корень должен находиться внутри HTTPS адреса текущего профиля."
+    EnrollmentValidation.PIN_CONFIRMATION_REQUIRED -> "Сверьте отпечаток публичного ключа вне сервера."
+    EnrollmentValidation.REPLACEMENT_CONFIRMATION_REQUIRED -> "Подтвердите замену конфигурации новой парой."
+    EnrollmentValidation.READY -> "Данные проверены локально. Подключение не проверялось и не включено."
+}
