@@ -38,7 +38,7 @@ type legacyPluginAPIView struct {
 }
 
 type pluginsView struct {
-	CSRF string
+	CSRF                   string
 	Title                  string
 	Lang                   string
 	User                   *User
@@ -385,6 +385,9 @@ func (a *App) hookSubscribers(kind, excludeID string) []string {
 }
 
 func (a *App) publishHook(event plugins.HookEvent) {
+	if guardedRootsPresent(a.configSnapshot().Roots) {
+		return
+	}
 	if a.hookStore == nil {
 		return
 	}
@@ -398,6 +401,9 @@ func (a *App) publishHook(event plugins.HookEvent) {
 }
 
 func (a *App) dispatchHook(event plugins.HookEvent) error {
+	if guardedRootsPresent(a.configSnapshot().Roots) {
+		return nil
+	}
 	if a.hookStore == nil || a.runtime == nil {
 		return nil
 	}

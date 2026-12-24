@@ -115,6 +115,7 @@ func (a *App) setPackageCatalogVerified(verified bool) {
 }
 
 func New(cfg Config, cfgPath string) (*App, error) {
+	guarded := guardedRootsPresent(cfg.Roots)
 	if err := validateVolumeGuardConfig(cfg, cfgPath); err != nil {
 		return nil, err
 	}
@@ -132,9 +133,14 @@ func New(cfg Config, cfgPath string) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	bk, err := backup.New(cfg.DataDir, filepath.Join(cfg.DataDir, adminBootstrapPasswordFile))
-	if err != nil {
-		return nil, err
+	var bk *backup.Manager
+	if guarded {
+		bk = backup.NewDisabled()
+	} else {
+		bk, err = backup.New(cfg.DataDir, filepath.Join(cfg.DataDir, adminBootstrapPasswordFile))
+		if err != nil {
+			return nil, err
+		}
 	}
 	rg, err := NewRegStore(cfg.DataDir)
 	if err != nil {
@@ -149,14 +155,22 @@ func New(cfg Config, cfgPath string) (*App, error) {
 		return nil, err
 	}
 	appCtx, cancel := context.WithCancel(context.Background())
-	jobStore, err := plugins.NewJobStore(cfg.DataDir)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	hookStore, hookErr := plugins.NewHookStore(cfg.DataDir)
-	if hookErr != nil {
-		log.Printf("mounvix plugins: hooks disabled: %v", hookErr)
+	var jobStore *plugins.JobStore
+	var hookStore *plugins.HookStore
+	if guarded {
+		// Do not load, reconcile, trim or execute legacy persisted work.
+		jobStore = plugins.NewPausedJobStore()
+	} else {
+		jobStore, err = plugins.NewJobStore(cfg.DataDir)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		var hookErr error
+		hookStore, hookErr = plugins.NewHookStore(cfg.DataDir)
+		if hookErr != nil {
+			log.Printf("mounvix plugins: hooks disabled: %v", hookErr)
+		}
 	}
 	notifications, notificationErr := plugins.NewNotificationStore(cfg.DataDir)
 	if notificationErr != nil {
@@ -169,6 +183,9 @@ func New(cfg Config, cfgPath string) (*App, error) {
 	var jobManager *plugins.JobManager
 	jobManager, err = plugins.NewJobManager(jobStore,
 		func(ctx context.Context, job plugins.JobRecord) (string, error) {
+			if guarded {
+				return "", errors.New("legacy plugin execution unavailable for guarded storage")
+			}
 			var request struct {
 				Method string          `json:"method"`
 				Params json.RawMessage `json:"params"`
@@ -185,6 +202,9 @@ func New(cfg Config, cfgPath string) (*App, error) {
 			return "plugin job completed", nil
 		},
 		func(ctx context.Context, job plugins.JobRecord) (string, error) {
+			if guarded {
+				return "", errors.New("legacy plugin execution unavailable for guarded storage")
+			}
 			var request plugins.RcloneJobRequest
 			if err := json.Unmarshal(job.Payload, &request); err != nil {
 				return "", err
@@ -198,6 +218,9 @@ func New(cfg Config, cfgPath string) (*App, error) {
 			return "rclone job completed", nil
 		},
 		func(ctx context.Context, job plugins.JobRecord) (string, error) {
+			if guarded {
+				return "", errors.New("legacy plugin execution unavailable for guarded storage")
+			}
 			if job.Operation == "install" || job.Operation == "update" {
 				if app == nil {
 					return "", errors.New("package installation is unavailable")
@@ -258,11 +281,13 @@ func New(cfg Config, cfgPath string) (*App, error) {
 		cancel()
 		return nil, err
 	}
-	for _, p := range pl.List() {
-		if !p.Enabled {
-			if err := jobManager.DisablePlugin(context.Background(), p.ID); err != nil {
-				cancel()
-				return nil, err
+	if !guarded {
+		for _, p := range pl.List() {
+			if !p.Enabled {
+				if err := jobManager.DisablePlugin(context.Background(), p.ID); err != nil {
+					cancel()
+					return nil, err
+				}
 			}
 		}
 	}
@@ -287,9 +312,11 @@ func New(cfg Config, cfgPath string) (*App, error) {
 			log.Printf("mounvix plugins: publish job outcome %s: %v", record.RunID, err)
 		}
 	})
-	if err := jobManager.Start(appCtx); err != nil {
-		cancel()
-		return nil, err
+	if !guarded {
+		if err := jobManager.Start(appCtx); err != nil {
+			cancel()
+			return nil, err
+		}
 	}
 	a.tmpl = mustTemplates(a)
 	a.mux = http.NewServeMux()
@@ -370,6 +397,9 @@ func (a *App) runPluginScheduler(ctx context.Context) {
 }
 
 func (a *App) runPluginSchedulerOnce(ctx context.Context, now time.Time) error {
+	if guardedRootsPresent(a.configSnapshot().Roots) {
+		return nil
+	}
 	if ctx == nil {
 		return errors.New("plugin scheduler context is required")
 	}
@@ -460,18 +490,18 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/login", a.handleLogin)
 	a.mux.HandleFunc("/register", a.handleRegister)
 	a.mux.HandleFunc("/registrations", a.handleRegistrations)
-	a.mux.HandleFunc("/plugins", a.requireAuth(a.handlePluginsPage))
-	a.mux.HandleFunc("/plugins/", a.requireAuth(a.handlePluginPage))
+	a.mux.HandleFunc("/plugins", a.guardLegacyPluginRoute(a.requireAuth(a.handlePluginsPage)))
+	a.mux.HandleFunc("/plugins/", a.guardLegacyPluginRoute(a.requireAuth(a.handlePluginPage)))
 	a.mux.HandleFunc("/notifications", a.requireAuth(a.handleNotificationsPage))
-	a.mux.HandleFunc("/api/v1/plugins", a.handlePluginsAPI)
-	a.mux.HandleFunc("/api/v1/plugins/", a.handlePluginSourceAPI)
-	a.mux.HandleFunc("/api/v1/rclone-remotes", a.handleRcloneRemotesAPI)
-	a.mux.HandleFunc("/api/v1/rclone-jobs", a.handleRcloneJobsAPI)
-	a.mux.HandleFunc("/api/v1/plugin-catalog", a.handlePluginCatalogAPI)
-	a.mux.HandleFunc("/api/v1/plugin-installations", a.handlePluginInstallationsAPI)
-	a.mux.HandleFunc("/api/v1/plugin-installations/", a.handlePluginInstallationsAPI)
-	a.mux.HandleFunc("/api/v1/jobs", a.handlePluginJobsAPI)
-	a.mux.HandleFunc("/api/v1/jobs/", a.handlePluginJobDetailAPI)
+	a.mux.HandleFunc("/api/v1/plugins", a.guardLegacyPluginRoute(a.handlePluginsAPI))
+	a.mux.HandleFunc("/api/v1/plugins/", a.guardLegacyPluginRoute(a.handlePluginSourceAPI))
+	a.mux.HandleFunc("/api/v1/rclone-remotes", a.guardLegacyPluginRoute(a.handleRcloneRemotesAPI))
+	a.mux.HandleFunc("/api/v1/rclone-jobs", a.guardLegacyPluginRoute(a.handleRcloneJobsAPI))
+	a.mux.HandleFunc("/api/v1/plugin-catalog", a.guardLegacyPluginRoute(a.handlePluginCatalogAPI))
+	a.mux.HandleFunc("/api/v1/plugin-installations", a.guardLegacyPluginRoute(a.handlePluginInstallationsAPI))
+	a.mux.HandleFunc("/api/v1/plugin-installations/", a.guardLegacyPluginRoute(a.handlePluginInstallationsAPI))
+	a.mux.HandleFunc("/api/v1/jobs", a.guardLegacyPluginRoute(a.handlePluginJobsAPI))
+	a.mux.HandleFunc("/api/v1/jobs/", a.guardLegacyPluginRoute(a.handlePluginJobDetailAPI))
 	a.mux.HandleFunc("/api/v1/notifications", a.handleNotificationsAPI)
 	a.mux.HandleFunc("/api/v1/notifications/ws", a.handleNotificationsWebSocket)
 	a.mux.HandleFunc("/api/v1/notifications/", a.handleNotificationReadAPI)

@@ -8,6 +8,9 @@ func (a *App) handleBackupRestoreAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !a.legacyBackupAllowed(w) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return

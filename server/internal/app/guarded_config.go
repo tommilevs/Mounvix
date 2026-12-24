@@ -30,12 +30,17 @@ func validateVolumeGuardConfig(cfg Config, cfgPath string) error {
 		return errors.New("guarded roots require feeds and rclone source to be disabled")
 	}
 	names := map[string]bool{}
+	uuids := map[string]bool{}
 	overlap := func(a, b string) bool { return pathWithin(a, b) || pathWithin(b, a) }
 	for i, r := range cfg.Roots {
 		if r.VolumeGuard == nil || r.VolumeGuard.Validate() != nil || r.Path != r.VolumeGuard.MountPoint || r.Name == "" || names[r.Name] {
 			return errors.New("invalid or mixed guarded roots")
 		}
 		names[r.Name] = true
+		if uuids[r.VolumeGuard.UUID] {
+			return errors.New("duplicate guarded filesystem identity")
+		}
+		uuids[r.VolumeGuard.UUID] = true
 		resolved, err := resolvedPath(r.Path)
 		if err != nil || resolved != r.Path {
 			return errors.New("guarded root path must not use a symlink")
