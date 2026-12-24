@@ -167,7 +167,7 @@ func TestMalformedExpiryRevocationACLAndReservedNames(t *testing.T) {
 		assertErr(t, e, ErrUnavailable)
 	}
 	for _, d := range []string{"../other", "a/../b", "/abs", "a\\b", "a//b", "hidden/.x"} {
-		_, e := m.Create(context.Background(), Target{"share", d, "owner"}, time.Hour, "", Limits{1, 1})
+		_, e := m.Create(context.Background(), Target{Root: "share", Directory: d, Creator: "owner"}, time.Hour, "", Limits{1, 1})
 		assertErr(t, e, ErrInvalid)
 	}
 	_, e := m.Create(context.Background(), target, 0, "", Limits{1, 1})

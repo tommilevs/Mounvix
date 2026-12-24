@@ -47,7 +47,7 @@ const (
 
 // Target is a creator-selected directory within a configured root, not a
 // guest-supplied path. Directory "." denotes the configured root itself.
-type Target struct{ Root, Directory, Creator string }
+type Target struct{ Root, Directory, Creator, VolumeBinding string }
 type Limits struct{ Bytes, Files int64 }
 type Created struct {
 	ID, Token string
@@ -56,6 +56,12 @@ type Created struct {
 type Receipt struct {
 	Bytes     int64
 	Published bool
+}
+
+// TargetBinder optionally binds the creator-selected identity before any grant
+// is persisted. Manager verifies that identity fields were not changed.
+type TargetBinder interface {
+	BindTarget(context.Context, Target) (Target, error)
 }
 
 // Policy is supplied by the future authenticated route. OpenDrop must return
@@ -202,6 +208,9 @@ func leaf(s string) bool {
 	return true
 }
 func validTarget(t Target) bool {
+	if t.VolumeBinding != "" && !validID(t.VolumeBinding) {
+		return false
+	}
 	if !identity(t.Root) || !identity(t.Creator) || len(t.Directory) > 4096 {
 		return false
 	}
@@ -328,6 +337,13 @@ func (m *Manager) Create(ctx context.Context, target Target, ttl time.Duration, 
 	}
 	if ctx.Err() != nil {
 		return Created{}, ctx.Err()
+	}
+	if binder, ok := m.policy.(TargetBinder); ok {
+		bound, e := binder.BindTarget(ctx, target)
+		if e != nil || bound.Root != target.Root || bound.Directory != target.Directory || bound.Creator != target.Creator || bound.VolumeBinding == "" || !validTarget(bound) {
+			return Created{}, ErrUnavailable
+		}
+		target = bound
 	}
 	root, e := m.policy.OpenDrop(ctx, target)
 	if e != nil || root == nil {
