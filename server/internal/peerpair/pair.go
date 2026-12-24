@@ -572,6 +572,18 @@ func (m *Manager) Confirm(ctx context.Context, actor, id string, receiver Peer, 
 // listener address/key and agreed metadata again. No download, discovery or
 // network socket is created; one local transfer admission permit is returned.
 func (m *Manager) ConsumeGrant(ctx context.Context, actor, grant string, expectedSender Peer, metadata Metadata) (Permit, error) {
+	return m.consumeGrant(ctx, actor, grant, expectedSender, metadata, "")
+}
+
+// ConsumeGrantFor binds consumption to the exact locally approved pairing ID,
+// preventing unrelated grants with identical peers and metadata being burned.
+func (m *Manager) ConsumeGrantFor(ctx context.Context, id, actor, grant string, expectedSender Peer, metadata Metadata) (Permit, error) {
+	if !validPairID(id) {
+		return Permit{}, ErrUnavailable
+	}
+	return m.consumeGrant(ctx, actor, grant, expectedSender, metadata, id)
+}
+func (m *Manager) consumeGrant(ctx context.Context, actor, grant string, expectedSender Peer, metadata Metadata, expectedID string) (Permit, error) {
 	receiver, e := m.actor(ctx, actor)
 	if e != nil {
 		return Permit{}, e
@@ -583,7 +595,7 @@ func (m *Manager) ConsumeGrant(ctx context.Context, actor, grant string, expecte
 	m.mu.Lock()
 	id := m.grants[hash]
 	r := m.currentLocked(id)
-	if r == nil || r.phase != confirmed || r.recipient != receiver || r.detail.Sender != expectedSender || r.detail.Metadata != metadata {
+	if (expectedID != "" && id != expectedID) || r == nil || r.phase != confirmed || r.recipient != receiver || r.detail.Sender != expectedSender || r.detail.Metadata != metadata {
 		m.mu.Unlock()
 		return Permit{}, ErrUnavailable
 	}
@@ -594,7 +606,7 @@ func (m *Manager) ConsumeGrant(ctx context.Context, actor, grant string, expecte
 		defer m.mu.Unlock()
 		id := m.grants[hash]
 		r := m.currentLocked(id)
-		if r == nil || r.phase != confirmed || r.grantDigest != hash || r.recipient != receiver ||
+		if (expectedID != "" && id != expectedID) || r == nil || r.phase != confirmed || r.grantDigest != hash || r.recipient != receiver ||
 			r.detail.Sender != expectedSender || r.detail.Metadata != metadata {
 			return ErrUnavailable
 		}

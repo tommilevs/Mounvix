@@ -213,7 +213,19 @@ func stageFile(ctx context.Context, stage *os.Root, source Source, permit peerpa
 // arbitrary caller-constructed Permit. No directory is published until every
 // bounded file, exact transcript end and fsync succeed. Publication is one
 // non-replacing rename of a new batch directory. No automatic retry/resume.
-func (r *Receiver) Receive(ctx context.Context, actor, grant string, sender peerpair.Peer, batchName string, files []FileSpec, source Source) (receipt Receipt, err error) {
+func (r *Receiver) Receive(ctx context.Context, actor, grant string, sender peerpair.Peer, batchName string, files []FileSpec, source Source) (Receipt, error) {
+	return r.receive(ctx, "", actor, grant, sender, batchName, files, source)
+}
+
+// ReceiveFor is the explicit approved-pair integration entrypoint; it never
+// consumes a capability belonging to another pairing.
+func (r *Receiver) ReceiveFor(ctx context.Context, id, actor, grant string, sender peerpair.Peer, batchName string, files []FileSpec, source Source) (Receipt, error) {
+	if id == "" {
+		return Receipt{}, ErrInvalid
+	}
+	return r.receive(ctx, id, actor, grant, sender, batchName, files, source)
+}
+func (r *Receiver) receive(ctx context.Context, expectedID, actor, grant string, sender peerpair.Peer, batchName string, files []FileSpec, source Source) (receipt Receipt, err error) {
 	if source == nil || !safeLeaf(batchName) || len(files) < 1 || len(files) > r.limits.MaxFiles {
 		return receipt, ErrInvalid
 	}
@@ -231,7 +243,12 @@ func (r *Receiver) Receive(ctx context.Context, actor, grant string, sender peer
 		return receipt, ErrBusy
 	}
 	defer func() { <-r.slots }()
-	permit, e := r.manager.ConsumeGrant(ctx, actor, grant, sender, meta)
+	var permit peerpair.Permit
+	if expectedID == "" {
+		permit, e = r.manager.ConsumeGrant(ctx, actor, grant, sender, meta)
+	} else {
+		permit, e = r.manager.ConsumeGrantFor(ctx, expectedID, actor, grant, sender, meta)
+	}
 	if e != nil {
 		return receipt, e
 	}
