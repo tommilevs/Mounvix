@@ -114,7 +114,7 @@ func (i *localEventIngress) SubmitUpload(ctx context.Context, completionID, sess
 		return localEventReceipt{}, errLocalEventIngress
 	}
 	defer i.app.cfgMu.RUnlock()
-	if i.app.store != i.store || ctx.Err() != nil {
+	if i.app.store != i.store || !authStoreMatchesUploadConfig(i.app, i.app.cfg) || ctx.Err() != nil {
 		return localEventReceipt{}, errLocalEventIngress
 	}
 	found := false

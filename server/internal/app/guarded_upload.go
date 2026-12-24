@@ -346,7 +346,15 @@ func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserv
 
 // Explicitly opt in only from dedicated local integration, never App.New.
 func (a *App) newGuardedUploadRouteWithCompletion(name string, limits resumable.Limits, reserve uint64, body, publish time.Duration, lease volumewriter.FeatureLeaseSource, completion bool) (*appGuardedUploadRoute, error) {
-	if !a.uploadOnlyLifecycle() || lease == nil {
+	return a.openGuardedUploadRoute(name, limits, reserve, body, publish, lease, completion, nil, nil, resumable.OpenGuarded)
+}
+
+// Unexported composition seam: production callers always supply OpenGuarded.
+// Test-tagged fixture provides a disposable pinned descriptor only.
+type guardedUploadOpener func(volumeguard.Identity, resumable.GuardedOptions) (*resumable.GuardedHandler, error)
+
+func (a *App) openGuardedUploadRoute(name string, limits resumable.Limits, reserve uint64, body, publish time.Duration, lease volumewriter.FeatureLeaseSource, completion bool, now func() time.Time, extra func(*volumeguard.PinnedRoot) bool, open guardedUploadOpener) (*appGuardedUploadRoute, error) {
+	if !a.uploadOnlyLifecycle() || lease == nil || open == nil {
 		return nil, errUploadWriterIsolation
 	}
 	p, e := a.uploadPolicy(name)
@@ -373,7 +381,7 @@ func (a *App) newGuardedUploadRouteWithCompletion(name string, limits resumable.
 			return resumable.CompletionScope{RootID: root.Name, RootRevision: localRootRevision(root)}, nil
 		}
 	}
-	h, e := resumable.OpenGuarded(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, Lease: lease, HTTP: opts,
+	h, e := open(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, Lease: lease, HTTP: opts, Now: now,
 		Isolated: func(pin *volumeguard.PinnedRoot) bool {
 			// During publication a stable cfg read grant already exists.
 			// TryRLock avoids recursive-reader deadlock if any writer is queued.
@@ -383,7 +391,7 @@ func (a *App) newGuardedUploadRouteWithCompletion(name string, limits resumable.
 			defer a.cfgMu.RUnlock()
 			cfg := a.cfg
 			_, e := p.currentRootFrom(cfg)
-			return e == nil && a.uploadOnlyLifecycle() && guardedStateIsolated(cfg, a.cfgPath, pin)
+			return e == nil && a.uploadOnlyLifecycle() && guardedStateIsolated(cfg, a.cfgPath, pin) && (extra == nil || extra(pin))
 		}})
 	if e != nil {
 		if errors.Is(e, volumewriter.ErrCleanupUncertain) {
