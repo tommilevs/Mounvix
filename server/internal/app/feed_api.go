@@ -107,6 +107,10 @@ func (a *App) handleFeedsAPI(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now()
 	cfg := a.configSnapshot()
+	if guardedRootsPresent(cfg.Roots) {
+		writeAPIError(w, http.StatusServiceUnavailable, errGuardedPathUnavailable.Error())
+		return
+	}
 	since := now.Add(-time.Duration(cfg.Feeds.RetentionDays) * 24 * time.Hour)
 	if cfg.Feeds.RetentionDays <= 0 {
 		since = now.Add(-30 * 24 * time.Hour)
@@ -195,7 +199,7 @@ func (a *App) visibleFeedCard(u *User, card feeds.Card) feedAPICard {
 			continue
 		}
 		root, ok := a.findRoot(item.Root)
-		if !ok {
+		if !ok || root.VolumeGuard != nil {
 			continue
 		}
 		full, err := safeJoin(root.Path, item.Path)

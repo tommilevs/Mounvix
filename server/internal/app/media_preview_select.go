@@ -85,6 +85,10 @@ func (a *App) handleVideoPreviewSelection(w http.ResponseWriter, r *http.Request
 		http.Error(w, "read-only", http.StatusForbidden)
 		return
 	}
+	if root.VolumeGuard != nil {
+		http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	full, err := safeJoin(root.Path, input.Path)
 	if err != nil || a.isAppDataPath(full) || !media.IsVideo(full) {
 		http.NotFound(w, r)

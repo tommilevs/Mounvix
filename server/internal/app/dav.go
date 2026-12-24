@@ -10,6 +10,7 @@ import (
 
 	"github.com/tommilevs/Mounvix/server/internal/media"
 	"github.com/tommilevs/Mounvix/server/internal/plugins"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 	"golang.org/x/net/webdav"
 )
 
@@ -37,10 +38,35 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read-only", http.StatusForbidden)
 		return
 	}
-	h := &webdav.Handler{
-		Prefix:     "/dav/" + name,
-		FileSystem: protectedWebDAVFS{root: root.Path, app: a},
-		LockSystem: a.locks,
+	var files webdav.FileSystem = protectedWebDAVFS{root: root.Path, app: a}
+	if root.VolumeGuard != nil {
+		pinned, err := volumeguard.Open(*root.VolumeGuard)
+		if err != nil {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer pinned.Close()
+		guarded, err := newGuardedWebDAVFS(pinned)
+		if err != nil || !guardedStateIsolated(a.configSnapshot(), a.cfgPath, pinned) {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		// A same-origin authorized client still must not start unbounded
+		// recursive operations on a guarded router volume.
+		if !guardedDAVMethodAllowed(r) {
+			http.Error(w, "guarded recursive operation unavailable", http.StatusForbidden)
+			return
+		}
+		files = guarded
+	}
+	h := &webdav.Handler{Prefix: "/dav/" + name, FileSystem: files, LockSystem: a.locks}
+	if fs, ok := files.(guardedWebDAVFS); ok && r.Method == "PROPFIND" {
+		serveGuardedPropfind(w, r, h, fs)
+		return
 	}
 	if r.Method != http.MethodPut {
 		h.ServeHTTP(w, r)
@@ -48,6 +74,10 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	recorder := &davStatusWriter{ResponseWriter: w}
 	h.ServeHTTP(recorder, r)
+	// Until hooks are guard-aware, do not dispatch ambient-path processing.
+	if root.VolumeGuard != nil {
+		return
+	}
 	status := recorder.status
 	if status == 0 {
 		status = http.StatusOK
@@ -176,4 +206,17 @@ func (w *davStatusWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(data)
+}
+
+func guardedDAVMethodAllowed(r *http.Request) bool {
+	switch r.Method {
+	case "COPY":
+		// Until a pinned, bounded copy implementation is available, even a
+		// prechecked file could be replaced by a directory during WebDAV COPY.
+		return false
+	case "PROPFIND":
+		depth := r.Header.Values("Depth")
+		return len(depth) == 1 && (depth[0] == "0" || depth[0] == "1")
+	}
+	return true
 }
