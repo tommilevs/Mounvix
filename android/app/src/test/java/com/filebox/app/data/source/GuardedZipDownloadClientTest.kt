@@ -143,7 +143,7 @@ class GuardedZipDownloadClientTest {
 
     @Test fun actualPrivateCapabilityOrExplicitUnsupportedDenial() = fixture { server, dir, request ->
         if (!Files.getFileStore(dir).supportsFileAttributeView("posix")) {
-            rejects { PrivateZipRoot.admit(dir, 0) }
+            rejects { PrivateZipRoot.admit(PrivateZipRoot.Anchor(dir, 0, 0, 1)) }
             assertEquals(0, dir.toFile().list()!!.size)
             assertEquals(0, server.requestCount)
             return@fixture
@@ -151,14 +151,21 @@ class GuardedZipDownloadClientTest {
         // Test-created namespace only; production UID supplied independently by OS.
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
         val uid = Files.getAttribute(dir, "unix:uid") as Int
-        rejects { PrivateZipRoot.admit(dir, if (uid == 0) 1 else 0) }
+        val dev = (Files.getAttribute(dir, "unix:dev") as Number).toLong()
+        val ino = (Files.getAttribute(dir, "unix:ino") as Number).toLong()
+        val anchor = PrivateZipRoot.Anchor(dir, uid, dev, ino)
+        rejects { PrivateZipRoot.admit(anchor.copy(trustedProcessUid = if (uid == 0) 1 else 0)) }
+        rejects { PrivateZipRoot.admit(anchor.copy(expectedInode = if (ino == 1L) 2L else 1L)) }
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"))
-        rejects { PrivateZipRoot.admit(dir, uid) }
+        rejects { PrivateZipRoot.admit(anchor) }
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
-        val root = PrivateZipRoot.admit(dir, uid)
+        val root = PrivateZipRoot.admit(anchor)
         server.enqueue(response(zip, "complete"))
         val client = GuardedZipDownloadClient(OkHttpClient())
-        val target = client.download(request, entries, root, "selection.zip", GuardedZipDownloadClient.Cancellation())
+        val publication = client.download(request, entries, root, "selection.zip", GuardedZipDownloadClient.Cancellation())
+        val target = publication.path
+        assertTrue(publication.durability in PrivateZipRoot.Durability.values())
+        assertEquals(1L, (Files.getAttribute(target, "unix:nlink") as Number).toLong())
         assertArrayEquals(zip, Files.readAllBytes(target))
         assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(target))
         rejects { client.download(request, entries, root, "selection.zip", GuardedZipDownloadClient.Cancellation()) }
@@ -172,6 +179,31 @@ class GuardedZipDownloadClientTest {
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwxr-xr-x"))
         rejects { root.createStage("later.zip") }
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
+        val blocked = root.createStage("blocked.zip")
+        try {
+            val original = dir.toFile().listFiles()!!.single { it.name.endsWith(".partial") }.toPath()
+            val existing = dir.resolve("blocked.zip")
+            Files.createFile(existing, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+            rejects { blocked.publish("blocked.zip") }
+            blocked.cleanup()
+            // Once publication was attempted, even identified stage is preserved.
+            assertTrue(Files.exists(original))
+            assertTrue(Files.exists(existing))
+            Files.delete(original) // test-owned known residual, not production cleanup
+            Files.delete(existing)
+        } finally { blocked.channel.close() }
+        val linked = root.createStage("linked.zip")
+        try {
+            val original = dir.toFile().listFiles()!!.single { it.name.endsWith(".partial") }.toPath()
+            val alias = dir.resolve("unexpected-link")
+            Files.createLink(alias, original)
+            rejects { linked.verify() }
+            rejects { linked.cleanup() }
+            assertTrue(Files.exists(original))
+            assertTrue(Files.exists(alias))
+            Files.delete(alias)
+            linked.cleanup() // now exact proof again holds
+        } finally { linked.channel.close() }
         val stage = root.createStage("later.zip")
         try {
             val original = dir.toFile().listFiles()!!.single { it.name.endsWith(".partial") }.toPath()

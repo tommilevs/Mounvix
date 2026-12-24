@@ -7,7 +7,6 @@ import okhttp3.Request
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
-import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -39,7 +38,7 @@ internal class GuardedZipDownloadClient(
         @Synchronized internal fun checkActive() {
             if (cancelled || Thread.currentThread().isInterrupted) throw IOException("Archive cancelled")
         }
-        @Synchronized internal fun publish(stage: PrivateZipRoot.Stage, destination: String): Path {
+        @Synchronized internal fun publish(stage: PrivateZipRoot.Stage, destination: String): PrivateZipRoot.Publication {
             checkActive()
             return stage.publish(destination)
         }
@@ -51,7 +50,7 @@ internal class GuardedZipDownloadClient(
         privateRoot: PrivateZipRoot,
         destinationName: String,
         cancellation: Cancellation
-    ): Path {
+    ): PrivateZipRoot.Publication {
         validateSelection(authorizedRequest, expectedEntries)
         cancellation.checkActive()
         val stage = privateRoot.createStage(destinationName)
