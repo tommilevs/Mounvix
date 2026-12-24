@@ -15,7 +15,9 @@ QEMU config, no extra devices/NIC, bounded watchdog and complete serial capture.
 
 Fixed guest Python script -I -B -S gates DMI/QEMU/new boot/phase iid/lo/root
 before loading any module or decoding artifact; no custom optical mount or raw
-device open. Loader verifies ordered manifest and all exact module sizes/hashes
+device open. Cloud-init itself caches user-data on guest boot storage and the
+shell may spool its heredoc before the Python gate; no explicit decoded module
+or application artifact/tree write occurs before the custom gate. Loader verifies ordered manifest and all exact module sizes/hashes
 and compiles before any initialization. Only fixed reviewed source definitions
 are executed to construct modules; compressed artifact remains bytes, never
 Python code/eval. Host exact ISO verification is still necessary; internal
@@ -31,3 +33,9 @@ mount, fixture/raw access, real artifact generation or VM action in these tests.
 Actual seed generation requires separate root review/authorization. Actual
 guest execution requires subsequent exact host admission and numeric receipt;
 no signed release or R1 protection claim from source-only success.
+
+The final WORKLOAD_ONLY success write occurs only after successful candidate,
+owned tree, native pin and RootPin descriptor closure; any close exception
+suppresses marker. Full exact single tty write is final commit boundary, then
+fixed guest process exits immediately with os._exit(0). No subsequent Python
+finalizers or substantive cleanup.

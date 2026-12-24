@@ -13,10 +13,10 @@ from ordinary_boot_gate import BootExpectation
 from ordinary_inline import Payload,encode_artifact,MAX_ENCODED
 from ordinary_workload_receipt import expected_digest
 
-SOURCE_COMMIT="deabb7bc6c547d78ca637a5853bc36c640d23769"
+SOURCE_COMMIT="38ec2ce85e2455fc7558f9fdfda7d844c55d6d53"
 SOURCE_LIST=(
- ("provision",20501,"0711e6545ddd1dcf285a6933592908f2b755525f01862ec9198d5616bc9e8d2e"),
- ("inventory",20173,"72514a4d800d9bf7c1bbcbd16c86bd5343cefce1d6c8aaacb35e6ffce3306817"),
+ ("provision",20773,"a0f611b218670f43fda625dd842bb48338595a9dd800b9b7c716caeee48c1d9b"),
+ ("inventory",20618,"945f62998740687f1487b8e73189f9d3b5c63e035cb67d82dfd0a86aec1f4279"),
  ("bootstrap",14496,"c8758f5dc7ea78e9eb31c260619c2aed9575aa2b668ca80a384d3b7a8be244ca"),
  ("ordinary",8884,"f03e183d9e154bdb5d6f03a8d74e3acee6f0d24c3e7d4b730c550abd09f140f0"),
  ("ordinary_inline",4735,"452fe93589ffc7fedfead97f288bf1b9aa2a5bf0821d2484a9cbcc377c8ed399"),
@@ -28,7 +28,7 @@ SOURCE_LIST=(
  ("ordinary_http",7194,"0d81605d645da963b60366acf922cf33dd8969e68d3c077411bd29fd7dd91f0b"),
  ("ordinary_cleanup",5589,"ed530281cca80fda1e95011f98d9adbecad5efdaa8b10631a0ee906e625ce1f8"),
  ("ordinary_workload_receipt",6075,"a7fecd03bf57d2c285346ec3e02648f06b2075e12e0469f805675425831fd66b"),
- ("ordinary_executor",6997,"5c2c571323280b4866c33835bf1ed24b6e1ee30ca26a1ac80779e583706c65d3")
+ ("ordinary_executor",7608,"3278289c962e58223aba29e45368921175ea21df4e279049b2fa128c382b9dae")
 )
 SOURCE_MANIFEST_SHA=hashlib.sha256(canonical(SOURCE_LIST)).hexdigest()
 
@@ -53,7 +53,7 @@ def _source_rows(sources):
     return rows
 
 # Fixed guest loader; verifies disposable identity BEFORE loading/decoding
-# module bytes or artifact, and never writes code to disk. Exact reviewed
+# module bytes or artifact, and never explicitly writes decoded source to disk. Exact reviewed
 # modules are definitions/constants only at import. Python -I -B -S.
 LOADER_SOURCE=r'''
 import base64
