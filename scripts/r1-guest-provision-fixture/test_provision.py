@@ -118,6 +118,21 @@ class AdmissionTests(unittest.TestCase):
                     "users":FileDigest("../evil","a"*64,3)}.items():
             with self.subTest(expected=k): self.assert_refused(replace(e,**{k:v}),o)
 
+    def test_dedicated_instance_only_before_admission(self):
+        e,o=fixture()
+        dedicated="mounvix-r1-plan-"+NONCE+"-dedicated-r1"
+        self.assertEqual(e.instance_id,dedicated)
+        p=admit(e,replace(o,instance_id=dedicated),NOW)
+        for instance in ("mounvix-r1-plan-"+NONCE,
+                         "mounvix-r1-plan-"+NONCE+"-ordinary-7830-r1",
+                         dedicated+"-other",dedicated+" "):
+            old=replace(o,instance_id=instance)
+            with self.subTest(instance=instance):
+                self.assert_refused(e,old)
+                m=RecordingMock(synthetic_receipts(p))
+                with self.assertRaises(Refused):m.simulate(p,old,NOW)
+                self.assertEqual(m.seen,())
+
     def test_disk_negative_matrix(self):
         e,o=fixture()
         d=o.disks[1]

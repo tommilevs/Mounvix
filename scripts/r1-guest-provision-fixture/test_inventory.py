@@ -17,7 +17,7 @@ class Fake:
     """Pure memory; deliberately no live reader or os calls."""
     def __init__(self,seed=True):
         self.identity_values={"dmi_uuid":DMI+"\n","boot_id":BOOT+"\n",
-                              "instance":"mounvix-r1-plan-"+NONCE,
+                              "instance":"mounvix-r1-plan-"+NONCE+"-dedicated-r1",
                               "vendor":"QEMU\n"}
         self.ifaces=("lo",); self.lo="772\n"; self.calls=[]
         self.entries=["sda","sda1","sdb","sdc"]
@@ -107,6 +107,21 @@ class InventoryTests(unittest.TestCase):
             self.assertNotIn("block_names",f.calls)
         f=Fake();self.refused(replace(manifest(),reviewed_boot_id="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"),f)
         self.assertNotIn("block_names",f.calls)
+
+    def test_dedicated_instance_only_before_block_reads(self):
+        m=manifest()
+        dedicated="mounvix-r1-plan-"+NONCE+"-dedicated-r1"
+        self.assertEqual(m.instance_id,dedicated)
+        for instance in ("mounvix-r1-plan-"+NONCE,
+                         "mounvix-r1-plan-"+NONCE+"-ordinary-7830-r1",
+                         dedicated+"-other",dedicated+" "):
+            f=Fake();f.identity_values["instance"]=instance
+            with self.subTest(instance=instance):
+                self.refused(m,f)
+                self.assertEqual(f.calls,["identity:instance"])
+        for instance in (dedicated,dedicated+"\n"):
+            f=Fake();f.identity_values["instance"]=instance
+            self.assertEqual(probe_inventory(m,f).instance_id,dedicated)
 
     def test_bad_inventory_matrix(self):
         changes=[

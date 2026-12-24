@@ -154,7 +154,7 @@ class Expected:
 
     @property
     def instance_id(self):
-        return "mounvix-r1-plan-" + self.nonce
+        return "mounvix-r1-plan-" + self.nonce + "-dedicated-r1"
 
     @property
     def runtime_dir(self):

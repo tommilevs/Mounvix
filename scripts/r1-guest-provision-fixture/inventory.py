@@ -68,7 +68,7 @@ class Manifest:
 
     @property
     def instance_id(self):
-        return "mounvix-r1-plan-" + self.nonce
+        return "mounvix-r1-plan-" + self.nonce + "-dedicated-r1"
 
     def checked(self):
         require(exact_hex(self.nonce, NONCE) and exact_hex(self.dmi_uuid, UUID)
