@@ -24,6 +24,7 @@ type hostMetricMinute struct {
 type hostMetrics struct {
 	mu      sync.Mutex
 	minutes [hostHistoryMinutes]hostMetricMinute
+	io      hostIOHistory
 }
 
 func hostMinuteIndex(minute int64) int {
@@ -79,6 +80,14 @@ func (m *hostMetrics) run(ctx context.Context) {
 			return
 		}
 		m.record(time.Now(), s, err)
+		if ctx.Err() != nil {
+			return
+		}
+		ioSnapshot := sysmetrics.ReadIO("/proc", "/sys")
+		if ctx.Err() != nil {
+			return
+		}
+		m.io.record(time.Now(), ioSnapshot)
 		select {
 		case <-ctx.Done():
 			return
