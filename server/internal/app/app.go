@@ -294,7 +294,7 @@ func New(cfg Config, cfgPath string) (*App, error) {
 	a.background.Add(5)
 	go func() { defer a.background.Done(); a.telemetry.runHistory(appCtx, cfg.DataDir, a.started) }()
 	go func() { defer a.background.Done(); a.hostMetrics.run(appCtx, cfg.DataDir) }()
-	go func() { defer a.background.Done(); a.hostMetrics.capacity.run(appCtx) }()
+	go func() { defer a.background.Done(); a.hostMetrics.capacity.run(appCtx, cfg.DataDir) }()
 	go func() { defer a.background.Done(); a.runFeedScheduler(appCtx) }()
 	go func() { defer a.background.Done(); a.runPluginScheduler(appCtx) }()
 	return a, nil

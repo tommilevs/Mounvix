@@ -26,6 +26,7 @@ func stringsRU() map[string]string {
 		"http_long_title": "HTTP за сутки и неделю", "http_long_note": "Запросы и ошибки за полностью наблюдавшиеся минуты работы. Нулевой трафик отличим от пропусков; первый и незавершённый интервалы не включены. Контрольная запись раз в 15 минут.", "http_long_avg": "Среднее за наблюдавшуюся минуту", "http_long_requests": "Запросы", "http_long_errors": "Ошибки 5xx",
 		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
 		"host_rollup_title": "Долговременная история CPU и RAM", "host_rollup_note": "Среднее доступных минутных снимков за 15 минут (24 часа) и час (7 дней). Пропуски не заполняются нулём. Контрольная запись раз в 15 минут и при штатном завершении; при внезапном отключении последние снимки могут потеряться.", "host_rollup_day": "24 часа, интервалы 15 минут", "host_rollup_week": "7 дней, интервалы 1 час", "host_rollup_waiting": "Ожидаем запись истории", "host_rollup_saved": "История сохранена", "host_rollup_failed": "Не удалось записать историю", "host_rollup_blocked": "Существующий файл истории недоступен или повреждён; сохранён без изменений", "host_rollup_buckets": "Интервалов с данными", "host_rollup_samples": "Минутных снимков",
+		"host_capacity_rollup_title": "История ёмкости локальных дисков", "host_capacity_rollup_note": "Последнее наблюдаемое значение за интервал и минимум доступного места. Пропуски неизвестны; поколения монтирования не объединяются. Новое поколение после пропуска, смены идентификатора или перезапуска. Сохранение раз в 15 минут и при штатном завершении.", "host_capacity_rollup_min": "Минимум доступно, ГиБ", "host_capacity_rollup_exact": "Точные байты (всего / свободно / доступно / минимум доступно)",
 		"host_capacity_title": "Ёмкость локальных дисков", "host_capacity_note": "Только локальные файловые системы, проверка монтирования в фоне. Не суммируется. Доступно — без зарезервированных блоков.", "host_capacity_mount": "Точка монтирования", "host_capacity_fs": "Файловая система", "host_capacity_total": "Всего, ГиБ", "host_capacity_used": "Занято, ГиБ", "host_capacity_free": "Свободно, ГиБ", "host_capacity_available": "Доступно, ГиБ",
 		"host_io_title": "Диски и сеть", "host_io_note": "Скорость по изменению счётчиков за фактический интервал между снимками. Без суммирования устройств и интерфейсов: логические и физические счётчики могут пересекаться. Пропуски и сбросы не считаются нулевой скоростью. История 60 минут, в памяти.", "host_io_disk": "Диски (МиБ/с)", "host_io_network": "Сеть (Мбит/с)", "host_io_read": "Чтение", "host_io_write": "Запись", "host_io_rx": "Приём", "host_io_tx": "Передача", "host_io_partial": "Часть счётчиков недоступна или ограничена", "host_io_peak": "Верхняя граница шкалы", "host_io_select": "Выбрать графики",
 		"host_io_rollup_title": "Долговременная история дисков и сети", "host_io_rollup_note": "Средняя скорость взвешена по наблюдаемым фактическим интервалам. Пропуски не нули; устройства не суммируются. До восьми серий каждого типа; наблюдаемые пропуски, сбросы, смена идентичности и перезапуски разделяют серии. Сеть учитывается по наблюдаемому ifindex. Контрольная запись раз в 15 минут и при штатном завершении.", "host_io_rollup_current": "Текущая наблюдаемая серия", "host_io_rollup_past": "Историческая серия (не текущая)", "host_io_rollup_last": "Последнее наблюдение", "host_io_rollup_generation": "Серия", "host_io_rollup_seconds": "Наблюдаемых секунд",
@@ -58,6 +59,7 @@ func stringsEN() map[string]string {
 		"http_long_title": "HTTP over 24 hours and 7 days", "http_long_note": "Requests and errors in fully observed process minutes. Zero traffic differs from missing data; startup and incomplete minutes are excluded. Checkpoint every 15 minutes.", "http_long_avg": "Average per observed minute", "http_long_requests": "Requests", "http_long_errors": "5xx errors",
 		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
 		"host_rollup_title": "Long-term CPU and RAM history", "host_rollup_note": "Averages of available minute samples in 15-minute (24 hours) and hourly (7 days) bins. Missing data is not zero. Checkpoint every 15 minutes and on graceful shutdown; abrupt shutdown can lose recent samples.", "host_rollup_day": "24 hours, 15-minute intervals", "host_rollup_week": "7 days, hourly intervals", "host_rollup_waiting": "Waiting for history checkpoint", "host_rollup_saved": "History saved", "host_rollup_failed": "Unable to write history", "host_rollup_blocked": "Existing history file unavailable or invalid; preserved unchanged", "host_rollup_buckets": "Intervals with data", "host_rollup_samples": "Minute samples",
+		"host_capacity_rollup_title": "Local capacity history", "host_capacity_rollup_note": "Last observed gauge per interval and minimum available space. Missing intervals are unknown; never combine mount generations. New generation after observed gap, identity change or restart. Checkpoint every 15 minutes and on graceful shutdown.", "host_capacity_rollup_min": "Minimum available, GiB", "host_capacity_rollup_exact": "Exact bytes (total / free / available / minimum available)",
 		"host_capacity_title": "Local filesystem capacity", "host_capacity_note": "Only verified local filesystems, sampled in the background. Never summed. Available excludes reserved blocks.", "host_capacity_mount": "Mount point", "host_capacity_fs": "Filesystem", "host_capacity_total": "Total, GiB", "host_capacity_used": "Used, GiB", "host_capacity_free": "Free, GiB", "host_capacity_available": "Available, GiB",
 		"host_io_title": "Disk and network", "host_io_note": "Rates use counter deltas over actual intervals. Devices and interfaces are never summed because physical and logical counters may overlap. Missing and reset counters are not real zero throughput. In-memory 60-minute history.", "host_io_disk": "Disks (MiB/s)", "host_io_network": "Network (Mbit/s)", "host_io_read": "Read", "host_io_write": "Write", "host_io_rx": "Receive", "host_io_tx": "Transmit", "host_io_partial": "Some counters are unavailable or limited", "host_io_peak": "Upper scale bound", "host_io_select": "Select charts",
 		"host_io_rollup_title": "Long-term disk and network history", "host_io_rollup_note": "Rates are weighted over observed elapsed intervals. Missing samples are not zero; devices are never summed. Up to eight series per type; observed gaps, resets, identity changes and restarts separate series. Network uses observed ifindex. Checkpoints every 15 minutes and on graceful shutdown.", "host_io_rollup_current": "Current observed series", "host_io_rollup_past": "Historical series (not current)", "host_io_rollup_last": "Last observation", "host_io_rollup_generation": "Series", "host_io_rollup_seconds": "Observed seconds",
@@ -81,29 +83,30 @@ type permRoot struct {
 }
 
 type view struct {
-	CSRF         string
-	Title        string
-	User         *User
-	Cfg          Config
-	CfgPath      string
-	Version      string
-	Uptime       string
-	Roots        []permRoot
-	Users        []*User
-	Audit        []AuditEntry
-	RootsCount   int
-	UsersCount   int
-	Sessions     int
-	AuditCount   int
-	Telemetry    telemetryView
-	HTTPLong     httpHistoryView
-	HostMetrics  hostMetricView
-	HostIO       hostIOView
-	HostIOLong   hostIOLongView
-	HostCapacity hostCapacityView
-	HostRollups  hostRollupView
-	Diagnostics  diagnosticView
-	Lang         string
+	CSRF             string
+	Title            string
+	User             *User
+	Cfg              Config
+	CfgPath          string
+	Version          string
+	Uptime           string
+	Roots            []permRoot
+	Users            []*User
+	Audit            []AuditEntry
+	RootsCount       int
+	UsersCount       int
+	Sessions         int
+	AuditCount       int
+	Telemetry        telemetryView
+	HTTPLong         httpHistoryView
+	HostMetrics      hostMetricView
+	HostIO           hostIOView
+	HostIOLong       hostIOLongView
+	HostCapacity     hostCapacityView
+	HostCapacityLong hostCapacityLongView
+	HostRollups      hostRollupView
+	Diagnostics      diagnosticView
+	Lang             string
 }
 
 func humanUptime(d time.Duration) string {
@@ -311,6 +314,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	v.HostIO = a.hostMetrics.io.snapshot(now, r.URL.Query().Get("disk"), r.URL.Query().Get("network"))
 	v.HostIOLong = hostIOLongSnapshot(a.hostMetrics.ioLong.Load(), now, v.HostIO.Disk.Selected, v.HostIO.Network.Selected, r.URL.Query().Get("disk_history"), r.URL.Query().Get("network_history"))
 	v.HostCapacity = a.hostMetrics.capacity.snapshot(now)
+	v.HostCapacityLong = hostCapacityLongSnapshot(a.hostMetrics.capacity.history.Load(), now, r.URL.Query().Get("capacity_history"))
 	w.Header().Set("Cache-Control", "no-store")
 	a.render(w, "stats.html", v)
 }
@@ -502,6 +506,23 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{range .Audit}}<tr><td>{{fmtTime .At}}</td><td>{{.User}}</td><td>{{.Act}}</td><td>{{.Info}}</td></tr>{{end}}</table></div>
 {{template "foot.html" .}}{{end}}
 
+{{define "host-capacity-long-chart"}}
+<div class="card telemetry-chart">
+<h3>{{T .Title}}</h3>
+<div>{{T "host_rollup_buckets"}}: {{.Observed}}/{{.Slots}} · {{T "host_rollup_samples"}}: {{.Samples}} · {{T "host_io_peak"}}: {{.Max}} GiB</div>
+<svg viewBox="0 0 600 110" class="telemetry-svg" role="img" aria-label="{{T .Title}}">
+{{range .FreeLines}}<polyline fill="none" stroke="#64748b" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .AvailLines}}<polyline fill="none" stroke="#0d9488" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .MinLines}}<polyline fill="none" stroke="#c97919" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .Points}}
+<g><title>{{.At}} | {{T "host_capacity_rollup_exact"}}: {{.Total}} / {{.Free}} / {{.Avail}} / {{.Min}} | {{T "host_rollup_samples"}}: {{.Samples}}</title>
+<circle fill="#64748b" cx="{{.FreePoint.X}}" cy="{{.FreePoint.Y}}" r="2"></circle>
+<circle fill="#0d9488" cx="{{.AvailPoint.X}}" cy="{{.AvailPoint.Y}}" r="2"></circle>
+<circle fill="#c97919" cx="{{.MinPoint.X}}" cy="{{.MinPoint.Y}}" r="2"></circle></g>{{end}}
+</svg>
+<div class="telemetry-legend"><span>{{.Start}}</span><span>{{T "host_capacity_free"}} (gray)</span><span>{{T "host_capacity_available"}} (teal)</span><span>{{T "host_capacity_rollup_min"}} (orange)</span><span>0</span></div>
+</div>
+{{end}}
 {{define "host-io-long-chart"}}
 <div class="card telemetry-chart">
 <h4>{{T .Title}}</h4>
@@ -617,6 +638,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <p class="muted">{{T "host_io_rollup_note"}}</p>
 <p>{{T .HostIOLong.State}}</p>
 <form action="{{route "/stats"}}" method="get" class="row">
+{{if .HostCapacityLong.Selected}}<input type="hidden" name="capacity_history" value="{{.HostCapacityLong.Selected}}">{{end}}
 {{if .HostIO.Disk.Selected}}<input type="hidden" name="disk" value="{{.HostIO.Disk.Selected}}">{{end}}
 {{if .HostIO.Network.Selected}}<input type="hidden" name="network" value="{{.HostIO.Network.Selected}}">{{end}}
 <label>{{T "host_io_disk"}} <select name="disk_history">{{range .HostIOLong.Disk.Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Name}} · {{.Identity}} · {{T "host_io_rollup_generation"}} {{.Value}} · {{.Last}}</option>{{end}}</select></label>
@@ -642,6 +664,22 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{if .HostCapacity.Rows}}<div class="table-wrap"><table><tr><th>{{T "host_capacity_mount"}}</th><th>{{T "host_capacity_fs"}}</th><th>{{T "host_capacity_total"}}</th><th>{{T "host_capacity_used"}}</th><th>{{T "host_capacity_free"}}</th><th>{{T "host_capacity_available"}}</th></tr>
 {{range .HostCapacity.Rows}}<tr><td>{{.Mount}}</td><td>{{.FS}}</td><td>{{.Total}}</td><td>{{.Used}}</td><td>{{.Free}}</td><td>{{.Available}}</td></tr>{{end}}
 </table></div>{{end}}</section>
+<section class="telemetry-panel" id="host-capacity-rollups">
+<h2>{{T "host_capacity_rollup_title"}}</h2>
+<p class="muted">{{T "host_capacity_rollup_note"}}</p>
+<p>{{T .HostCapacityLong.Persistence}}</p>
+<form action="{{route "/stats"}}" method="get" class="row">
+{{if .HostIO.Disk.Selected}}<input type="hidden" name="disk" value="{{.HostIO.Disk.Selected}}">{{end}}
+{{if .HostIO.Network.Selected}}<input type="hidden" name="network" value="{{.HostIO.Network.Selected}}">{{end}}
+{{if .HostIOLong.Disk.Selected}}<input type="hidden" name="disk_history" value="{{.HostIOLong.Disk.Selected}}">{{end}}
+{{if .HostIOLong.Network.Selected}}<input type="hidden" name="network_history" value="{{.HostIOLong.Network.Selected}}">{{end}}
+<label>{{T "host_capacity_mount"}} <select name="capacity_history">{{range .HostCapacityLong.Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Name}} · {{.Identity}} · {{T "host_io_rollup_generation"}} {{.Value}} · {{.Last}}</option>{{end}}</select></label>
+<button type="submit">{{T "host_io_select"}}</button></form>
+<h3>{{.HostCapacityLong.Name}} {{.HostCapacityLong.Identity}} {{if .HostCapacityLong.Selected}}· {{T "host_io_rollup_generation"}} {{.HostCapacityLong.Selected}}{{end}}</h3>
+<p>{{T .HostCapacityLong.State}} · {{T "host_io_rollup_last"}}: {{.HostCapacityLong.Last}}</p>
+{{template "host-capacity-long-chart" .HostCapacityLong.Day}}
+{{template "host-capacity-long-chart" .HostCapacityLong.Week}}
+</section>
 <section class="telemetry-panel" id="http-long-history">
 <h2>{{T "http_long_title"}}</h2>
 <p class="muted">{{T "http_long_note"}}</p><p>{{T .HTTPLong.State}}</p>
