@@ -50,3 +50,41 @@ attempt belongs to the owner, never an arbitrary worker request. Tests use
 only disposable byte fixtures and fixed temporary result/staging files, real
 loopback mTLS with test-only endpoint mapping, and hard-link create-only
 publication. No external transfer, actual processing or default registration.
+
+## Explicit synthetic worker client fixture
+
+NewWorkerClient is independently opt-in and requires SyntheticFixture, one
+exact WorkerEnrollment and pinned peertransport.Pair, a trusted caller-owned
+direct WorkerDial provider and WorkerFixtureAuthority. The provider receives
+only the registered private LAN endpoint; the client establishes mutual TLS
+itself and requires exact local source and remote destination IP:port before
+sending anything. No default dial function, proxy, DNS, external endpoint,
+redirect, persistent connection, retry transport, registration or listener.
+The trusted provider and authority must be prompt and cancellation-aware.
+
+Only an independently provisioned immutable disposable WorkerManifest is
+accepted, with exact job ID/capability/input and output descriptors. The
+client checks claim identity/ref and opaque lease, verifies current authority
+on every operation, and rejects expired or malformed replies before further
+action. It streams input with a 64 KiB buffer and exact digest, size and
+content type; no input is stored or returned. The only possible output is
+the bounded deterministic SHA-256 and length report, with the expected result
+digest and length verified before PUT. Version is checked in the independent
+local manifest authority; wire binding uses exact opaque ref/digest/length and
+the server's per-attempt immutable-object authority. No OCR/AI/face/video
+execution or router fallback.
+
+An explicit heartbeat sequence retry is idempotent and never renews twice.
+A lost claim response never triggers automatic reissue; expired unused leases
+can be explicitly reclaimed with a new claim key after server backoff. Each
+lease permits at most one PUT attempt, including a failed/uncertain socket
+response. Never retry PUT after uncertainty; the owner must reconcile private
+published output before provisioning a new attempt/client. Only a known
+accepted PUT enables the exact same success receipt retry. No raw bearer
+secret is returned, persisted or formatted; Close clears the active token.
+All calls use bounded deadlines and cancellation, and network error detail
+is deliberately suppressed. Tests exercise actual pinned mutual TLS loopback
+with test-only socket mapping, disposable bytes, actual private no-overwrite
+publication and dropped response after publication. Real worker enrollment,
+object authority, direct transport admission and deployment remain separate
+integration gates.
