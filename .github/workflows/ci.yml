@@ -29,13 +29,13 @@ jobs:
         working-directory: scripts/r1-supervisor-fixture
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: PYTHONPATH=../r1-guest-provision-fixture python3 -m unittest -v test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py test_guest_observation_reader.py test_content_receipt.py test_held_receipt.py test_baseline_receipt.py test_baseline_plan_bridge.py test_guest_launch.py test_guest_controller.py test_guest_capture.py
+        run: PYTHONPATH=../r1-guest-provision-fixture python3 -m unittest -v test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py test_guest_observation_reader.py test_content_receipt.py test_held_receipt.py test_baseline_receipt.py test_baseline_plan_bridge.py test_guest_launch.py test_guest_controller.py test_guest_capture.py test_guest_baseline_readonly.py test_guest_blocked_readonly.py test_prelaunch_census.py test_guest_observer_binding.py
 
       - name: Test inert guest provisioning and inventory
         working-directory: scripts/r1-guest-provision-fixture
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -m unittest -v test_provision.py test_inventory.py test_one_shot_gate.py
+        run: python3 -m unittest -v test_provision.py test_inventory.py test_one_shot_gate.py test_format_contract.py
 
       - name: Test synthetic release reconciliation
         env:
