@@ -285,7 +285,7 @@ func proofSnapshot(ctx context.Context, v proofVolume, rel string, depth int) (p
 		names, readErr := dir.Readdirnames(64)
 		for _, name := range names {
 			scanned++
-			if scanned > proofDirLimit+4 {
+			if scanned > proofDirLimit+5 {
 				return proofPathSnapshot{}, davproof.ErrUnavailable
 			}
 			if volumeguard.ReservedRootEntry(name) && rel == "" {

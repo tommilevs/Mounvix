@@ -16,7 +16,7 @@ import (
 
 func TestGuardedDAVProofSharedPrivateRootEntries(t *testing.T) {
 	dir := proofFixtureDir(t)
-	for _, name := range []string{".mounvix-upload-staging", ".mounvix-trash", ".mounvix-peer-staging"} {
+	for _, name := range []string{".mounvix-upload-staging", ".mounvix-trash", ".mounvix-peer-staging", volumeguard.VersionObjectsName} {
 		if !volumeguard.ReservedRootEntry(name) {
 			t.Fatal("private name not reserved")
 		}
@@ -39,7 +39,7 @@ func TestGuardedDAVProofSharedPrivateRootEntries(t *testing.T) {
 		t.Fatalf("root proof failed %d", w.Code)
 	}
 	checkProofWire(t, key, r, w, proofFixtureURI, "1", "207", "complete")
-	for i, name := range []string{".mounvix-upload-staging", ".mounvix-trash", ".mounvix-peer-staging"} {
+	for i, name := range []string{".mounvix-upload-staging", ".mounvix-trash", ".mounvix-peer-staging", volumeguard.VersionObjectsName} {
 		if strings.Contains(w.Body.String(), name) {
 			t.Fatal("private stage leaked")
 		}
