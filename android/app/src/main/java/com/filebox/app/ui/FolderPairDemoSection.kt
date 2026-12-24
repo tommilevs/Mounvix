@@ -59,10 +59,11 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
     var rightLabel by remember { mutableStateOf("Серверная папка (демо)") }
     var direction by remember { mutableStateOf(PairDirection.BIDIRECTIONAL) }
     var grouping by remember(profileRevision) { mutableStateOf(PairDateGrouping.NONE) }
+    var historyExample by remember(profileRevision) { mutableStateOf(false) }
     var fileType by remember(profileRevision) { mutableStateOf<PairFileType?>(null) }
     var typeMenuExpanded by remember(profileRevision) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var ready by remember { mutableStateOf<DemoPreviewResult.Ready?>(null) }
+    var ready by remember(profileRevision) { mutableStateOf<DemoPreviewResult.Ready?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
@@ -79,6 +80,7 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
         rightLabel = existing?.rightLabel ?: "Серверная папка (демо)"
         direction = existing?.direction ?: PairDirection.BIDIRECTIONAL
         grouping = PairDateGrouping.NONE
+        historyExample = false
         fileType = null
         typeMenuExpanded = false
         ready = null
@@ -169,8 +171,15 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
         Text("Условные примеры EXIF и mtime UTC, конфликтов и неизвестных данных. Выбор не сохраняется и не относится к реальным папкам.",
             style = MaterialTheme.typography.bodySmall)
         for (option in PairDateGrouping.values()) {
-            OutlinedButton(onClick = { grouping = option; ready = null }, enabled = editable && grouping != option,
+            OutlinedButton(onClick = { grouping = option; ready = null }, enabled = editable && !historyExample && grouping != option,
                 modifier = Modifier.fillMaxWidth()) { Text(demoDateGroupingLabel(option)) }
+        }
+        Text("Условная история и корзина (только демо): " + if (historyExample) "показаны" else "выключены")
+        Text("Этот пример использует вымышленные записи последней общей версии и прежней корзины. Кандидаты не выполняются, история не записывается. Группировка фото доступна отдельно.",
+            style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(onClick = { historyExample = !historyExample; ready = null },
+            enabled = editable && grouping == PairDateGrouping.NONE, modifier = Modifier.fillMaxWidth()) {
+            Text(if (historyExample) "Скрыть условную историю" else "Показать условную историю и кандидаты корзины")
         }
         Text("Фильтр типов по расширениям, только в демо. Выбор не сохраняется. Образцы фото появляются при включённой группировке.",
             style = MaterialTheme.typography.bodySmall)
@@ -190,11 +199,13 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
             val config = existing ?: return@Button
             val selectedGrouping = grouping
             val selectedType = fileType
+            val selectedHistory = historyExample
             launchAction {
                 val job = currentCoroutineContext()[Job]
                 val result = withContext(Dispatchers.IO) {
                     FolderPairDemoPreviewWorker.run(config, ::profileKey, { store.load(config.profileKey) },
-                        System.currentTimeMillis(), InventoryCancellation { job?.isActive == false }, grouping = selectedGrouping, fileType = selectedType)
+                        System.currentTimeMillis(), InventoryCancellation { job?.isActive == false }, grouping = selectedGrouping, fileType = selectedType,
+                        historyExample = selectedHistory)
                 }
                 when (result) {
                     is DemoPreviewResult.Ready -> ready = result
@@ -212,7 +223,7 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
             // The worker has checked current config before/after; do not show
             // results associated with another active profile or edited draft.
             if (demo.config == existing && unchanged && activeKey == demo.config.profileKey &&
-                demo.grouping == grouping && demo.fileType == fileType) {
+                demo.grouping == grouping && demo.fileType == fileType && demo.historyExample == historyExample) {
                 Text("ДЕМО: " + demo.config.leftLabel + " ↔ " + demo.config.rightLabel,
                     style = MaterialTheme.typography.titleSmall)
                 Text("Фильтр: " + demoFileTypeLabel(demo.fileType), style = MaterialTheme.typography.bodySmall)
@@ -225,6 +236,9 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
                     Text(row.relativePath + ": " + categoryLabel(row.category),
                         style = MaterialTheme.typography.bodySmall)
                     Text(demoRowExplanation(row), style = MaterialTheme.typography.bodySmall)
+                    if (demo.historyExample) demoHistoryEvidence(row.relativePath)?.let { evidence ->
+                        Text(evidence, style = MaterialTheme.typography.bodySmall)
+                    }
                     demo.dateRows.firstOrNull { it.originalPath == row.relativePath }?.let { trace ->
                         Text(demoDateGroupingExplanation(trace), style = MaterialTheme.typography.bodySmall)
                     }

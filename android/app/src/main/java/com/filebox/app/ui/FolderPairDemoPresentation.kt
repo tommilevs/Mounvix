@@ -5,6 +5,7 @@ import com.mounvix.app.data.folderpair.DateGroupingRow
 import com.mounvix.app.data.folderpair.DateGroupingStatus
 import com.mounvix.app.data.folderpair.PairDateGrouping
 import com.mounvix.app.data.folderpair.PairFileType
+import com.mounvix.app.data.folderpair.DemoHistoryExample
 import com.mounvix.app.data.folderpair.DemoPreviewFailure
 import com.mounvix.app.data.folderpair.InventoryIssue
 import com.mounvix.app.data.folderpair.PairAction
@@ -66,6 +67,20 @@ internal fun demoRowExplanation(row: PreviewRow): String = buildString {
     if (row.needsStrongEvidence) append(" Надёжность данных требует дополнительной проверки.")
 }
 
+/** Explain fixed fictional input evidence, independently of the actual
+ * planner's action/reason. Never a real file history or receipt.
+ */
+internal fun demoHistoryEvidence(path: String): String? =
+    when (DemoHistoryExample.values().firstOrNull { it.relativePath == path }) {
+        DemoHistoryExample.ABSENT_UNCHANGED ->
+            "ДЕМО: по условной записи обе стороны ранее совпадали; локальное отсутствие подтверждено, серверная версия не менялась."
+        DemoHistoryExample.ABSENT_CHANGED ->
+            "ДЕМО: по условной записи обе стороны ранее совпадали; локальное отсутствие подтверждено, серверная версия изменилась."
+        DemoHistoryExample.TOMBSTONE_REAPPEARED ->
+            "ДЕМО: файл появился в локальном списке после условной записи о прежней корзине. Историю нужно повторно проверить; это не разрешение на удаление."
+        null -> null
+    }
+
 internal fun demoTransferEstimate(summary: PreviewSummary): String {
     val candidates = summary.count(PreviewCategory.TRANSFER_CANDIDATE)
     return if (summary.byteEstimateSaturated || summary.estimatedTransferBytes < 0 ||
@@ -81,6 +96,7 @@ internal fun demoPreviewFailureText(failure: DemoPreviewFailure): String = when 
     DemoPreviewFailure.CANCELLED -> "Пробный просмотр отменён."
     DemoPreviewFailure.INVENTORY_BLOCKED -> "Пробный план недоступен: проверка списка не завершена полностью."
     DemoPreviewFailure.GROUPING_BLOCKED -> "Демонстрационная группировка недоступна: проверка не завершена полностью."
+    DemoPreviewFailure.SCENARIO_CONFLICT -> "Примеры истории и группировки доступны только отдельно."
 }
 
 internal fun demoFileTypeLabel(type: PairFileType?): String = when (type) {

@@ -10,11 +10,19 @@ internal sealed interface DemoPreviewResult {
         val config: FolderPairDemoConfig, val summary: PreviewSummary, val rows: List<PreviewRow>,
         val grouping: PairDateGrouping = PairDateGrouping.NONE,
         val dateRows: List<DateGroupingRow> = emptyList(),
-        val fileType: PairFileType? = null
+        val fileType: PairFileType? = null,
+        val historyExample: Boolean = false
     ) : DemoPreviewResult
     data class Blocked(val reason: DemoPreviewFailure) : DemoPreviewResult
 }
-internal enum class DemoPreviewFailure { DISABLED, PROFILE_CHANGED, CONFIG_CHANGED, CANCELLED, INVENTORY_BLOCKED, GROUPING_BLOCKED }
+internal enum class DemoPreviewFailure { DISABLED, PROFILE_CHANGED, CONFIG_CHANGED, CANCELLED, INVENTORY_BLOCKED, GROUPING_BLOCKED, SCENARIO_CONFLICT }
+
+/** Fixed synthetic paths only; never inferred from user files. */
+internal enum class DemoHistoryExample(val relativePath: String) {
+    ABSENT_UNCHANGED("history-absent-unchanged.txt"),
+    ABSENT_CHANGED("history-absent-changed.txt"),
+    TOMBSTONE_REAPPEARED("history-tombstone-reappeared.txt")
+}
 
 internal object FolderPairDemoPreviewWorker {
     fun run(
@@ -24,7 +32,8 @@ internal object FolderPairDemoPreviewWorker {
         nowMs: Long,
         cancellation: InventoryCancellation = InventoryCancellation.NONE,
         grouping: PairDateGrouping = PairDateGrouping.NONE,
-        fileType: PairFileType? = null
+        fileType: PairFileType? = null,
+        historyExample: Boolean = false
     ): DemoPreviewResult {
         fun check(): DemoPreviewFailure? = when {
             cancellation.isCancelled() -> DemoPreviewFailure.CANCELLED
@@ -34,6 +43,9 @@ internal object FolderPairDemoPreviewWorker {
             else -> null
         }
         check()?.let { return DemoPreviewResult.Blocked(it) }
+        // Grouping requires the canonical no-trash policy. Never weaken it.
+        if (historyExample && grouping != PairDateGrouping.NONE)
+            return DemoPreviewResult.Blocked(DemoPreviewFailure.SCENARIO_CONFLICT)
         val id = config.identity
         val old = FileVersion(1024, sha256 = "a".repeat(64))
         val changed = FileVersion(1024, sha256 = "b".repeat(64))
@@ -43,20 +55,24 @@ internal object FolderPairDemoPreviewWorker {
         // Photos exist ONLY in the optional synthetic grouping example.
         // Keep the ordinary five-row demo and its counts unchanged.
         val fixture = if (grouping == PairDateGrouping.NONE) null else dateFixture(id, grouping)
+        val history = if (historyExample) historyFixture(id, old, changed) else null
         val localPhotos = fixture?.leftFiles.orEmpty()
         val remotePhotos = fixture?.rightFiles.orEmpty()
         val left = DemoEndpoint(id.leftRootId,
-            mapOf("local-only.zip" to old, "same.txt" to old, "conflict.docx" to old, "unknown.bin" to old) + localPhotos,
-            setOf("remote-only.pdf") + remotePhotos.keys)
+            mapOf("local-only.zip" to old, "same.txt" to old, "conflict.docx" to old, "unknown.bin" to old) + localPhotos + history?.leftFiles.orEmpty(),
+            setOf("remote-only.pdf") + remotePhotos.keys + history?.leftMissing.orEmpty())
         val right = DemoEndpoint(id.rightRootId,
-            mapOf("remote-only.pdf" to old, "same.txt" to old, "conflict.docx" to changed) + remotePhotos,
+            mapOf("remote-only.pdf" to old, "same.txt" to old, "conflict.docx" to changed) + remotePhotos + history?.rightFiles.orEmpty(),
             setOf("local-only.zip") + localPhotos.keys)
         // Synthetic only: an explicit filename-extension group restricts
         // candidates through the existing planner; unknown evidence still blocks.
         val rules = FolderPairRuleSettings.create(id, includeTypes = setOfNotNull(fileType), grouping = grouping)
         val limits = PreviewLimits(inventory = InventoryLimits(pageSize = 4, maxPagesPerEndpoint = 4,
             maxEntriesPerEndpoint = 16, maxJoinedEntries = 24), probePageSize = 4, maxRows = 16)
-        val result = FolderPairPreviewCoordinator.build(rules.policyFor(config.policy), left, right, null, nowMs, limits, cancellation)
+        // Only the explicit in-memory fixture may preview a trash candidate.
+        // config.policy, real-pair rules and all persistence remain unchanged.
+        val policy = rules.policyFor(config.policy).copy(allowPreviewTrash = historyExample)
+        val result = FolderPairPreviewCoordinator.build(policy, left, right, history?.state, nowMs, limits, cancellation)
         check()?.let { return DemoPreviewResult.Blocked(it) }
         return when (result) {
             is PreviewBuildResult.Ready -> {
@@ -75,11 +91,37 @@ internal object FolderPairDemoPreviewWorker {
                             else DemoPreviewFailure.GROUPING_BLOCKED)
                     }
                 }
-                DemoPreviewResult.Ready(config, preview.summary, preview.page(limit = 16).rows, grouping, dateRows, fileType)
+                DemoPreviewResult.Ready(config, preview.summary, preview.page(limit = 16).rows, grouping, dateRows, fileType, historyExample)
             }
             is PreviewBuildResult.Blocked -> DemoPreviewResult.Blocked(
                 if (result.reason == PreviewFailure.CANCELLED) DemoPreviewFailure.CANCELLED else DemoPreviewFailure.INVENTORY_BLOCKED)
         }
+    }
+
+    private data class DemoHistoryFixture(
+        val state: FolderPairState,
+        val leftFiles: Map<String, FileVersion>,
+        val rightFiles: Map<String, FileVersion>,
+        val leftMissing: Set<String>
+    )
+
+    /** Only fictitious last-common/tombstone records, in memory. No real
+     * receipt creation, journal write, acknowledgment or deletion. Fixed
+     * left absence lets the actual direction policy choose copy vs trash.
+     */
+    private fun historyFixture(id: PairIdentity, old: FileVersion, changed: FileVersion): DemoHistoryFixture {
+        val unchanged = DemoHistoryExample.ABSENT_UNCHANGED.relativePath
+        val edited = DemoHistoryExample.ABSENT_CHANGED.relativePath
+        val tombstone = DemoHistoryExample.TOMBSTONE_REAPPEARED.relativePath
+        fun common(path: String) = LastCommonReceipt(id, path, old, old)
+        val state = FolderPairState(id, 1, mapOf(
+            unchanged to PairHistoryRecord.Common(common(unchanged)),
+            edited to PairHistoryRecord.Common(common(edited)),
+            tombstone to PairHistoryRecord.Tombstone(ConfirmedTrashReceipt(
+                common(tombstone), PairSide.RIGHT, "demo-trash-receipt", 0))
+        ), null)
+        return DemoHistoryFixture(state, mapOf(tombstone to old),
+            mapOf(unchanged to old, edited to changed), setOf(unchanged, edited))
     }
 
     private data class DemoDateFixture(

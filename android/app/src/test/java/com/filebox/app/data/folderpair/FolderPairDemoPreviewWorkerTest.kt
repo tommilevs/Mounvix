@@ -171,6 +171,69 @@ class FolderPairDemoPreviewWorkerTest {
                 { if (++stateReads == 1) DemoConfigRead.Saved(c) else DemoConfigRead.Missing }, 1000))
     }
 
+    @Test fun explicitSyntheticHistoryDistinguishesTrashConflictAndStaleTombstone() {
+        val c = config()
+        val r = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000,
+            historyExample = true) as DemoPreviewResult.Ready
+        assertTrue(r.historyExample)
+        assertEquals(8, r.rows.size)
+        fun row(example: DemoHistoryExample) = r.rows.single { it.relativePath == example.relativePath }
+        val trash = row(DemoHistoryExample.ABSENT_UNCHANGED)
+        assertEquals(PreviewCategory.TRASH_CANDIDATE, trash.category)
+        assertEquals(PairAction.PREVIEW_TRASH_RIGHT, trash.action)
+        assertEquals(PairReason.EXPLICIT_TRASH_PREVIEW, trash.reason)
+        assertEquals(0L, trash.estimatedTransferBytes)
+        val conflict = row(DemoHistoryExample.ABSENT_CHANGED)
+        assertEquals(PreviewCategory.CONFLICT, conflict.category)
+        assertEquals(PairAction.PRESERVE_CONFLICT, conflict.action)
+        assertEquals(PairReason.MISSING_WITH_HISTORY, conflict.reason)
+        val stale = row(DemoHistoryExample.TOMBSTONE_REAPPEARED)
+        assertEquals(PreviewCategory.BLOCKED, stale.category)
+        assertNull(stale.action)
+        assertTrue(InventoryIssue.TOMBSTONE_REVALIDATION_REQUIRED in stale.issues)
+        assertEquals(1, r.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        assertEquals(2, r.summary.count(PreviewCategory.CONFLICT))
+        assertEquals(2, r.summary.count(PreviewCategory.BLOCKED))
+        assertEquals(2, r.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(2048L, r.summary.estimatedTransferBytes)
+        assertFalse(c.policy.allowPreviewTrash) // never alter demo config or real policy
+        val ordinary = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000)
+            as DemoPreviewResult.Ready
+        assertFalse(ordinary.historyExample)
+        assertEquals(5, ordinary.rows.size)
+        assertEquals(0, ordinary.summary.count(PreviewCategory.TRASH_CANDIDATE))
+    }
+
+    @Test fun historyScenarioUsesActualDirectionAndFilterWithoutChangingGroupingTrust() {
+        fun run(direction: PairDirection, fileType: PairFileType? = null): DemoPreviewResult.Ready {
+            val c = config(direction)
+            return FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000,
+                fileType = fileType, historyExample = true) as DemoPreviewResult.Ready
+        }
+        val one = run(PairDirection.LEFT_TO_RIGHT)
+        assertEquals(PairAction.PREVIEW_TRASH_RIGHT, one.rows.single {
+            it.relativePath == DemoHistoryExample.ABSENT_UNCHANGED.relativePath }.action)
+        val reverse = run(PairDirection.RIGHT_TO_LEFT)
+        for (example in listOf(DemoHistoryExample.ABSENT_UNCHANGED, DemoHistoryExample.ABSENT_CHANGED))
+            assertEquals(PairAction.CREATE_LEFT, reverse.rows.single { it.relativePath == example.relativePath }.action)
+        assertEquals(0, reverse.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        val filtered = run(PairDirection.BIDIRECTIONAL, PairFileType.ARCHIVE)
+        assertEquals(0, filtered.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        assertEquals(PreviewCategory.FILTERED, filtered.rows.single {
+            it.relativePath == DemoHistoryExample.ABSENT_UNCHANGED.relativePath }.category)
+        assertEquals(PreviewCategory.BLOCKED, filtered.rows.single {
+            it.relativePath == DemoHistoryExample.TOMBSTONE_REAPPEARED.relativePath }.category)
+        val c = config()
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.SCENARIO_CONFLICT),
+            FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000,
+                grouping = PairDateGrouping.EXIF_YEAR_MONTH, historyExample = true))
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CONFIG_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Missing }, 1000, historyExample = true))
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CANCELLED),
+            FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000,
+                InventoryCancellation { true }, historyExample = true))
+    }
+
     @Test fun privateConfigPersistsWithProfileIsolationAndCompareAndSwap() {
         val dir = temp.newFolder()
         val store = FolderPairDemoConfigStore(dir)

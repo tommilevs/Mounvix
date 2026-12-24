@@ -63,6 +63,26 @@ class FolderPairDemoPresentationTest {
             proposedPath = "unverified.jpg", dateSource = null)).contains("unverified.jpg"))
     }
 
+    @Test fun historyExamplesShowSyntheticEvidenceAndActualBlockedActions() {
+        val c = FolderPairDemoConfig.create(key, "Local demo", "Remote demo", PairDirection.BIDIRECTIONAL)
+        val p = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000,
+            historyExample = true) as DemoPreviewResult.Ready
+        fun row(example: DemoHistoryExample) = p.rows.single { it.relativePath == example.relativePath }
+        val deleted = row(DemoHistoryExample.ABSENT_UNCHANGED)
+        assertTrue(demoHistoryEvidence(deleted.relativePath)!!.contains("версия не менялась"))
+        assertTrue(demoRowExplanation(deleted).contains("кандидат на корзину"))
+        assertTrue(demoRowExplanation(deleted).contains("действие заблокировано"))
+        val conflict = row(DemoHistoryExample.ABSENT_CHANGED)
+        assertTrue(demoHistoryEvidence(conflict.relativePath)!!.contains("версия изменилась"))
+        assertTrue(demoRowExplanation(conflict).contains("Сохранить обе версии"))
+        val stale = row(DemoHistoryExample.TOMBSTONE_REAPPEARED)
+        assertTrue(demoHistoryEvidence(stale.relativePath)!!.contains("условной записи"))
+        assertTrue(demoRowExplanation(stale).contains("повторной проверки"))
+        assertTrue(demoRowExplanation(stale).contains("действия заблокированы"))
+        assertNull(demoHistoryEvidence("unknown.bin"))
+        assertTrue(demoPreviewFailureText(DemoPreviewFailure.SCENARIO_CONFLICT).contains("отдельно"))
+    }
+
     @Test fun everyTypedReasonActionAndIssueHasDisplay() {
         val row = preview(PairDirection.BIDIRECTIONAL).rows.first()
         for (reason in PairReason.values()) assertFalse(demoRowExplanation(row.copy(reason = reason)).contains(reason.name))
