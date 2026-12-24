@@ -24,6 +24,7 @@ type Config struct {
 	GuardedZIPEnabled        bool       `json:"guarded_zip_enabled,omitempty"`
 	GuardedRenamePreviewEnabled bool `json:"guarded_rename_preview_enabled,omitempty"`
 	GuardedUsageMapEnabled bool `json:"guarded_usage_map_enabled,omitempty"`
+	GuardedMetadataSearchEnabled bool `json:"guarded_metadata_search_enabled,omitempty"`
 	MetricsPrometheusEnabled bool       `json:"metrics_prometheus_enabled,omitempty"`
 	Port                     int        `json:"port"`
 	DataDir                  string     `json:"data_dir"`

@@ -552,6 +552,7 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/api/v1/archive/zip", a.handleGuardedZIP)
 	a.mux.HandleFunc("/api/v1/rename/preview", a.handleGuardedRenamePreview)
 	a.mux.HandleFunc("/api/v1/usage/map", a.handleGuardedUsageMap)
+	a.mux.HandleFunc("/api/v1/search/metadata", a.handleGuardedMetadataSearch)
 	a.mux.HandleFunc("/shares", a.requireAuth(a.handleSharesPage))
 	a.mux.HandleFunc("/api/v1/shares", a.handleSharesAPI)
 	a.mux.HandleFunc("/api/v1/shares/", a.handleShareRevokeAPI)
