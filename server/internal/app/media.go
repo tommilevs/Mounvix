@@ -132,6 +132,10 @@ func (a *App) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if root, found := a.findRoot(r.URL.Query().Get("root")); found && root.VolumeGuard != nil {
+		a.serveGuardedMediaFile(w, r, u, root)
+		return
+	}
 	_, _, full, ok := a.resolveUserPath(w, r, u)
 	if !ok {
 		return

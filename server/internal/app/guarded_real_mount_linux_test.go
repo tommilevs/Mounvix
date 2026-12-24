@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -226,7 +227,33 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 		}
 		return res.StatusCode, string(b)
 	}
+	session := a.store.CreateSession("admin")
+	fileRequest := func(session, relative, rangeValue string) (int, string, http.Header) {
+		t.Helper()
+		q := url.Values{"root": {"share"}, "path": {relative}}
+		req, err := http.NewRequest(http.MethodGet, server.URL+"/api/v1/file?"+q.Encode(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: session})
+		if rangeValue != "" {
+			req.Header.Set("Range", rangeValue)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body), resp.Header
+	}
 	assertUnavailable := func() {
+		if code, _, _ := fileRequest(session, "keep.txt", ""); code != http.StatusServiceUnavailable {
+			t.Fatalf("unavailable guarded file stream=%d", code)
+		}
 		t.Helper()
 		for _, tc := range [][3]string{{"PROPFIND", "", ""}, {"GET", "keep.txt", ""}, {"PUT", "fallback-created", "bad"}, {"DELETE", "keep.txt", ""}, {"MKCOL", "fallback-dir", ""}} {
 			if s, _ := request(tc[0], tc[1], tc[2]); s != http.StatusServiceUnavailable {
@@ -268,6 +295,18 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	}
 	if status, body := request("GET", "docs/a", ""); status != http.StatusOK || body != "disk content" {
 		t.Fatalf("mounted GET=%d", status)
+	}
+	if code, body, header := fileRequest(session, "docs/a", "bytes=0-3"); code != http.StatusPartialContent || body != "disk" || header.Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("guarded range/attachment failed: %d", code)
+	}
+	if code, _, _ := fileRequest(session, volumeguard.MarkerName, ""); code >= 200 && code < 300 {
+		t.Fatal("guarded marker leaked")
+	}
+	if err := a.store.AddUser("guarded-file-reader", "fixture-only-password", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := fileRequest(a.store.CreateSession("guarded-file-reader"), "docs/a", ""); code != http.StatusForbidden {
+		t.Fatalf("guarded ACL=%d", code)
 	}
 	// Real handler refuses unbounded depths and COPY before traversal.
 	for _, tc := range []struct{ method, depth string }{{"PROPFIND", "infinity"}, {"PROPFIND", ""}, {"COPY", "0"}} {
