@@ -9,12 +9,14 @@ import (
 	"strings"
 
 	"github.com/tommilevs/Mounvix/server/internal/feeds"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 )
 
 type Root struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	ReadOnly bool   `json:"read_only"`
+	Name        string                `json:"name"`
+	Path        string                `json:"path"`
+	ReadOnly    bool                  `json:"read_only"`
+	VolumeGuard *volumeguard.Identity `json:"volume_guard,omitempty"`
 }
 type FeedConfig = feeds.Config
 

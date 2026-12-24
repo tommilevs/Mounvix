@@ -18,7 +18,7 @@ import (
 )
 
 type sharesView struct {
-	CSRF string
+	CSRF    string
 	Title   string
 	Lang    string
 	User    *User
@@ -79,6 +79,9 @@ func (a *App) createUserShare(rootName, relPath, by string, ttl time.Duration, p
 	if !a.sharePermitted(a.store.Find(by), root, allowUpload) {
 		return nil, errShareForbidden
 	}
+	if root.VolumeGuard != nil {
+		return nil, errGuardedPathUnavailable
+	}
 	full, err := safeJoin(root.Path, relPath)
 	if err != nil {
 		return nil, errors.New("invalid share path")
@@ -112,6 +115,10 @@ func (a *App) handleSharesPage(w http.ResponseWriter, r *http.Request) {
 				r.PostFormValue("password"),
 				r.PostFormValue("allow_upload") != "",
 			)
+			if errors.Is(err, errGuardedPathUnavailable) {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
 			if errors.Is(err, errShareForbidden) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
@@ -135,7 +142,7 @@ func (a *App) handleSharesPage(w http.ResponseWriter, r *http.Request) {
 	cfg := a.configSnapshot()
 	roots := make([]Root, 0)
 	for _, root := range cfg.Roots {
-		if a.sharePermitted(u, root, false) {
+		if root.VolumeGuard == nil && a.sharePermitted(u, root, false) {
 			roots = append(roots, root)
 		}
 	}
@@ -190,6 +197,10 @@ func (a *App) handleSharesAPI(w http.ResponseWriter, r *http.Request) {
 			ttl = 24 * time.Hour
 		}
 		s, err := a.createUserShare(req.Root, req.Path, u.Name, ttl, req.Password, req.AllowUpload)
+		if errors.Is(err, errGuardedPathUnavailable) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if errors.Is(err, errShareForbidden) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -261,6 +272,10 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 	root, ok := a.findRoot(s.Root)
 	if !ok || !a.sharePermitted(a.store.Find(s.CreatedBy), root, false) {
 		http.NotFound(w, r)
+		return
+	}
+	if root.VolumeGuard != nil {
+		http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	if s.PasswordHash != "" && !a.shares.CheckCookie(token, cookieValue(r, a.shares.CookieName(token))) {

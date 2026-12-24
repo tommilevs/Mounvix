@@ -10,6 +10,7 @@ import (
 
 	"github.com/tommilevs/Mounvix/server/internal/media"
 	"github.com/tommilevs/Mounvix/server/internal/plugins"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 	"golang.org/x/net/webdav"
 )
 
@@ -37,17 +38,36 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read-only", http.StatusForbidden)
 		return
 	}
-	h := &webdav.Handler{
-		Prefix:     "/dav/" + name,
-		FileSystem: protectedWebDAVFS{root: root.Path, app: a},
-		LockSystem: a.locks,
+	var files webdav.FileSystem = protectedWebDAVFS{root: root.Path, app: a}
+	if root.VolumeGuard != nil {
+		pinned, err := volumeguard.Open(*root.VolumeGuard)
+		if err != nil {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer pinned.Close()
+		guarded, err := newGuardedWebDAVFS(pinned)
+		if err != nil {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		files = guarded
 	}
+	h := &webdav.Handler{Prefix: "/dav/" + name, FileSystem: files, LockSystem: a.locks}
 	if r.Method != http.MethodPut {
 		h.ServeHTTP(w, r)
 		return
 	}
 	recorder := &davStatusWriter{ResponseWriter: w}
 	h.ServeHTTP(recorder, r)
+	// Until hooks are guard-aware, do not dispatch ambient-path processing.
+	if root.VolumeGuard != nil {
+		return
+	}
 	status := recorder.status
 	if status == 0 {
 		status = http.StatusOK

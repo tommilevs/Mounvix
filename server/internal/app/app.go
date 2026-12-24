@@ -115,6 +115,9 @@ func (a *App) setPackageCatalogVerified(verified bool) {
 }
 
 func New(cfg Config, cfgPath string) (*App, error) {
+	if err := validateVolumeGuardConfig(cfg, cfgPath); err != nil {
+		return nil, err
+	}
 	if err := validatePublicBasePath(cfg.PublicBasePath); err != nil {
 		return nil, err
 	}
@@ -334,6 +337,11 @@ func (a *App) runFeedScheduler(ctx context.Context) {
 
 func (a *App) runFeedSchedulerOnce(ctx context.Context, now time.Time) error {
 	cfg := a.configSnapshot()
+	// Guarded volumes are not scanned by the ambient-path feed engine.
+	// Do not generate an empty feed or infer removed files.
+	if guardedRootsPresent(cfg.Roots) {
+		return nil
+	}
 	roots := make([]feeds.Root, 0, len(cfg.Roots))
 	for _, root := range cfg.Roots {
 		roots = append(roots, feeds.Root{Name: root.Name, Path: root.Path})

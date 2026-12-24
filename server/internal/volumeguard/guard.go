@@ -27,8 +27,16 @@ func (id Identity) valid() bool {
 		id.MountPoint != string(filepath.Separator) && uuidPattern.MatchString(id.UUID) && markerPattern.MatchString(id.Marker)
 }
 
+// Validate checks identity syntax without touching any device or directory.
+func (id Identity) Validate() error {
+	if !id.valid() {
+		return ErrUnavailable
+	}
+	return nil
+}
+
 // Open never creates a directory, marker or mount. On systems without the
-// required trustworthy UUID mapping, it fails closed.
+// required trustworthy UUID mapping or verified ext4 superblock, it fails closed.
 func Open(id Identity) (*os.Root, error) {
 	if !id.valid() {
 		return nil, ErrUnavailable
