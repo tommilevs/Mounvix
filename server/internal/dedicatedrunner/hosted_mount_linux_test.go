@@ -22,6 +22,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -54,23 +55,48 @@ func requireDedicatedHostedMount(t *testing.T) {
 	if e != nil || self == init {
 		t.Fatal("requires separate private mount namespace")
 	}
-	b, e := os.ReadFile("/proc/self/mountinfo")
+	f, e := os.Open("/proc/self/mountinfo")
 	if e != nil {
 		t.Fatal(e)
 	}
+	defer f.Close()
+	b, e := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if e != nil || len(b) == 0 || len(b) > 4<<20 {
+		t.Fatal("mountinfo unavailable or oversized")
+	}
+	records := 0
 	for _, line := range strings.Split(string(b), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 10 {
+		if line == "" {
 			continue
 		}
-		for _, field := range fields[6:] {
-			if field == "-" {
-				break
-			}
-			if strings.HasPrefix(field, "shared:") {
-				t.Fatal("namespace contains shared mounts")
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			t.Fatal("malformed mountinfo")
+		}
+		id, e1 := strconv.ParseUint(fields[0], 10, 64)
+		_, e2 := strconv.ParseUint(fields[1], 10, 64)
+		major, minor, ok := strings.Cut(fields[2], ":")
+		_, e3 := strconv.ParseUint(major, 10, 32)
+		_, e4 := strconv.ParseUint(minor, 10, 32)
+		if e1 != nil || id == 0 || e2 != nil || !ok || e3 != nil || e4 != nil || !strings.HasPrefix(fields[3], "/") || !strings.HasPrefix(fields[4], "/") {
+			t.Fatal("malformed mountinfo identity")
+		}
+		sep := 6
+		for sep < len(fields) && fields[sep] != "-" {
+			sep++
+		}
+		if sep+3 >= len(fields) {
+			t.Fatal("mountinfo separator missing")
+		}
+		for _, field := range fields[6:sep] {
+			if strings.HasPrefix(field, "shared:") || strings.HasPrefix(field, "master:") || strings.HasPrefix(field, "propagate_from:") {
+				t.Fatal("namespace contains nonprivate mount propagation")
 			}
 		}
+		records++
+	}
+	if records == 0 {
+		t.Fatal("empty mountinfo")
 	}
 }
 func dedicatedMountCmd(args ...string) (string, error) {
@@ -446,13 +472,15 @@ func TestDedicatedHostedRunnerRealMount(t *testing.T) {
 	for name, b := range originals {
 		writeFixture(t, filepath.Join(sid.MountPoint, name), b)
 	}
-	for _, item := range []struct {
-		id   volumeguard.Identity
-		loop string
-	}{{sid, stateLoop}, {cid, contentLoop}} {
-		mustDedicatedMountCmd(t, "mount", "--no-mtab", "-o", "remount,ro,nosuid,nodev,noexec", "--source", item.loop, "--target", item.id.MountPoint)
-		if !fixtureReadOnly(item.id.MountPoint) {
-			t.Fatal("fixture mount not read-only")
+	for _, disk := range []*dedicatedVolumeFixture{stateDisk, contentDisk} {
+		before, e := inspectFixtureMount(disk.target, disk.loop)
+		if e != nil || !disk.ownsLoop() || !before.exact || before.targetCount != 1 || before.loopCount != 1 {
+			t.Fatal("fixture remount ownership unavailable")
+		}
+		mustDedicatedMountCmd(t, "mount", "--no-mtab", "-o", "remount,ro,nosuid,nodev,noexec", "--source", disk.loop, "--target", disk.target)
+		after, e := inspectFixtureMount(disk.target, disk.loop)
+		if e != nil || !disk.ownsLoop() || !after.exact || after.targetCount != 1 || after.loopCount != 1 || !fixtureReadOnly(disk.target) {
+			t.Fatal("fixture remount not verified read-only")
 		}
 	}
 	ns, e := volumeguard.OpenStateNamespace(sid, []volumeguard.Identity{cid})
