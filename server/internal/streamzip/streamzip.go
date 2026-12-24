@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 )
 
 var (
@@ -27,6 +29,7 @@ var (
 
 const entryMetadataCharge = 512
 const copyBufferSize = 32 << 10
+const guardedCopyCheckInterval = 1 << 20
 const readDirBatch = 32
 
 // Limits cap both retained central-directory/name metadata and source work.
@@ -54,6 +57,15 @@ func (l Limits) valid() bool {
 // ACL, protected-data/marker (including aliases), and any additional volume
 // policies; rejection aborts the whole export rather than silently skipping.
 type Authorize func(relative string, info fs.FileInfo) error
+
+// Checks are required for an externally guarded stream. DuringCopy is
+// invoked before reading and at bounded byte intervals and file completion.
+// BeforeFinalize must succeed before the central directory is emitted.
+// A failed check never finalizes the ZIP.
+type Checks struct {
+	DuringCopy     func() error
+	BeforeFinalize func() error
+}
 
 type Result struct {
 	Entries       int
@@ -124,6 +136,14 @@ func selectionsOK(paths []string, l Limits) error {
 	return nil
 }
 
+// ValidateSelections checks limits and names without opening any source.
+func ValidateSelections(paths []string, limits Limits) error {
+	if !limits.valid() {
+		return ErrInvalid
+	}
+	return selectionsOK(paths, limits)
+}
+
 type sourceIdentity struct{ device, mount uint64 }
 type alias struct {
 	spelling      string
@@ -138,6 +158,7 @@ type exporter struct {
 	buffer  []byte
 	result  Result
 	aliases map[string]alias
+	checks  *Checks
 }
 
 func (e *exporter) checked(relative string, info fs.FileInfo) error {
@@ -274,7 +295,14 @@ func (e *exporter) walk(name string, f *os.File, info fs.FileInfo) error {
 }
 func (e *exporter) copyExact(out io.Writer, f *os.File, before fs.FileInfo) error {
 	remaining := before.Size()
+	nextCheck := int64(0)
 	for remaining > 0 {
+		if e.checks != nil && before.Size()-remaining >= nextCheck {
+			if err := e.checks.DuringCopy(); err != nil {
+				return err
+			}
+			nextCheck = before.Size() - remaining + guardedCopyCheckInterval
+		}
 		if err := e.ctx.Err(); err != nil {
 			return err
 		}
@@ -314,6 +342,14 @@ func (e *exporter) copyExact(out io.Writer, f *os.File, before fs.FileInfo) erro
 	if err != nil || !after.Mode().IsRegular() || !os.SameFile(before, after) || after.Size() != before.Size() ||
 		!after.ModTime().Equal(before.ModTime()) {
 		return ErrChanged
+	}
+	if e.checks != nil {
+		if !volumeguard.SameProofMetadata(before, after) {
+			return ErrChanged
+		}
+		if err := e.checks.DuringCopy(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -365,6 +401,18 @@ func (e *exporter) selected(root *os.File, name string, rootInfo fs.FileInfo) er
 // change during streaming; no filesystem snapshot or semantic consistency is
 // claimed. No device/symlink is traversed, including same-device nested mounts.
 func Stream(ctx context.Context, out io.Writer, root *os.Root, paths []string, limits Limits, authorize Authorize) (Result, error) {
+	return stream(ctx, out, root, paths, limits, authorize, nil)
+}
+
+// StreamChecked preserves the core streaming contract while strengthening
+// metadata verification with ctime and caller-supplied guarded checks.
+func StreamChecked(ctx context.Context, out io.Writer, root *os.Root, paths []string, limits Limits, authorize Authorize, checks Checks) (Result, error) {
+	if checks.DuringCopy == nil || checks.BeforeFinalize == nil {
+		return Result{}, ErrInvalid
+	}
+	return stream(ctx, out, root, paths, limits, authorize, &checks)
+}
+func stream(ctx context.Context, out io.Writer, root *os.Root, paths []string, limits Limits, authorize Authorize, checks *Checks) (Result, error) {
 	if ctx == nil || out == nil || root == nil || authorize == nil || !limits.valid() {
 		return Result{}, ErrInvalid
 	}
@@ -390,7 +438,7 @@ func Stream(ctx context.Context, out io.Writer, root *os.Root, paths []string, l
 	if err != nil {
 		return Result{}, err
 	}
-	e := &exporter{ctx: ctx, rootID: id, allow: authorize, limits: limits, zw: zip.NewWriter(out), buffer: make([]byte, copyBufferSize), aliases: make(map[string]alias)}
+	e := &exporter{ctx: ctx, rootID: id, allow: authorize, limits: limits, zw: zip.NewWriter(out), buffer: make([]byte, copyBufferSize), aliases: make(map[string]alias), checks: checks}
 	if err = e.checked(".", info); err != nil {
 		return Result{}, err
 	}
@@ -401,6 +449,14 @@ func Stream(ctx context.Context, out io.Writer, root *os.Root, paths []string, l
 	}
 	if err = ctx.Err(); err != nil {
 		return e.result, err
+	}
+	if checks != nil {
+		if err = checks.BeforeFinalize(); err != nil {
+			return e.result, err
+		}
+		if err = ctx.Err(); err != nil {
+			return e.result, err
+		}
 	}
 	if err = e.zw.Close(); err != nil {
 		return e.result, err

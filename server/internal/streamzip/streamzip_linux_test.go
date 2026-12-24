@@ -371,3 +371,17 @@ func TestMountIdentityMismatchRejectedBeforeRead(t *testing.T) {
 		t.Fatalf("cross-mount result f=%v called=%v err=%v", f, called, err)
 	}
 }
+
+func TestCheckedStreamRefusesFinalization(t *testing.T) {
+	d, r := fixture(t)
+	put(t, d, "file", strings.Repeat("x", 2<<20))
+	var b bytes.Buffer
+	checks := 0
+	_, e := StreamChecked(context.Background(), &b, r, []string{"file"}, DefaultLimits(), allowAll, Checks{DuringCopy: func() error { checks++; return nil }, BeforeFinalize: func() error { return ErrDenied }})
+	if !errors.Is(e, ErrDenied) || checks < 3 {
+		t.Fatalf("checked stream finalization/check count: %v %d", e, checks)
+	}
+	if _, e = zip.NewReader(bytes.NewReader(b.Bytes()), int64(b.Len())); e == nil {
+		t.Fatal("failed gate finalized partial ZIP")
+	}
+}
