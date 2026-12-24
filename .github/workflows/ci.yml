@@ -54,6 +54,12 @@ jobs:
           MOUNVIX_LOAD_TEST: '1'
         run: go test -race -v -run '^TestConcurrentIsolatedRequests$' -count=1 -timeout=120s ./internal/app
 
+      - name: Disposable ext4 mount lifecycle (hosted runner only)
+        if: runner.environment == 'github-hosted'
+        working-directory: server
+        timeout-minutes: 3
+        run: bash ../scripts/qa-volume-mount.sh
+
   android:
     name: Android tests, lint, and debug build
     runs-on: ubuntu-24.04

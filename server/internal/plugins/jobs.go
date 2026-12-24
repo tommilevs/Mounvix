@@ -105,6 +105,13 @@ type JobStore struct {
 	journal jobJournal
 }
 
+// NewPausedJobStore returns an empty non-persisting journal without reading,
+// reconciling, trimming or modifying pre-existing work. It is suitable only
+// for guarded mode where the worker is never started.
+func NewPausedJobStore() *JobStore {
+	return &JobStore{journal: jobJournal{Version: 1, Records: []persistedJobRecord{}}}
+}
+
 // NewJobStore loads the journal and reconciles running work as interrupted.
 func NewJobStore(dataDir string) (*JobStore, error) {
 	if strings.TrimSpace(dataDir) == "" {
@@ -482,6 +489,9 @@ func (s *JobStore) trimLocked(now time.Time) error {
 	return nil
 }
 func (s *JobStore) saveLocked() error {
+	if s.path == "" {
+		return ErrJobStoreClosed
+	}
 	for i := range s.journal.Records {
 		item := &s.journal.Records[i]
 		item.ActorID = item.Record.ActorID

@@ -22,7 +22,7 @@ type mediaEntry struct {
 }
 
 type mediaView struct {
-	CSRF string
+	CSRF    string
 	Title   string
 	Lang    string
 	User    *User
@@ -52,6 +52,10 @@ func (a *App) resolveUserPath(w http.ResponseWriter, r *http.Request, u *User) (
 	}
 	if a.userPerm(u, rootName) == "" {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return "", Root{}, "", false
+	}
+	if root.VolumeGuard != nil {
+		http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
 		return "", Root{}, "", false
 	}
 	full, err := safeJoin(root.Path, path)
@@ -128,6 +132,10 @@ func (a *App) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if root, found := a.findRoot(r.URL.Query().Get("root")); found && root.VolumeGuard != nil {
+		a.serveGuardedMediaFile(w, r, u, root)
+		return
+	}
 	_, _, full, ok := a.resolveUserPath(w, r, u)
 	if !ok {
 		return
@@ -164,6 +172,14 @@ func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
 	v.Root = rootName
 	v.Path = strings.TrimSpace(r.URL.Query().Get("path"))
 	if root, ok := a.findRoot(rootName); ok {
+		if a.userPerm(u, rootName) == "" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if root.VolumeGuard != nil {
+			http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if full, err := safeJoin(root.Path, v.Path); err == nil && !a.isAppDataPath(full) {
 			if entries, err := os.ReadDir(full); err == nil {
 				for _, e := range entries {

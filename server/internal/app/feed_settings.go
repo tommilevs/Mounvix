@@ -100,6 +100,9 @@ func uniqueStrings(values []string) []string {
 }
 
 func validateFeedConfig(cfg FeedConfig, roots []Root) error {
+	if cfg.Enabled && guardedRootsPresent(roots) {
+		return errGuardedPathUnavailable
+	}
 	knownRoots := make(map[string]bool, len(roots))
 	for _, root := range roots {
 		if root.Name != "" && root.Path != "" {

@@ -52,7 +52,10 @@ type Report struct {
 	Errors   []string  `json:"errors"`
 }
 
+var ErrGuardedLegacyDisabled = errors.New("legacy backup unavailable for guarded storage")
+
 type Manager struct {
+	disabled      bool
 	mu            sync.Mutex
 	dir           string
 	path          string
@@ -62,6 +65,14 @@ type Manager struct {
 	onReport      func(Report)
 	excludedPaths []string
 }
+
+// NewDisabled returns a non-executing sentinel without reading persisted jobs,
+// reports or paths and without starting any scheduler. Guarded storage must
+// not use the legacy ambient-path copy/restore engine.
+func NewDisabled() *Manager {
+	return &Manager{disabled: true, last: map[string]Report{}}
+}
+func (m *Manager) Disabled() bool { return m == nil || m.disabled }
 
 func New(dir string, excludedPaths ...string) (*Manager, error) {
 	m := &Manager{
@@ -130,6 +141,9 @@ func (m *Manager) SetReportCallback(callback func(Report)) {
 
 // Restore восстанавливает файлы из локальной цели бэкапа в dest (с перезаписью).
 func (m *Manager) Restore(ctx context.Context, id, dest string) (Report, error) {
+	if m.Disabled() {
+		return Report{}, ErrGuardedLegacyDisabled
+	}
 	job := m.Get(id)
 	if job == nil {
 		return Report{}, errors.New("job not found")
@@ -229,6 +243,9 @@ func (m *Manager) Get(id string) *Job {
 }
 
 func (m *Manager) Create(name, source string, targets []Target, intervalHours int) (*Job, error) {
+	if m.Disabled() {
+		return nil, ErrGuardedLegacyDisabled
+	}
 	if name == "" || source == "" {
 		return nil, errors.New("name and source required")
 	}
@@ -254,6 +271,9 @@ func (m *Manager) Create(name, source string, targets []Target, intervalHours in
 }
 
 func (m *Manager) Delete(id string) bool {
+	if m.Disabled() {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, j := range m.jobs {
@@ -276,6 +296,9 @@ func (m *Manager) LastReport(id string) (Report, bool) {
 
 // RunDue запускает задания, у которых истёк интервал (для планировщика).
 func (m *Manager) RunDue(ctx context.Context, now time.Time) []Report {
+	if m.Disabled() {
+		return nil
+	}
 	var due []*Job
 	m.mu.Lock()
 	for _, j := range m.jobs {
@@ -301,6 +324,9 @@ func (m *Manager) RunDue(ctx context.Context, now time.Time) []Report {
 
 // Start запускает фоновый планировщик (проверка раз в 30 секунд).
 func (m *Manager) Start(ctx context.Context) {
+	if m.Disabled() {
+		return
+	}
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
@@ -347,6 +373,9 @@ func (m *Manager) saveLocked() error {
 
 // Run выполняет инкрементальный бэкап: копируются файлы с mtime новее прошлого запуска.
 func (m *Manager) Run(ctx context.Context, id string) (Report, error) {
+	if m.Disabled() {
+		return Report{}, ErrGuardedLegacyDisabled
+	}
 	job := m.Get(id)
 	if job == nil {
 		return Report{}, errors.New("job not found")

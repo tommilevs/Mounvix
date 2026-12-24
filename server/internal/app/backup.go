@@ -12,7 +12,7 @@ import (
 )
 
 type backupView struct {
-	CSRF string
+	CSRF    string
 	Title   string
 	Lang    string
 	User    *User
@@ -39,6 +39,9 @@ func (a *App) handleBackupPage(w http.ResponseWriter, r *http.Request) {
 	u, ok := a.cookieUser(r)
 	if !ok {
 		http.Redirect(w, r, a.routePath("/login"), http.StatusSeeOther)
+		return
+	}
+	if !a.legacyBackupAllowed(w) {
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -112,6 +115,9 @@ func (a *App) handleBackupJobsAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !a.legacyBackupAllowed(w) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		writeJSON(w, map[string]any{"jobs": a.backups.List()})
@@ -133,6 +139,9 @@ func (a *App) handleBackupJobsAPI(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleBackupRunAPI(w http.ResponseWriter, r *http.Request) {
 	u, ok := a.backupAuth(w, r)
 	if !ok {
+		return
+	}
+	if !a.legacyBackupAllowed(w) {
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -161,6 +170,9 @@ func (a *App) handleBackupRunAPI(w http.ResponseWriter, r *http.Request) {
 func (a *App) handleBackupReportAPI(w http.ResponseWriter, r *http.Request) {
 	_, ok := a.backupAuth(w, r)
 	if !ok {
+		return
+	}
+	if !a.legacyBackupAllowed(w) {
 		return
 	}
 	id := r.URL.Query().Get("id")

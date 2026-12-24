@@ -18,7 +18,7 @@ import (
 )
 
 type sharesView struct {
-	CSRF string
+	CSRF    string
 	Title   string
 	Lang    string
 	User    *User
@@ -79,6 +79,28 @@ func (a *App) createUserShare(rootName, relPath, by string, ttl time.Duration, p
 	if !a.sharePermitted(a.store.Find(by), root, allowUpload) {
 		return nil, errShareForbidden
 	}
+	if root.VolumeGuard != nil {
+		if allowUpload {
+			return nil, errGuardedPathUnavailable
+		}
+		rel, err := guardedShareRelative(relPath)
+		if err != nil {
+			return nil, err
+		}
+		pinned, err := a.openGuardedShareVolume(root)
+		if err != nil {
+			return nil, errGuardedPathUnavailable
+		}
+		defer pinned.Close()
+		info, err := pinned.Stat(rel)
+		if err != nil {
+			return nil, errGuardedPathUnavailable
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil, errGuardedPathUnavailable
+		}
+		return a.shares.Create(rootName, rel, by, ttl, password, false)
+	}
 	full, err := safeJoin(root.Path, relPath)
 	if err != nil {
 		return nil, errors.New("invalid share path")
@@ -112,6 +134,10 @@ func (a *App) handleSharesPage(w http.ResponseWriter, r *http.Request) {
 				r.PostFormValue("password"),
 				r.PostFormValue("allow_upload") != "",
 			)
+			if errors.Is(err, errGuardedPathUnavailable) {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
 			if errors.Is(err, errShareForbidden) {
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
@@ -190,6 +216,10 @@ func (a *App) handleSharesAPI(w http.ResponseWriter, r *http.Request) {
 			ttl = 24 * time.Hour
 		}
 		s, err := a.createUserShare(req.Root, req.Path, u.Name, ttl, req.Password, req.AllowUpload)
+		if errors.Is(err, errGuardedPathUnavailable) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if errors.Is(err, errShareForbidden) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -278,6 +308,10 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.renderSharePassword(w, token, "", http.StatusOK)
+		return
+	}
+	if root.VolumeGuard != nil {
+		a.serveGuardedPublicShare(w, r, s, root)
 		return
 	}
 	base, err := safeJoin(root.Path, s.Path)
