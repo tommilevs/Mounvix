@@ -237,3 +237,80 @@ owner authority.
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py
 ```
+
+## Explicit disposable-guest read-only runtime reader (source, not executed)
+
+`guest_observation_reader.py` adds `GuestReadSpec`, `RuntimeProof` and
+`SnapshotCollector`; `guest_linux_readonly.py` contains an explicit
+`LinuxGuestReader(spec)`. Construction is inert. There is no CLI, automatic
+reader selection, discovery, normal-host fallback, mount/device modification,
+process signalling/creation or release/VM lifecycle API. Tests use synthetic
+byte helpers and a fake Reader only; **no actual live reader has been run**.
+
+The only intended real caller is the independently reviewed root supervisor
+inside the exact authorized disposable amd64 QEMU guest. It must own the
+captured PID/start, independently reviewed plan SHA/nonce/DMI product
+UUID/boot identity, private mount/net/cgroup and device policy, and supply
+`RuntimeProof` explicitly each sample: exact owner/plan binding, recent
+independent host admission, nondelegated/migration-disabled cgroup and exact
+device ACL proof, raw-child read approval, tracked/reaped process identities,
+exact independently identified supervisor pin handles, and optional separate
+content receipts. These are stipulated external inputs; the reader neither
+manufactures nor attests them. The real supervisor must not treat a caller
+boolean or a synthetic test pass as authority. Retain the provisioned VM and
+its exact disks on uncertainty; no automatic deletion.
+
+The fixed gate rejects nonroot/non-amd64/wrong supervisor PID before runtime
+reads; the only initial reads are canonical QEMU DMI vendor/product UUID,
+NoCloud `mounvix-r1-plan-<nonce>`, boot UUID and the exact loopback-only
+interface/link/type772. It then verifies the current captured supervisor
+PID/start and namespaces, repeats gate at end, and compares independent
+evidence freshness. Guest lo-only does not attest hypervisor noNIC; that
+remains host proof.
+
+Under the gate, the reader uses fixed nofollow ancestor traversal and
+bounded context-owned open descriptors only. No `/proc` argv/environment,
+arbitrary paths, host namespaces or production disks. It collects exact
+before/after PIDs, each pinned proc directory's stat/status/user map,
+namespace links, cgroup membership and FD set/target/info/stat; direct
+bounded Linux amd64 getdents64 on the already owned directory FD avoids
+an enumeration-induced transient own FD. Metadata-only stat of the exact
+kernel proc FD links is needed for complete guest holders; there is no
+reading of linked arbitrary file content. Missing/unreadable/transient
+PID/FD/ns, including kernel-thread namespace read failure, rejects the
+whole sample. It snapshots exact cgroup2/procs/events/children, supervisor
+mountinfo/direct loopback socket tables and exact role volumes before and
+after; the pure parser supplies the final typed Observation. Aggregate
+256 PIDs/4096 FDs/16 MiB parser bounds remain, and the sample is monotonic
+250ms end-to-end including parsing. This is measured in fake tests only,
+not an actual guest timing result.
+
+Before any raw open, exact private `/dev` tmpfs (non-nodev, no submounts),
+captured mount IDs/devices/source/root/ext4 RO,nosuid,nodev,noexec and no
+aliases/children are rechecked. Only the approved root:20001 0440 synthetic
+`/dev/mounvix-r1-state` and `/dev/mounvix-r1-content` nodes in the exact
+private /dev inventory are eligible. Optional fixed minimal character
+devices/exact proc-links/UUID mapping are validated; unknown entries or
+extra directories are refused, not traversed. The block node is opened
+O_PATH/nofollow and exact inode/rdev/owner/mode verified before reopening
+only that held kernel FD link O_RDONLY; BLKROGET must prove RO before and
+after exactly 128 bytes pread at offset1024 (ext4 magic/UUID). No actual
+raw node access occurred in tests. Exact state root0700/marker0600 and
+content root0500/marker0400 belong to UID/GID20001. The actual independent
+provisioner must establish and retain these exact immutable presentations.
+
+Synchronous syscall durations are checked before/after, not preempted;
+a blocked kernel/D-state operation requires the separately owned watchdog.
+The 250ms budget may prove infeasible for complete guest process scanning
+in actual tests; fail closed, do not omit data or silently relax bounds.
+Raw/tree content receipt computation is separately owned under immutable
+fence and must precede fresh current final proof; this read-only adapter
+does not hash full devices or traverse file data. No wire ACK, read-only
+snapshot or eligibility receipt releases anything or establishes native
+Perovo authority. Real guest provision/launch/lifecycle/collector and
+whole-tree reconciliation still require combined review and actual isolated
+verification.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_guest_observation_reader.py test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py
+```
