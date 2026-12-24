@@ -32,8 +32,9 @@ type dedicatedStateIO interface {
 // lifetime and must guarantee exclusivity of the underlying state volume.
 // Remaining ambient stores prevent guarded startup admission today.
 type DedicatedState struct {
-	mu sync.Mutex
-	io dedicatedStateIO
+	mu          sync.Mutex
+	io          dedicatedStateIO
+	authClaimed bool
 }
 
 func NewDedicatedState(ns *volumeguard.StateNamespace) (*DedicatedState, error) {
