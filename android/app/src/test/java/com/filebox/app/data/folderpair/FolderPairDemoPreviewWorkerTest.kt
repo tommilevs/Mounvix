@@ -34,6 +34,61 @@ class FolderPairDemoPreviewWorkerTest {
         assertEquals(0, left.summary.count(PreviewCategory.TRASH_CANDIDATE))
     }
 
+    @Test fun typeFilterUsesPlannerAndDoesNotHideUnknownEvidence() {
+        val c = config()
+        fun run(type: PairFileType?) = FolderPairDemoPreviewWorker.run(c, { key },
+            { DemoConfigRead.Saved(c) }, 1000, fileType = type) as DemoPreviewResult.Ready
+        val archive = run(PairFileType.ARCHIVE)
+        assertEquals(PairFileType.ARCHIVE, archive.fileType)
+        assertEquals(5, archive.rows.size)
+        assertEquals(1, archive.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(3, archive.summary.count(PreviewCategory.FILTERED))
+        assertEquals(1, archive.summary.count(PreviewCategory.BLOCKED))
+        assertEquals(1024L, archive.summary.estimatedTransferBytes)
+        assertEquals(PreviewCategory.TRANSFER_CANDIDATE, archive.rows.single { it.relativePath == "local-only.zip" }.category)
+        val unknown = archive.rows.single { it.relativePath == "unknown.bin" }
+        assertEquals(PreviewCategory.BLOCKED, unknown.category)
+        assertTrue(InventoryIssue.UNVERIFIED_PROBE in unknown.issues)
+        assertNull(unknown.action) // blocked inventory is never passed to planner
+        val document = run(PairFileType.DOCUMENT)
+        assertEquals(1, document.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(1, document.summary.count(PreviewCategory.CONFLICT))
+        assertEquals(1, document.summary.count(PreviewCategory.NO_CHANGE))
+        for (type in listOf(PairFileType.PHOTO, PairFileType.VIDEO, PairFileType.AUDIO)) {
+            val result = run(type)
+            assertEquals(0, result.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+            assertEquals(4, result.summary.count(PreviewCategory.FILTERED))
+            assertEquals(1, result.summary.count(PreviewCategory.BLOCKED))
+            assertEquals(0L, result.summary.estimatedTransferBytes)
+            assertEquals(0, result.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        }
+        assertNull(run(null).fileType)
+        assertEquals(2, run(null).summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+    }
+
+    @Test fun typeFilterIsAppliedBeforeDateGroupingAndCannotAuthorizeAnything() {
+        val c = config()
+        val at = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli()
+        val mode = PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH
+        fun run(type: PairFileType) = FolderPairDemoPreviewWorker.run(c, { key },
+            { DemoConfigRead.Saved(c) }, at, grouping = mode, fileType = type) as DemoPreviewResult.Ready
+        val archive = run(PairFileType.ARCHIVE)
+        assertEquals(13, archive.rows.size)
+        assertEquals(1, archive.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(8, archive.dateRows.size)
+        assertTrue(archive.dateRows.all {
+            it.status == DateGroupingStatus.NOT_CREATE_CANDIDATE && it.proposedPath == null && it.dateSource == null
+        })
+        val photo = run(PairFileType.PHOTO)
+        assertEquals(8, photo.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(4, photo.dateRows.count { it.status == DateGroupingStatus.PROPOSED })
+        assertEquals(1, photo.summary.count(PreviewCategory.BLOCKED))
+        assertEquals(0, photo.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CONFIG_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Missing }, at,
+                grouping = mode, fileType = PairFileType.PHOTO))
+    }
+
     @Test fun optInDemoUsesActualDateGroupingProofsAndKeepsOriginalPlan() {
         val c = config()
         val at = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli()

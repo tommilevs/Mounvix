@@ -4,6 +4,7 @@ import com.mounvix.app.data.folderpair.DateGroupingDateSource
 import com.mounvix.app.data.folderpair.DateGroupingRow
 import com.mounvix.app.data.folderpair.DateGroupingStatus
 import com.mounvix.app.data.folderpair.PairDateGrouping
+import com.mounvix.app.data.folderpair.PairFileType
 import com.mounvix.app.data.folderpair.DemoPreviewFailure
 import com.mounvix.app.data.folderpair.InventoryIssue
 import com.mounvix.app.data.folderpair.PairAction
@@ -80,6 +81,15 @@ internal fun demoPreviewFailureText(failure: DemoPreviewFailure): String = when 
     DemoPreviewFailure.CANCELLED -> "Пробный просмотр отменён."
     DemoPreviewFailure.INVENTORY_BLOCKED -> "Пробный план недоступен: проверка списка не завершена полностью."
     DemoPreviewFailure.GROUPING_BLOCKED -> "Демонстрационная группировка недоступна: проверка не завершена полностью."
+}
+
+internal fun demoFileTypeLabel(type: PairFileType?): String = when (type) {
+    null -> "Все типы файлов"
+    PairFileType.PHOTO -> "Фотографии"
+    PairFileType.VIDEO -> "Видео"
+    PairFileType.AUDIO -> "Аудио"
+    PairFileType.DOCUMENT -> "Документы"
+    PairFileType.ARCHIVE -> "Архивы"
 }
 
 internal fun demoDateGroupingLabel(grouping: PairDateGrouping): String = when (grouping) {

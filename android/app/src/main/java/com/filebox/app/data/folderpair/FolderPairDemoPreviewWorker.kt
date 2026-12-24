@@ -9,7 +9,8 @@ internal sealed interface DemoPreviewResult {
     data class Ready(
         val config: FolderPairDemoConfig, val summary: PreviewSummary, val rows: List<PreviewRow>,
         val grouping: PairDateGrouping = PairDateGrouping.NONE,
-        val dateRows: List<DateGroupingRow> = emptyList()
+        val dateRows: List<DateGroupingRow> = emptyList(),
+        val fileType: PairFileType? = null
     ) : DemoPreviewResult
     data class Blocked(val reason: DemoPreviewFailure) : DemoPreviewResult
 }
@@ -22,7 +23,8 @@ internal object FolderPairDemoPreviewWorker {
         currentConfig: () -> DemoConfigRead,
         nowMs: Long,
         cancellation: InventoryCancellation = InventoryCancellation.NONE,
-        grouping: PairDateGrouping = PairDateGrouping.NONE
+        grouping: PairDateGrouping = PairDateGrouping.NONE,
+        fileType: PairFileType? = null
     ): DemoPreviewResult {
         fun check(): DemoPreviewFailure? = when {
             cancellation.isCancelled() -> DemoPreviewFailure.CANCELLED
@@ -49,7 +51,9 @@ internal object FolderPairDemoPreviewWorker {
         val right = DemoEndpoint(id.rightRootId,
             mapOf("remote-only.pdf" to old, "same.txt" to old, "conflict.docx" to changed) + remotePhotos,
             setOf("local-only.zip") + localPhotos.keys)
-        val rules = FolderPairRuleSettings.create(id, grouping = grouping)
+        // Synthetic only: an explicit filename-extension group restricts
+        // candidates through the existing planner; unknown evidence still blocks.
+        val rules = FolderPairRuleSettings.create(id, includeTypes = setOfNotNull(fileType), grouping = grouping)
         val limits = PreviewLimits(inventory = InventoryLimits(pageSize = 4, maxPagesPerEndpoint = 4,
             maxEntriesPerEndpoint = 16, maxJoinedEntries = 24), probePageSize = 4, maxRows = 16)
         val result = FolderPairPreviewCoordinator.build(rules.policyFor(config.policy), left, right, null, nowMs, limits, cancellation)
@@ -71,7 +75,7 @@ internal object FolderPairDemoPreviewWorker {
                             else DemoPreviewFailure.GROUPING_BLOCKED)
                     }
                 }
-                DemoPreviewResult.Ready(config, preview.summary, preview.page(limit = 16).rows, grouping, dateRows)
+                DemoPreviewResult.Ready(config, preview.summary, preview.page(limit = 16).rows, grouping, dateRows, fileType)
             }
             is PreviewBuildResult.Blocked -> DemoPreviewResult.Blocked(
                 if (result.reason == PreviewFailure.CANCELLED) DemoPreviewFailure.CANCELLED else DemoPreviewFailure.INVENTORY_BLOCKED)

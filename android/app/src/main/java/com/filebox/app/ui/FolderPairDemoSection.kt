@@ -1,10 +1,13 @@
 package com.mounvix.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -29,6 +32,7 @@ import com.mounvix.app.data.folderpair.FolderPairDemoPreviewWorker
 import com.mounvix.app.data.folderpair.InventoryCancellation
 import com.mounvix.app.data.folderpair.PairDirection
 import com.mounvix.app.data.folderpair.PairDateGrouping
+import com.mounvix.app.data.folderpair.PairFileType
 import com.mounvix.app.data.folderpair.PreviewCategory
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -55,6 +59,8 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
     var rightLabel by remember { mutableStateOf("Серверная папка (демо)") }
     var direction by remember { mutableStateOf(PairDirection.BIDIRECTIONAL) }
     var grouping by remember(profileRevision) { mutableStateOf(PairDateGrouping.NONE) }
+    var fileType by remember(profileRevision) { mutableStateOf<PairFileType?>(null) }
+    var typeMenuExpanded by remember(profileRevision) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf<DemoPreviewResult.Ready?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -73,6 +79,8 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
         rightLabel = existing?.rightLabel ?: "Серверная папка (демо)"
         direction = existing?.direction ?: PairDirection.BIDIRECTIONAL
         grouping = PairDateGrouping.NONE
+        fileType = null
+        typeMenuExpanded = false
         ready = null
     }
 
@@ -164,14 +172,29 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
             OutlinedButton(onClick = { grouping = option; ready = null }, enabled = editable && grouping != option,
                 modifier = Modifier.fillMaxWidth()) { Text(demoDateGroupingLabel(option)) }
         }
+        Text("Фильтр типов по расширениям, только в демо. Выбор не сохраняется. Образцы фото появляются при включённой группировке.",
+            style = MaterialTheme.typography.bodySmall)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = { typeMenuExpanded = true }, enabled = editable,
+                modifier = Modifier.fillMaxWidth()) { Text(demoFileTypeLabel(fileType)) }
+            DropdownMenu(expanded = typeMenuExpanded && editable, onDismissRequest = { typeMenuExpanded = false }) {
+                for (option in listOf<PairFileType?>(null) + PairFileType.values()) {
+                    DropdownMenuItem(text = { Text(demoFileTypeLabel(option)) }, onClick = {
+                        if (fileType != option) { fileType = option; ready = null }
+                        typeMenuExpanded = false
+                    })
+                }
+            }
+        }
         Button(enabled = editable && existing?.enabled == true && unchanged, modifier = Modifier.fillMaxWidth(), onClick = {
             val config = existing ?: return@Button
             val selectedGrouping = grouping
+            val selectedType = fileType
             launchAction {
                 val job = currentCoroutineContext()[Job]
                 val result = withContext(Dispatchers.IO) {
                     FolderPairDemoPreviewWorker.run(config, ::profileKey, { store.load(config.profileKey) },
-                        System.currentTimeMillis(), InventoryCancellation { job?.isActive == false }, grouping = selectedGrouping)
+                        System.currentTimeMillis(), InventoryCancellation { job?.isActive == false }, grouping = selectedGrouping, fileType = selectedType)
                 }
                 when (result) {
                     is DemoPreviewResult.Ready -> ready = result
@@ -188,9 +211,11 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
         ready?.let { demo ->
             // The worker has checked current config before/after; do not show
             // results associated with another active profile or edited draft.
-            if (demo.config == existing && unchanged && activeKey == demo.config.profileKey && demo.grouping == grouping) {
+            if (demo.config == existing && unchanged && activeKey == demo.config.profileKey &&
+                demo.grouping == grouping && demo.fileType == fileType) {
                 Text("ДЕМО: " + demo.config.leftLabel + " ↔ " + demo.config.rightLabel,
                     style = MaterialTheme.typography.titleSmall)
+                Text("Фильтр: " + demoFileTypeLabel(demo.fileType), style = MaterialTheme.typography.bodySmall)
                 for (category in PreviewCategory.values()) {
                     val count = demo.summary.count(category)
                     if (count > 0) Text(categoryLabel(category) + ": " + count)
