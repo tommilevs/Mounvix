@@ -7,6 +7,8 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
+import android.os.SystemClock
 import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -66,30 +68,39 @@ internal object AndroidFolderPairPreviewWork {
         try{AndroidSafReadOnlyTree.create(context,Uri.parse(config.safTreeUri))?.binding==config.localBinding}
         catch(_:RuntimeException){false}
 
-    internal fun environment(context:Context):PreviewEnvironment {
-        val wifi=try{
-            val cm=context.getSystemService(ConnectivityManager::class.java)
-            val active=cm?.activeNetwork
-            val caps=active?.let{cm?.getNetworkCapabilities(it)}
-            when{
-                cm==null -> ObservedTruth.UNKNOWN
-                active==null -> ObservedTruth.NO
-                caps==null -> ObservedTruth.UNKNOWN
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> ObservedTruth.YES
-                else -> ObservedTruth.NO
+    internal fun environment(context: Context): PreviewEnvironment? {
+        val cm = try { context.getSystemService(ConnectivityManager::class.java) }
+            catch (_: RuntimeException) { null }
+        return PreviewEnvironmentSampler.sample(
+            wallClock = System::currentTimeMillis,
+            elapsedClock = SystemClock::elapsedRealtime,
+            activeNetwork = { (cm ?: throw IllegalStateException()).activeNetwork },
+            transports = { network ->
+                cm?.getNetworkCapabilities(network)?.let { caps ->
+                    val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    // Public transport flags available on Android 29-34; do not
+                    // claim exact Wi-Fi on a platform newer than our known set.
+                    val other = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI_AWARE) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_LOWPAN) ||
+                        (Build.VERSION.SDK_INT >= 31 && caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)) ||
+                        (Build.VERSION.SDK_INT >= 34 && caps.hasTransport(NetworkCapabilities.TRANSPORT_THREAD))
+                    PreviewTransportObservation(wifi, other || Build.VERSION.SDK_INT > 34,
+                        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
+                }
+            },
+            charging = {
+                val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                when (battery?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)) {
+                    BatteryManager.BATTERY_STATUS_CHARGING, BatteryManager.BATTERY_STATUS_FULL -> ObservedTruth.YES
+                    BatteryManager.BATTERY_STATUS_DISCHARGING, BatteryManager.BATTERY_STATUS_NOT_CHARGING -> ObservedTruth.NO
+                    else -> ObservedTruth.UNKNOWN
+                }
             }
-        }catch(_:RuntimeException){ObservedTruth.UNKNOWN}
-        val charging=try{
-            val battery=context.registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            when(battery?.getIntExtra(BatteryManager.EXTRA_STATUS,BatteryManager.BATTERY_STATUS_UNKNOWN)){
-                BatteryManager.BATTERY_STATUS_CHARGING,BatteryManager.BATTERY_STATUS_FULL -> ObservedTruth.YES
-                BatteryManager.BATTERY_STATUS_DISCHARGING,BatteryManager.BATTERY_STATUS_NOT_CHARGING -> ObservedTruth.NO
-                else -> ObservedTruth.UNKNOWN
-            }
-        }catch(_:RuntimeException){ObservedTruth.UNKNOWN}
-        // No location/nearby/Wi-Fi permissions added. There is no trustworthy
-        // active SSID sample in existing app architecture; never guess/cache it.
-        return PreviewEnvironment(System.currentTimeMillis().coerceIn(0,SCHEDULE_MAX_TIME),wifi,charging,SsidObservation.Unknown)
+        )
     }
 }
 
