@@ -821,6 +821,16 @@ func (q *Queue) complete(ctx context.Context, w WorkerIdentity, id, token string
 			if e = verify(ctx, a); e != nil {
 				return Job{}, ErrForbidden
 			}
+			// Verification may consume the remainder of the lease. The queue
+			// lock still pins this job and attempt; recheck the temporal fence
+			// before publishing the receipt, and use the fresh completion time.
+			if ctx.Err() != nil {
+				return Job{}, ErrUnavailable
+			}
+			now = q.now()
+			if !now.Before(r.Job.LeaseUntil) || !now.Before(r.Job.ExpiresAt) {
+				return Job{}, ErrLeaseExpired
+			}
 		}
 		switch result.Outcome {
 		case Success:
