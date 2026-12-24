@@ -25,6 +25,14 @@ type backupVerificationResponse struct {
 	Restore          backupVerificationSlot     `json:"restore"`
 }
 
+// A private monotonic watermark belongs to one immutable scrub session.
+// An unauthenticated checkpoint clears the visible slot, not the previously
+// accepted progress. A new generation/run/target requires a new view.
+type scrubVerificationWatermark struct {
+	examined, verified, disagreement, unknown int
+	complete                                  bool
+}
+
 // One bounded in-memory snapshot per modality. A binding is immutable;
 // replacing a configured generation must create a new view. Private
 // checkpoint/key/paths are never retained in this view or exposed in HTTP.
@@ -33,6 +41,7 @@ type backupVerificationView struct {
 	scrub                  *backup.OperatorScrubSession
 	invalidated            bool
 	scrubSlot, restoreSlot backupVerificationSlot
+	scrubWatermark         scrubVerificationWatermark
 }
 
 func unknownBackupSlot(evidence, phase string) backupVerificationSlot {
@@ -62,9 +71,15 @@ func (v *backupVerificationView) publishScrub(c backup.OperatorScrubCursor, key 
 		v.scrubSlot = unknownBackupSlot("scrub_cycle", "scrub")
 		return errors.New("verification checkpoint unavailable")
 	}
-	previous := v.scrubSlot.LastObservation
-	if previous.Complete && !report.Complete || report.Examined < previous.Examined {
+	previous := v.scrubWatermark
+	if previous.complete && !report.Complete || report.Examined < previous.examined ||
+		report.Verified < previous.verified || report.Disagreement < previous.disagreement ||
+		report.Unknown < previous.unknown {
 		return errors.New("stale verification checkpoint")
+	}
+	v.scrubWatermark = scrubVerificationWatermark{
+		examined: report.Examined, verified: report.Verified,
+		disagreement: report.Disagreement, unknown: report.Unknown, complete: report.Complete,
 	}
 	v.scrubSlot = backupVerificationSlot{LastObservation: report, PublishedUnix: time.Now().UTC().Unix()}
 	return nil
