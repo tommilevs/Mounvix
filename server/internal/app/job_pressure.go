@@ -11,6 +11,7 @@ import (
 	"github.com/tommilevs/Mounvix/server/internal/pressure"
 	"github.com/tommilevs/Mounvix/server/internal/pressureobs"
 	"github.com/tommilevs/Mounvix/server/internal/sysbusy"
+	"github.com/tommilevs/Mounvix/server/internal/syscapacity"
 )
 
 // Opt-in foundation only. App.New and routing remain unchanged until real
@@ -157,6 +158,24 @@ func (m *hostMetrics) latestPressureHost() pressureobs.CPUAndMemory {
 	return pressureobs.CPUAndMemory{Snapshot: best.sample, Collected: true}
 }
 
+// latestPressureCapacity reads only the latest bounded source window. It
+// never renews its timestamp or infers authorized volume identity from rows.
+// Build checks freshness, coherent timing and independently verified target.
+func (h *hostCapacityState) latestPressureCapacity(now time.Time) pressureobs.CapacityObservation {
+	if h == nil || now.IsZero() {
+		return pressureobs.CapacityObservation{}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.startedAt.IsZero() || h.at.IsZero() || h.startedAt.After(h.at) || h.at.After(now) ||
+		!h.sample.Available || len(h.sample.Filesystems) == 0 || len(h.sample.Filesystems) > syscapacity.MaxFilesystems {
+		return pressureobs.CapacityObservation{}
+	}
+	s := h.sample
+	s.Filesystems = append([]syscapacity.Filesystem(nil), s.Filesystems...)
+	return pressureobs.CapacityObservation{Snapshot: s, ObservedAt: h.startedAt}
+}
+
 // ObserveCached accepts a coherent independent cached pressureobs input.
 // The existing panel IO throughput cache cannot prove disk-busy utilization;
 // sysbusy snapshots and verified exact mount must be supplied by a bounded
@@ -166,6 +185,22 @@ func (p *jobPressure) observeCached(m *hostMetrics, volumeID string, in pressure
 	in.Host = m.latestPressureHost()
 	return p.observe(volumeID, in)
 }
+
+// observeCachedResources explicitly sources host and capacity from existing
+// collectors. No caller override or fresh I/O. Target, disk busy and passive
+// health still need independent observations; this is not workload authority
+// and is not installed by App.New.
+func (p *jobPressure) observeCachedResources(m *hostMetrics, volumeID string, in pressureobs.Input) (pressureobs.Report, error) {
+	if p == nil || !p.enabled {
+		return pressureobs.Report{}, nil
+	}
+	in.Capacity = pressureobs.CapacityObservation{}
+	if m != nil {
+		in.Capacity = m.capacity.latestPressureCapacity(p.now())
+	}
+	return p.observeCached(m, volumeID, in)
+}
+
 func (p *jobPressure) observe(volumeID string, in pressureobs.Input) (pressureobs.Report, error) {
 	if p == nil || !p.enabled {
 		return pressureobs.Report{}, nil

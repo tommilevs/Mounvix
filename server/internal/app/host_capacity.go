@@ -16,16 +16,23 @@ import (
 const hostCapacityInterval = 1 * time.Minute
 
 type hostCapacityState struct {
-	mu      sync.Mutex
-	at      time.Time
-	sample  syscapacity.Snapshot
-	history atomic.Pointer[capacityrollup.History]
+	mu        sync.Mutex
+	at        time.Time // completion for existing panel/history
+	startedAt time.Time // conservative start for pressure only
+	sample    syscapacity.Snapshot
+	history   atomic.Pointer[capacityrollup.History]
 }
 
 func (h *hostCapacityState) record(at time.Time, s syscapacity.Snapshot) {
+	// Completion-only records are not eligible for pressure admission.
+	h.recordWindow(time.Time{}, at, s)
+}
+
+func (h *hostCapacityState) recordWindow(start, at time.Time, s syscapacity.Snapshot) {
 	if len(s.Filesystems) > syscapacity.MaxFilesystems {
 		s.Filesystems = s.Filesystems[:syscapacity.MaxFilesystems]
 		s.Partial = true
+		start = time.Time{} // impossible for the bounded collector
 	}
 	s.Filesystems = append([]syscapacity.Filesystem(nil), s.Filesystems...)
 	h.mu.Lock()
@@ -33,7 +40,12 @@ func (h *hostCapacityState) record(at time.Time, s syscapacity.Snapshot) {
 	if at.Before(h.at) {
 		return
 	}
+	// A sequential sampler cannot validly duplicate/overlap a completed window.
+	if start.IsZero() || at.IsZero() || start.After(at) || !h.at.IsZero() && (at.Equal(h.at) || start.Before(h.at)) {
+		start = time.Time{}
+	}
 	h.at = at
+	h.startedAt = start
 	h.sample = s
 }
 
@@ -69,6 +81,7 @@ func (h *hostCapacityState) runSamplerObserved(ctx context.Context, interval tim
 		case <-timer.C:
 		}
 		result := make(chan syscapacity.Snapshot, 1)
+		startedAt := time.Now() // before dispatch, never at probe completion
 		go func() { result <- collect(ctx) }()
 		select {
 		case <-ctx.Done():
@@ -78,7 +91,7 @@ func (h *hostCapacityState) runSamplerObserved(ctx context.Context, interval tim
 				return
 			}
 			at := time.Now()
-			h.record(at, sample)
+			h.recordWindow(startedAt, at, sample)
 			if observe != nil {
 				observe(at, sample)
 			}
