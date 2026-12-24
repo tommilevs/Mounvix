@@ -110,7 +110,9 @@ type Record struct {
 	Stamp stamp
 }
 type Store struct {
-	root                            *os.Root
+	root                            trashFS
+	verify                          func(context.Context) error
+	reserve                         func() error
 	opts                            Options
 	mu                              sync.Mutex
 	rootInfo, markerInfo, stageInfo os.FileInfo
@@ -161,7 +163,7 @@ func deviceMatches(info os.FileInfo, dev uint64) bool {
 	id, e := getIdentity(info)
 	return e == nil && id.Dev == dev
 }
-func syncDir(root *os.Root, name string) error {
+func syncDir(root trashFS, name string) error {
 	f, e := root.Open(name)
 	if e != nil {
 		return ErrUnavailable
@@ -177,16 +179,33 @@ func syncDir(root *os.Root, name string) error {
 // explicit initialization authorization. No automatic expiry or user data
 // deletion is performed. Unsupported platform fails before touching storage.
 func Open(ctx context.Context, root *os.Root, opts Options) (*Store, error) {
+	if root == nil || opts.VerifyMount == nil {
+		return nil, ErrInvalid
+	}
+	return openFS(ctx, root, opts, func(c context.Context) error { return opts.VerifyMount(c, root) }, nil)
+}
+
+type trashFS interface {
+	Stat(string) (os.FileInfo, error)
+	Lstat(string) (os.FileInfo, error)
+	Mkdir(string, os.FileMode) error
+	Open(string) (*os.File, error)
+	OpenFile(string, int, os.FileMode) (*os.File, error)
+	Remove(string) error
+	Rename(string, string) error
+}
+
+func openFS(ctx context.Context, root trashFS, opts Options, verify func(context.Context) error, reserve func() error) (*Store, error) {
 	if !platformSupported() {
 		return nil, ErrUnavailable
 	}
-	if ctx == nil || root == nil || opts.VerifyMount == nil || opts.Authorize == nil || !validLimits(opts.Limits) {
+	if ctx == nil || root == nil || verify == nil || opts.Authorize == nil || !validLimits(opts.Limits) {
 		return nil, ErrInvalid
 	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	if ctx.Err() != nil || opts.VerifyMount(ctx, root) != nil {
+	if ctx.Err() != nil || verify(ctx) != nil {
 		return nil, ErrUnavailable
 	}
 	if e := opts.Authorize(ctx, Access{Operation: OpInitialize}); e != nil {
@@ -215,11 +234,11 @@ func Open(ctx context.Context, root *os.Root, opts Options) (*Store, error) {
 	if e != nil || !si.IsDir() || si.Mode().Perm()&0077 != 0 || !deviceMatches(si, id.Dev) {
 		return nil, ErrUnavailable
 	}
-	return &Store{root: root, opts: opts, rootInfo: ri, markerInfo: mi, stageInfo: si, dev: id.Dev}, nil
+	return &Store{root: root, opts: opts, rootInfo: ri, markerInfo: mi, stageInfo: si, dev: id.Dev, verify: verify, reserve: reserve}, nil
 }
 
 func (s *Store) guard(ctx context.Context, a Access) error {
-	if ctx == nil || ctx.Err() != nil || s.opts.VerifyMount(ctx, s.root) != nil {
+	if ctx == nil || ctx.Err() != nil || s.verify(ctx) != nil {
 		return ErrUnavailable
 	}
 	ri, e := s.root.Stat(".")
@@ -384,6 +403,11 @@ func (s *Store) owned(owner, id string) (Record, error) {
 	return r, nil
 }
 func (s *Store) save(r Record) error {
+	if s.reserve != nil {
+		if e := s.reserve(); e != nil {
+			return e
+		}
+	}
 	if !validRecord(r, r.ID) {
 		return ErrCorrupt
 	}
@@ -537,6 +561,11 @@ func (s *Store) Move(ctx context.Context, owner, name string) (Record, error) {
 	// Reauthorize the exact discovered file size before reserving intent.
 	if e = s.guard(ctx, recordAccess(OpMove, r)); e != nil {
 		return Record{}, e
+	}
+	if s.reserve != nil {
+		if e = s.reserve(); e != nil {
+			return Record{}, e
+		}
 	}
 	if e = s.root.Mkdir(entry(id), 0700); e != nil {
 		return Record{}, ErrUnavailable
