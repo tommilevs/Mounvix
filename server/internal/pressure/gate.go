@@ -31,13 +31,33 @@ const (
 	HealthFailed
 )
 
-// Sample must represent a single fresh observation at At. WAN/VPN are passive
-// health results, never a request to change routing or start a network probe.
+// Timing identifies an actual source observation and its independent expiry.
+// A later assembly cycle may reuse an observation but must not extend its
+// expiry or count it as another recovery sample.
+type Timing struct {
+	ObservedAt, ValidUntil time.Time
+}
+
+// SampleTimes binds local readings to an exact observed target fingerprint;
+// the adapter must change Target when mount identity changes and provide a
+// zero target when unavailable. WAN and VPN have independent source timing.
+type SampleTimes struct {
+	Local, WAN, VPN Timing
+	// Host, target verification, capacity, and current disk-busy timestamps.
+	LocalSources [4]time.Time
+	Target       [32]byte
+}
+
+// Sample.At is the assembly cycle timestamp. Legacy callers without
+// IndependentTimes retain the original one-timestamp policy. WAN/VPN are
+// passive health results, never a request to change routing or start a probe.
 type Sample struct {
-	At            time.Time
-	CPU, DiskBusy Percent
-	Memory, Disk  Capacity
-	WAN, VPN      Health
+	At               time.Time
+	CPU, DiskBusy    Percent
+	Memory, Disk     Capacity
+	WAN, VPN         Health
+	IndependentTimes bool
+	Times            SampleTimes
 }
 
 // BusyLimits uses a high stop watermark and a lower recovery watermark.
@@ -116,13 +136,16 @@ type Decision struct {
 // A latch admits only after recovery samples spanning a minimum duration. A
 // bad/unknown sample closes it immediately; intermediate samples cannot open it.
 type latch struct {
-	ready  bool
-	count  uint8
-	since  time.Time
-	reason Reason
+	ready               bool
+	count               uint8
+	since               time.Time
+	reason              Reason
+	observedAt, expires time.Time
 }
 
-func (l *latch) reset(r Reason) { *l = latch{reason: r} }
+// Preserve the observation watermark across stale/unknown resets; otherwise
+// a repeated old observation could be counted again during recovery.
+func (l *latch) reset(r Reason) { at := l.observedAt; *l = latch{reason: r, observedAt: at} }
 func (l *latch) update(at time.Time, bad Reason, recovered bool, c Config) {
 	if bad != 0 {
 		l.reset(bad)
@@ -150,6 +173,75 @@ func (l *latch) update(at time.Time, bad Reason, recovered bool, c Config) {
 	}
 	l.reason = Recovering
 }
+
+// updateTimed only advances recovery on a distinct, timely source result.
+// Bad/unknown input overrides readiness immediately, including when a newer
+// assembly cycle carries the same timestamp. Replay never extends expiry.
+func (l *latch) updateTimed(now, cycle time.Time, t Timing, bad, unknown Reason, recovered bool, c Config) {
+	at := t.ObservedAt
+	deadline := t.ValidUntil
+	validAt := !at.IsZero() && !at.After(now) && !at.After(cycle)
+	if !validAt || deadline.IsZero() || deadline.Before(at) || (!l.observedAt.IsZero() && at.Before(l.observedAt)) {
+		if validAt && at.After(l.observedAt) {
+			l.observedAt = at
+		}
+		l.reset(unknown | bad)
+		return
+	}
+	cap := at.Add(c.MaxAge)
+	if deadline.After(cap) {
+		deadline = cap
+	}
+	if now.After(deadline) {
+		if at.After(l.observedAt) {
+			l.observedAt = at
+		}
+		l.reset(unknown)
+		return
+	}
+	if at.Equal(l.observedAt) {
+		if bad != 0 {
+			previous := l.expires
+			l.reset(bad)
+			if !previous.IsZero() {
+				if deadline.Before(previous) {
+					l.expires = deadline
+				} else {
+					l.expires = previous
+				}
+			}
+			return
+		}
+		// An equal observation cannot turn an unknown/expired result into healthy,
+		// even if a caller supplies a new deadline. Preserve the earlier expiry.
+		if l.expires.IsZero() {
+			return
+		}
+		if deadline.Before(l.expires) {
+			l.expires = deadline
+		}
+		if !l.ready && !recovered {
+			l.count = 0
+			l.since = time.Time{}
+			l.reason = Recovering
+		}
+		return
+	}
+	if !l.expires.IsZero() && (now.After(l.expires) || at.After(l.expires)) {
+		l.reset(unknown)
+	}
+	l.observedAt = at
+	l.update(at, bad, recovered, c)
+	l.expires = deadline
+}
+
+func (l *latch) blockedAt(now time.Time, unknown Reason) Reason {
+	if !l.expires.IsZero() && (now.After(l.expires) || now.Before(l.observedAt)) {
+		l.reset(unknown)
+	}
+	return l.blocked()
+}
+
 func (l *latch) blocked() Reason {
 	if l.ready {
 		return 0
@@ -166,6 +258,9 @@ type Gate struct {
 	now             func() time.Time
 	last            time.Time
 	local, wan, vpn latch
+	independent     bool
+	target          [32]byte
+	localSources    [4]time.Time
 	paused          bool
 	active          *Lease
 }
@@ -235,16 +330,93 @@ func (g *Gate) Observe(s Sample) bool {
 	if now.Sub(s.At) > g.config.MaxAge {
 		return false
 	}
+	// Timing-aware mode is sticky. A producer bug that falls back to the
+	// legacy assembly timestamp must not revive independently expired signals.
+	if g.independent && !s.IndependentTimes {
+		g.local.reset(Stale)
+		g.wan.reset(WANUnknown)
+		g.vpn.reset(VPNUnknown)
+		return false
+	}
+	if s.IndependentTimes && !g.independent {
+		g.independent = true
+		g.local.reset(Stale)
+		g.wan.reset(WANUnknown)
+		g.vpn.reset(VPNUnknown)
+	}
 	cpu, cr := busy(s.CPU, g.config.CPU, CPUHigh, CPUUnknown)
 	mem, mr := reserve(s.Memory, g.config.Memory, MemoryLow, MemoryUnknown)
 	disk, dr := reserve(s.Disk, g.config.Disk, DiskLow, DiskUnknown)
 	io, ir := busy(s.DiskBusy, g.config.DiskBusy, DiskBusyHigh, DiskBusyUnknown)
-	g.local.update(s.At, cpu|mem|disk|io, cr && mr && dr && ir, g.config)
 	wr, wok := health(s.WAN, WANFailed, WANUnknown)
-	g.wan.update(s.At, wr, wok, g.config)
 	vr, vok := health(s.VPN, VPNFailed, VPNUnknown)
-	g.vpn.update(s.At, vr, vok, g.config)
+	if !g.independent {
+		g.local.update(s.At, cpu|mem|disk|io, cr && mr && dr && ir, g.config)
+		g.wan.update(s.At, wr, wok, g.config)
+		g.vpn.update(s.At, vr, vok, g.config)
+		return true
+	}
+	if s.Times.Target != g.target {
+		g.local.reset(Stale)
+		g.target = s.Times.Target
+	}
+	if g.target == ([32]byte{}) {
+		disk |= DiskUnknown
+		io |= DiskBusyUnknown
+		dr = false
+		ir = false
+	}
+	g.updateLocalTimed(now, s, cpu|mem|disk|io, cr && mr && dr && ir)
+	g.wan.updateTimed(now, s.At, s.Times.WAN, wr, WANUnknown, wok, g.config)
+	g.vpn.updateTimed(now, s.At, s.Times.VPN, vr, VPNUnknown, vok, g.config)
 	return true
+}
+
+// Do not count a locally recovered sample merely because one source advanced:
+// host, target verification, capacity and busy samples must all be distinct
+// from the previously counted set. Any newly reported pressure still blocks
+// immediately, even when some other component is reused.
+func (g *Gate) updateLocalTimed(now time.Time, s Sample, bad Reason, recovered bool) {
+	t := s.Times.Local
+	var oldest time.Time
+	valid := !t.ObservedAt.IsZero()
+	complete := true
+	for i, at := range s.Times.LocalSources {
+		if at.IsZero() || at.After(s.At) || at.After(now) {
+			valid = false
+			complete = false
+			continue
+		}
+		if oldest.IsZero() || at.Before(oldest) {
+			oldest = at
+		}
+		if !g.localSources[i].IsZero() && at.Before(g.localSources[i]) {
+			valid = false
+		}
+		if !at.After(g.localSources[i]) {
+			complete = false
+		}
+	}
+	if !oldest.Equal(t.ObservedAt) {
+		valid = false
+	}
+	if !valid {
+		if bad == 0 {
+			bad = Stale
+		}
+		t = Timing{}
+	}
+	if bad != 0 || complete && valid {
+		for i, at := range s.Times.LocalSources {
+			if !at.IsZero() && !at.After(s.At) && !at.After(now) && at.After(g.localSources[i]) {
+				g.localSources[i] = at
+			}
+		}
+	} else if valid && !complete {
+		// Preserve earlier expiry and duplicate watermark in the latch.
+		t.ObservedAt = g.local.observedAt
+	}
+	g.local.updateTimed(now, s.At, t, bad, Stale, recovered && valid, g.config)
 }
 
 func (g *Gate) reasonsLocked(now time.Time, r Requirements, acquire bool) Reason {
@@ -256,12 +428,22 @@ func (g *Gate) reasonsLocked(now time.Time, r Requirements, acquire bool) Reason
 		g.wan.reset(Stale)
 		g.vpn.reset(Stale)
 	} else {
-		reasons |= g.local.blocked()
-		if r.WAN {
-			reasons |= g.wan.blocked()
-		}
-		if r.VPN {
-			reasons |= g.vpn.blocked()
+		if g.independent {
+			reasons |= g.local.blockedAt(now, Stale)
+			if r.WAN {
+				reasons |= g.wan.blockedAt(now, WANUnknown)
+			}
+			if r.VPN {
+				reasons |= g.vpn.blockedAt(now, VPNUnknown)
+			}
+		} else {
+			reasons |= g.local.blocked()
+			if r.WAN {
+				reasons |= g.wan.blocked()
+			}
+			if r.VPN {
+				reasons |= g.vpn.blocked()
+			}
 		}
 	}
 	if g.paused {
