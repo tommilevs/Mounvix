@@ -113,14 +113,19 @@ start() {
     [ -x "$BIN" ] || { echo "$BIN not executable"; return 1; }
     [ -z "$(server_pids)" ] || { echo alive; return 0; }
     if ! mkdir "$LOCK" 2>/dev/null; then
-        owner=$(cat "$LOCK/supervisor" 2>/dev/null)
-        if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
-            echo alive
-            return 0
-        fi
-        # A concurrent start can own the directory before recording its PID.
-        if [ ! -f "$LOCK/supervisor" ]; then
+        # A concurrent start can own mkdir before recording its PID.
+        # A failed/empty read never proves a stale owner, even if the file
+        # appears immediately afterward. Do not mix separate observations.
+        owner=$(cat "$LOCK/supervisor" 2>/dev/null) || {
             echo 'start already in progress'
+            return 0
+        }
+        case "$owner" in
+            '') echo 'start already in progress'; return 0 ;;
+            0|*[!0-9]*) echo 'supervisor identity unavailable; refusing start' >&2; return 1 ;;
+        esac
+        if kill -0 "$owner" 2>/dev/null || [ -d "$PROC_ROOT/$owner" ]; then
+            echo alive
             return 0
         fi
         rm -f "$LOCK/supervisor" "$LOCK/stopping"

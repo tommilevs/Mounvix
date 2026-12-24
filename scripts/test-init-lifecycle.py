@@ -122,6 +122,83 @@ class Lifecycle(unittest.TestCase):
         self.wait_count(0)
         self.assertFalse(lock.exists())
 
+    def test_start_does_not_reap_lock_published_after_failed_owner_read(self):
+        # Force the exact interleaving: first start owns mkdir but has not
+        # published its supervisor; second start's cat observes no owner.
+        # Publish the live owner before allowing that failed read to return.
+        import shutil
+        lock = self.root/'pid.lock'
+        marker = self.root/'mkdir-won'
+        read = self.root/'owner-read-missing'
+        publish = self.root/'publish-owner'
+        resume = self.root/'resume-loser'
+        self.env.update(FIX_LOCK=str(lock), FIX_MKDIR_WON=str(marker),
+                        FIX_READ=str(read), FIX_PUBLISH=str(publish),
+                        FIX_RESUME=str(resume), REAL_MKDIR=shutil.which('mkdir'),
+                        REAL_CAT=shutil.which('cat'))
+        def wrapper(name, body):
+            path = self.root/'tools'/name
+            path.unlink()
+            path.write_text('#!/bin/sh\n' + body)
+            path.chmod(0o700)
+        wrapper('mkdir', """if [ "$1" = "$FIX_LOCK" ] && "$REAL_MKDIR" "$@"; then
+    if [ ! -f "$FIX_MKDIR_WON" ]; then
+        : > "$FIX_MKDIR_WON"
+        i=0
+        while [ ! -f "$FIX_PUBLISH" ] && [ "$i" -lt 100 ]; do
+            sleep .05; i=$((i + 1))
+        done
+        [ -f "$FIX_PUBLISH" ] || exit 1
+    fi
+    exit 0
+fi
+exit 1
+""")
+        wrapper('cat', """if [ "$1" = "$FIX_LOCK/supervisor" ] && [ ! -e "$1" ]; then
+    : > "$FIX_READ"
+    i=0
+    while [ ! -f "$FIX_RESUME" ] && [ "$i" -lt 100 ]; do
+        sleep .05; i=$((i + 1))
+    done
+    exit 1
+fi
+exec "$REAL_CAT" "$@"\n""")
+        def wait_file(path):
+            until = time.monotonic() + 5
+            while time.monotonic() < until:
+                if path.exists():
+                    return
+                time.sleep(.02)
+            self.fail(f'fixture did not reach {path.name}')
+        def launch():
+            return subprocess.Popen(['/bin/sh', str(self.script), 'start'],
+                                    env=self.env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        first = launch()
+        loser = None
+        try:
+            wait_file(marker)
+            loser = launch()
+            wait_file(read)
+            publish.touch()
+            self.assertEqual(first.wait(timeout=10), 0)
+            wait_file(lock/'supervisor')
+            self.wait_count(1)
+            original = self.pids()
+            resume.touch()
+            self.assertEqual(loser.wait(timeout=10), 0)
+            time.sleep(.2)
+            self.assertEqual(self.pids(), original, 'concurrent start reaped live lock')
+            self.assertEqual(self.run_init('stop').returncode, 0)
+            self.wait_count(0)
+        finally:
+            publish.touch()
+            resume.touch()
+            for process in (first, loser):
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=2)
+
     def test_parallel_start_creates_only_one_server(self):
         processes = [subprocess.Popen(['/bin/sh', str(self.script), 'start'],
                      env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
