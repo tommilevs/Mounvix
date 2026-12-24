@@ -66,7 +66,7 @@ func TestGuardedDAVDefaultDenyWriterRoutesAndPrimitives(t *testing.T) {
 	if e := os.WriteFile(target, []byte("preserve"), 0600); e != nil {
 		t.Fatal(e)
 	}
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -157,7 +157,7 @@ func TestGuardedDAVDefaultDenyWriterRoutesAndPrimitives(t *testing.T) {
 func TestGuardedDAVDedicatedClaimLifetimeBusyAndStale(t *testing.T) {
 	cfg, p, _ := guardedFixtureConfig(t)
 	seedTestAdmin(t, cfg.DataDir)
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -230,7 +230,7 @@ func TestGuardedDAVDedicatedClaimLifetimeBusyAndStale(t *testing.T) {
 func TestGuardedDAVWriterCloseUncertaintyAndBoundedPut(t *testing.T) {
 	cfg, p, _ := guardedFixtureConfig(t)
 	seedTestAdmin(t, cfg.DataDir)
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}

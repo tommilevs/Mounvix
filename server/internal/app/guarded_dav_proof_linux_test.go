@@ -232,7 +232,7 @@ func TestGuardedDAVProofActualAppUnmountedAndACL(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(volume, volumeguard.MarkerName), []byte(cfg.Roots[0].VolumeGuard.Marker), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a, err := New(cfg, p)
+	a, err := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestGuardedRealMountDAVProof(t *testing.T) {
 		t.Fatal(err)
 	}
 	seedTestAdmin(t, cfg.DataDir)
-	a, err := New(cfg, p)
+	a, err := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if err != nil {
 		t.Fatal(err)
 	}

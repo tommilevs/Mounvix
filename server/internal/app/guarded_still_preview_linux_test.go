@@ -36,7 +36,7 @@ func stillFixtureApp(t *testing.T) (*App, Root, string, guardedStillOpen, string
 	if e := os.WriteFile(filepath.Join(volume, volumeguard.MarkerName), []byte(cfg.Roots[0].VolumeGuard.Marker), 0600); e != nil {
 		t.Fatal(e)
 	}
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}

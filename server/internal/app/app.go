@@ -115,6 +115,26 @@ func (a *App) setPackageCatalogVerified(verified bool) {
 }
 
 func New(cfg Config, cfgPath string) (*App, error) {
+	if err := validateVolumeGuardConfig(cfg, cfgPath); err != nil {
+		return nil, err
+	}
+	if guardedRootsPresent(cfg.Roots) {
+		if err := verifyGuardedStartupPhysical(cfg, cfgPath); err != nil {
+			return nil, err
+		}
+		// No real lifetime startup namespace provider is installed. A successful
+		// one-time physical check cannot protect ambient state paths from later
+		// swaps. Refuse before NewStore/any state writes, even on a mounted disk.
+		return nil, ErrGuardedStartupAuthorityUnavailable
+	}
+	return newAppAfterStartupAdmission(cfg, cfgPath)
+}
+
+// Post-admission constructor. Production New only reaches this for normal
+// unguarded mode until a genuine guarded lifetime authority exists. Tests
+// explicitly model already-admitted guarded request behavior in fixtures;
+// do not expose this as a bypass or configuration option.
+func newAppAfterStartupAdmission(cfg Config, cfgPath string) (*App, error) {
 	guarded := guardedRootsPresent(cfg.Roots)
 	if err := validateVolumeGuardConfig(cfg, cfgPath); err != nil {
 		return nil, err

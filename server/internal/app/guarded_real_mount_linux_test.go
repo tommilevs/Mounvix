@@ -199,7 +199,7 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	// A copied marker alone must not make an unmounted directory available.
 	writeMarker(identity.Marker)
 	seedTestAdmin(t, cfg.DataDir)
-	a, err := New(cfg, cfgPath)
+	a, err := newAdmittedGuardedFixtureApp(t, cfg, cfgPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,6 +295,51 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	}
 	assertUnavailable()
 	writeMarker(identity.Marker)
+	// Separate actual startup admission fixture: mounted UUID+marker with
+	// independent private state passes the read-only physical snapshot, but
+	// ordinary production New still refuses absent a real lifetime authority.
+	startupCfg := cfg
+	startupCfg.DataDir = filepath.Join(t.TempDir(), "not-created")
+	startupPath := filepath.Join(t.TempDir(), "existing.json")
+	if e := SaveConfig(startupPath, startupCfg); e != nil {
+		t.Fatal(e)
+	}
+	if e := verifyGuardedStartupPhysical(startupCfg, startupPath); e != nil {
+		t.Fatalf("physical startup preflight: %v", e)
+	}
+	if started, e := New(startupCfg, startupPath); !errors.Is(e, ErrGuardedStartupAuthorityUnavailable) {
+		if started != nil {
+			started.Close()
+		}
+		t.Fatalf("guarded startup authority missing: %v", e)
+	}
+	if _, e := os.Stat(startupCfg.DataDir); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("failed authority admission created state")
+	}
+	// A child bind mount inside an otherwise unrelated private state root
+	// aliases the actual guarded filesystem. Reject it before state creation.
+	startupCfg.DataDir = t.TempDir()
+	nestedState := filepath.Join(startupCfg.DataDir, "nested-state")
+	if e := os.Mkdir(nestedState, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := SaveConfig(startupPath, startupCfg); e != nil {
+		t.Fatal(e)
+	}
+	unbindState := mountFixture(t, []string{"--bind", volume}, nestedState)
+	if e := verifyGuardedStartupPhysical(startupCfg, startupPath); !errors.Is(e, ErrGuardedStartupPhysicalUnavailable) {
+		t.Fatalf("nested state mount alias admitted: %v", e)
+	}
+	if started, e := New(startupCfg, startupPath); !errors.Is(e, ErrGuardedStartupPhysicalUnavailable) {
+		if started != nil {
+			started.Close()
+		}
+		t.Fatalf("nested state startup admitted: %v", e)
+	}
+	unbindState(false)
+	if names, e := os.ReadDir(startupCfg.DataDir); e != nil || len(names) != 1 || names[0].Name() != "nested-state" {
+		t.Fatal("failed alias admission wrote app state")
+	}
 	if status, _ := request("PROPFIND", "", ""); status != http.StatusMultiStatus {
 		t.Fatalf("mounted PROPFIND=%d, want 207", status)
 	}

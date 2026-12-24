@@ -21,9 +21,17 @@ func main() {
 	configPath := flag.String("config", "", "path to config.json (default <data>/config.json)")
 	dataDir := flag.String("data", "", "data dir override")
 	addr := flag.String("addr", "", "listen address (default :<config.port>)")
+	guardedRequired := flag.Bool("guarded-required", false, "require an existing guarded configuration; never bootstrap a missing config")
 	flag.Parse()
 
-	cfg, cfgPath, err := app.LoadConfig(*configPath)
+	var cfg app.Config
+	var cfgPath string
+	var err error
+	if *guardedRequired {
+		cfg, cfgPath, err = app.LoadExistingGuardedConfig(*configPath)
+	} else {
+		cfg, cfgPath, err = app.LoadConfig(*configPath)
+	}
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
