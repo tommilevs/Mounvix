@@ -80,7 +80,26 @@ func (a *App) createUserShare(rootName, relPath, by string, ttl time.Duration, p
 		return nil, errShareForbidden
 	}
 	if root.VolumeGuard != nil {
-		return nil, errGuardedPathUnavailable
+		if allowUpload {
+			return nil, errGuardedPathUnavailable
+		}
+		rel, err := guardedShareRelative(relPath)
+		if err != nil {
+			return nil, err
+		}
+		pinned, err := a.openGuardedShareVolume(root)
+		if err != nil {
+			return nil, errGuardedPathUnavailable
+		}
+		defer pinned.Close()
+		info, err := pinned.Stat(rel)
+		if err != nil {
+			return nil, errGuardedPathUnavailable
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil, errGuardedPathUnavailable
+		}
+		return a.shares.Create(rootName, rel, by, ttl, password, false)
 	}
 	full, err := safeJoin(root.Path, relPath)
 	if err != nil {
@@ -142,7 +161,7 @@ func (a *App) handleSharesPage(w http.ResponseWriter, r *http.Request) {
 	cfg := a.configSnapshot()
 	roots := make([]Root, 0)
 	for _, root := range cfg.Roots {
-		if root.VolumeGuard == nil && a.sharePermitted(u, root, false) {
+		if a.sharePermitted(u, root, false) {
 			roots = append(roots, root)
 		}
 	}
@@ -274,10 +293,6 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if root.VolumeGuard != nil {
-		http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
-		return
-	}
 	if s.PasswordHash != "" && !a.shares.CheckCookie(token, cookieValue(r, a.shares.CookieName(token))) {
 		if r.Method == http.MethodPost {
 			_ = r.ParseForm()
@@ -293,6 +308,10 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.renderSharePassword(w, token, "", http.StatusOK)
+		return
+	}
+	if root.VolumeGuard != nil {
+		a.serveGuardedPublicShare(w, r, s, root)
 		return
 	}
 	base, err := safeJoin(root.Path, s.Path)

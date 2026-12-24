@@ -250,7 +250,18 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 		}
 		return resp.StatusCode, string(body), resp.Header
 	}
+	var fileShareToken string
 	assertUnavailable := func() {
+		if fileShareToken != "" {
+			res, err := client.Get(server.URL + "/s/" + fileShareToken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if res.StatusCode != http.StatusServiceUnavailable {
+				t.Fatalf("unmounted guarded share=%d", res.StatusCode)
+			}
+		}
 		if code, _, _ := fileRequest(session, "keep.txt", ""); code != http.StatusServiceUnavailable {
 			t.Fatalf("unavailable guarded file stream=%d", code)
 		}
@@ -307,6 +318,33 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	}
 	if code, _, _ := fileRequest(a.store.CreateSession("guarded-file-reader"), "docs/a", ""); code != http.StatusForbidden {
 		t.Fatalf("guarded ACL=%d", code)
+	}
+	fileShare, err := a.createUserShare("share", "docs/a", "admin", time.Hour, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileShareToken = fileShare.Token
+	folderShare, err := a.createUserShare("share", "docs", "admin", time.Hour, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.createUserShare("share", "docs", "admin", time.Hour, "", true); err == nil {
+		t.Fatal("guarded upload share accepted")
+	}
+	for _, tc := range []struct {
+		url      string
+		want     int
+		contains string
+	}{{"/s/" + fileShare.Token, 200, "disk content"}, {"/s/" + folderShare.Token, 200, "?path=a"}, {"/s/" + folderShare.Token + "?path=a", 200, "disk content"}, {"/s/" + folderShare.Token + "?path=../.mounvix-volume-id", 403, ""}} {
+		res, err := client.Get(server.URL + tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != tc.want || !strings.Contains(string(body), tc.contains) {
+			t.Fatalf("guarded public share status=%d want %d", res.StatusCode, tc.want)
+		}
 	}
 	// Real handler refuses unbounded depths and COPY before traversal.
 	for _, tc := range []struct{ method, depth string }{{"PROPFIND", "infinity"}, {"PROPFIND", ""}, {"COPY", "0"}} {
