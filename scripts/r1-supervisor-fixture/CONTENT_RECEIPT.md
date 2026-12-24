@@ -25,8 +25,9 @@ The ReceiptPlan validates expected filenames/modes/digests and the exact
 captured identities; it does not verify a hypervisor plan signature or derive
 those JSON bytes from the plan hash. Baseline capture must be independent
 before launching a child. The existing GuestReadSpec contains Capture and
-ContentReceipt, so this adapter is **final only**; a separate prelaunch
-baseline admission implementation is still required. Never fabricate baseline
+ContentReceipt, so this adapter is **final only**. See BASELINE_RECEIPT.md for the
+separate typed prelaunch baseline contract; its actual live reader and
+independent evidence producer remain required. Never fabricate baseline
 hashes, a hold generation or an independent observation.
 
 Each slow window is bounded to 180 seconds, 1MiB raw reads at exact offsets,
