@@ -49,7 +49,7 @@ data class WebDavServer(
 
 /**
  * WebDAV-источник: листинг (PROPFIND Depth:1), stat (Depth:0), MKCOL/PUT/DELETE/COPY/MOVE,
- * скачивание (GET). Basic auth; опционально доверяет самоподписанным сертификатам.
+ * скачивание (GET). Basic auth; trustAll отключает проверку сертификата и имени HTTPS-сервера.
  */
 class WebDavStorageSource(private val server: WebDavServer) : StorageSource {
 

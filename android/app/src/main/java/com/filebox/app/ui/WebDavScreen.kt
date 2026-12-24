@@ -183,10 +183,10 @@ fun WebDavScreen(
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = trust, onCheckedChange = { trust = it })
-                Text("Принимать самоподписанный сертификат")
+                Text(WebDavTrustChoicePresentation.label)
             }
             Text(
-                "По умолчанию сертификат проверяется. Включайте обход проверки только для доверенного сервера в контролируемой сети.",
+                WebDavTrustChoicePresentation.warning(trust),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
