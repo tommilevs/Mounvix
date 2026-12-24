@@ -23,6 +23,7 @@ const (
 	Saved
 	Failed
 	Blocked
+	Busy
 )
 
 func (s State) MarshalJSON() ([]byte, error) {
@@ -41,6 +42,8 @@ func (s State) MarshalJSON() ([]byte, error) {
 		return []byte(`"failed"`), nil
 	case Blocked:
 		return []byte(`"blocked"`), nil
+	case Busy:
+		return []byte(`"busy"`), nil
 	default:
 		return nil, errors.New("invalid diagnostic state")
 	}
@@ -113,13 +116,14 @@ type Checkpoints struct {
 	Capacity State `json:"capacity"`
 }
 type Snapshot struct {
-	HTTP        HTTP        `json:"http"`
-	Diagnostics Diagnostics `json:"diagnostic_code_counts"`
-	Host        Host        `json:"host"`
-	Capacity    Capacity    `json:"local_capacity"`
-	Disk        IO          `json:"disk_io"`
-	Network     IO          `json:"network_io"`
-	Checkpoints Checkpoints `json:"checkpoint_state"`
+	Jobs        JobDiagnostics `json:"job_diagnostics"`
+	HTTP        HTTP           `json:"http"`
+	Diagnostics Diagnostics    `json:"diagnostic_code_counts"`
+	Host        Host           `json:"host"`
+	Capacity    Capacity       `json:"local_capacity"`
+	Disk        IO             `json:"disk_io"`
+	Network     IO             `json:"network_io"`
+	Checkpoints Checkpoints    `json:"checkpoint_state"`
 }
 
 // Encode completes entirely before the HTTP response is started. Fixed
