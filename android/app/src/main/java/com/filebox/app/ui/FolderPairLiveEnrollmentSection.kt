@@ -297,6 +297,10 @@ private fun SavedPairPreviewHealth(health: PreviewPairHealth) {
         is PreviewPairHealth.Recorded -> {
             Text(if (health.registrationActive) "В записи регистрация активна (не статус фоновой задачи)."
                 else "В записи регистрация неактивна (не статус фоновой задачи).")
+            Text("Сохранённые условия (не проверка текущего окружения):", style = MaterialTheme.typography.bodySmall)
+            for (line in previewConstraintLines(health.constraints)) {
+                Text(line, style = MaterialTheme.typography.bodySmall)
+            }
             Text("Состояние журнала на: " + Instant.ofEpochMilli(health.snapshotAtMs), style = MaterialTheme.typography.bodySmall)
             Text("Последний завершённый предпросмотр: " +
                 (health.lastCompletedAtMs?.let { Instant.ofEpochMilli(it).toString() } ?: "нет записи"),

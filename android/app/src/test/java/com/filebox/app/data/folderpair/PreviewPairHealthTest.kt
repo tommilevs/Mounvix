@@ -1,5 +1,6 @@
 package com.mounvix.app.data.folderpair
 
+import com.mounvix.app.ui.previewConstraintLines
 import org.junit.Assert.*
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -76,6 +77,37 @@ class PreviewPairHealthTest {
         val fabricated=state.copy(updatedAtMs=1001,lastAttemptAtMs=1000,lastCompletedPreviewAtMs=1001)
         assertEquals(PreviewPairHealth.Unavailable,read(ScheduleLoad.Saved(fabricated)))
     }
+    @Test fun exactPolicySummaryUsesEffectiveWifiAndOnlyNetworkCount() {
+        fun get(p:FolderPairPreviewSchedulePolicy,active:Boolean=true):PreviewPairHealth.Recorded {
+            val r=reg.copy(spec=PreviewWorkPolicySpec.from(p),active=active)
+            return PreviewPairHealthReader.read(profile,config,{profile},{LiveConfigRead.Saved(config)},
+                {PreviewRegistrationRead.Saved(r)},{ScheduleLoad.Saved(PreviewScheduleLifecycle.initialize(p,1000))})
+                as PreviewPairHealth.Recorded
+        }
+        val original=get(policy)
+        assertTrue(original.constraints.wifiRequired);assertFalse(original.constraints.chargingRequired)
+        assertEquals(0,original.constraints.allowedSsidCount);assertNull(original.constraints.utcWindow)
+        val allOpen=FolderPairPreviewSchedulePolicy(config.identity,config.direction,FolderPairRuleSettings.create(config.identity),
+            enabled=true,requireWifi=false)
+        assertFalse(get(allOpen).constraints.wifiRequired)
+        val fingerprints=setOf(SsidFingerprint("a".repeat(64)),SsidFingerprint("b".repeat(64)))
+        val window=PreviewUtcWindow(65,0,1440)
+        val constrained=FolderPairPreviewSchedulePolicy(config.identity,config.direction,FolderPairRuleSettings.create(config.identity),
+            enabled=true,requireWifi=false,requireCharging=true,allowedSsids=fingerprints,utcWindow=window)
+        val result=get(constrained,active=false)
+        assertFalse(result.registrationActive)
+        assertTrue(result.constraints.wifiRequired) // allowlist also requires Wi-Fi
+        assertTrue(result.constraints.chargingRequired)
+        assertEquals(2,result.constraints.allowedSsidCount)
+        assertEquals(window,result.constraints.utcWindow)
+        val lines=previewConstraintLines(result.constraints)
+        assertFalse(fingerprints.any { it.sha256 in lines.joinToString(" ") })
+        assertTrue(lines.any { "00:00" in it && "24:00" in it && "UTC" in it })
+        assertTrue(lines.any { "Пн, Вс" in it })
+        assertTrue(lines.any { "SSID: 2" in it })
+        assertTrue(previewConstraintLines(original.constraints).any { "окно UTC не задано" in it })
+    }
+
     companion object {
         private val pin by lazy { Base64.getEncoder().encodeToString(KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair().public.encoded) }
     }

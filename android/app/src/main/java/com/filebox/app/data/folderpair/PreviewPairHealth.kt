@@ -14,9 +14,20 @@ internal sealed interface PreviewPairHealth {
         val unfinishedCheckpoint: Boolean,
         val retainedEntries: Int,
         val droppedEntries: Long,
-        val recent: List<PreviewHealthEvent>
+        val recent: List<PreviewHealthEvent>,
+        val constraints: PreviewHealthConstraints
     ) : PreviewPairHealth
 }
+
+/** Minimal policy projection, without SSID names or fingerprints. Wi-Fi
+ * requirement reflects the actual evaluator, including a nonempty allowlist.
+ */
+internal data class PreviewHealthConstraints(
+    val wifiRequired: Boolean,
+    val chargingRequired: Boolean,
+    val allowedSsidCount: Int,
+    val utcWindow: PreviewUtcWindow?
+)
 
 internal data class PreviewHealthEvent(
     val outcome: PreviewHistoryOutcome,
@@ -67,7 +78,11 @@ internal object PreviewPairHealthReader {
                         state.active != null, state.history.size, state.droppedHistoryEntries,
                         state.history.takeLast(RECENT_LIMIT).asReversed().map {
                             PreviewHealthEvent(it.outcome, it.endedAtMs, it.rowsObserved, it.skipReason)
-                        }
+                        },
+                        PreviewHealthConstraints(
+                            policy.requireWifi || policy.allowedSsids.isNotEmpty(),
+                            policy.requireCharging, policy.allowedSsids.size, policy.utcWindow
+                        )
                     )
                 }
             }
