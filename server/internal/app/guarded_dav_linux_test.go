@@ -184,3 +184,35 @@ func TestGuardedDAVDirectoryLimit(t *testing.T) {
 		t.Fatalf("unbounded listing accepted: %v", err)
 	}
 }
+
+func TestGuardedPropfindBufferedVisibleListing(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, volumeguard.MarkerName), []byte("marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "visible.txt"), []byte("data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rootFile, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := volumeguard.PinDirectory(rootFile, "marker")
+	if err != nil {
+		rootFile.Close()
+		t.Fatal(err)
+	}
+	defer root.Close()
+	fs, err := newGuardedWebDAVFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &webdav.Handler{Prefix: "/dav", FileSystem: fs, LockSystem: webdav.NewMemLS()}
+	req := httptest.NewRequest("PROPFIND", "/dav/", nil)
+	req.Header.Set("Depth", "1")
+	rr := httptest.NewRecorder()
+	serveGuardedPropfind(rr, req, h, fs)
+	if rr.Code != http.StatusMultiStatus || !strings.Contains(rr.Body.String(), "visible.txt") || strings.Contains(rr.Body.String(), volumeguard.MarkerName) {
+		t.Fatalf("guarded buffered PROPFIND=%d %s", rr.Code, rr.Body.String())
+	}
+}

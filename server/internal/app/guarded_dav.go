@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 	"golang.org/x/net/webdav"
@@ -12,7 +13,29 @@ import (
 
 // The mount guard verifies and pins the same marker and directory descriptors.
 // All operations delegate to the Linux descriptor-based volume API.
-type guardedWebDAVFS struct{ root *volumeguard.PinnedRoot }
+type guardedWebDAVFS struct {
+	root  *volumeguard.PinnedRoot
+	state *guardedListingState
+}
+
+type guardedListingState struct {
+	failed, limited atomic.Bool
+}
+
+func (fs guardedWebDAVFS) recordListingError(err error) {
+	if fs.state == nil || err == nil {
+		return
+	}
+	if errors.Is(err, errGuardedDirLimit) {
+		fs.state.limited.Store(true)
+		return
+	}
+	// Expected hidden reserved entries, genuine missing entries, and EOF
+	// are not incomplete/error listings. An I/O or mount error is.
+	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, os.ErrPermission) && !errors.Is(err, io.EOF) {
+		fs.state.failed.Store(true)
+	}
+}
 
 var _ webdav.FileSystem = guardedWebDAVFS{}
 
@@ -20,7 +43,7 @@ func newGuardedWebDAVFS(root *volumeguard.PinnedRoot) (guardedWebDAVFS, error) {
 	if root == nil || root.VerifyMarker() != nil {
 		return guardedWebDAVFS{}, volumeguard.ErrUnavailable
 	}
-	return guardedWebDAVFS{root: root}, nil
+	return guardedWebDAVFS{root: root, state: &guardedListingState{}}, nil
 }
 
 func (fs guardedWebDAVFS) Mkdir(ctx context.Context, name string, perm os.FileMode) error {
@@ -33,13 +56,16 @@ func (fs guardedWebDAVFS) Stat(ctx context.Context, name string) (os.FileInfo, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return fs.root.Stat(name)
+	info, err := fs.root.Stat(name)
+	fs.recordListingError(err)
+	return info, err
 }
 func (fs guardedWebDAVFS) OpenFile(ctx context.Context, name string, flag int, perm os.FileMode) (webdav.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	f, err := fs.root.OpenFile(name, flag, perm)
+	fs.recordListingError(err)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +96,8 @@ type guardedWebDAVFile struct {
 	scanned int
 }
 
-func (f *guardedWebDAVFile) Readdir(count int) ([]os.FileInfo, error) {
+func (f *guardedWebDAVFile) Readdir(count int) (infos []os.FileInfo, err error) {
+	defer func() { f.fs.recordListingError(err) }()
 	if count > maxGuardedDirEntries {
 		return nil, errGuardedDirLimit
 	}

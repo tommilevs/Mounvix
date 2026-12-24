@@ -64,6 +64,10 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 		files = guarded
 	}
 	h := &webdav.Handler{Prefix: "/dav/" + name, FileSystem: files, LockSystem: a.locks}
+	if fs, ok := files.(guardedWebDAVFS); ok && r.Method == "PROPFIND" {
+		serveGuardedPropfind(w, r, h, fs)
+		return
+	}
 	if r.Method != http.MethodPut {
 		h.ServeHTTP(w, r)
 		return
