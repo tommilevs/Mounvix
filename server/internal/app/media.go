@@ -1,6 +1,7 @@
 package app
 
 import (
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +23,7 @@ type mediaEntry struct {
 }
 
 type mediaView struct {
-	CSRF string
+	CSRF    string
 	Title   string
 	Lang    string
 	User    *User
@@ -54,6 +55,10 @@ func (a *App) resolveUserPath(w http.ResponseWriter, r *http.Request, u *User) (
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return "", Root{}, "", false
 	}
+	if root.VolumeGuard != nil {
+		http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
+		return "", Root{}, "", false
+	}
 	full, err := safeJoin(root.Path, path)
 	if err != nil {
 		http.Error(w, "forbidden", http.StatusForbidden)
@@ -78,6 +83,10 @@ func (a *App) handleThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	u, ok := a.mediaAuth(w, r)
 	if !ok {
+		return
+	}
+	if root, found := a.findRoot(r.URL.Query().Get("root")); found && root.VolumeGuard != nil {
+		a.serveGuardedStillPreview(w, r, root, a.openGuardedStillVolume)
 		return
 	}
 	rootName, _, full, ok := a.resolveUserPath(w, r, u)
@@ -128,6 +137,18 @@ func (a *App) handleFileStream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if root, found := a.findRoot(r.URL.Query().Get("root")); found && root.VolumeGuard != nil {
+		a.serveGuardedMediaFile(w, r, u, root)
+		return
+	}
+	// The legacy resolver trims whitespace. Do not silently serve another
+	// object when an ordinary-file query names a whitespace-bearing path.
+	// Exact WebDAV filename handling remains unchanged.
+	rel := r.URL.Query().Get("path")
+	if strings.TrimSpace(rel) != rel {
+		http.Error(w, "ambiguous file path", http.StatusBadRequest)
+		return
+	}
 	_, _, full, ok := a.resolveUserPath(w, r, u)
 	if !ok {
 		return
@@ -143,10 +164,22 @@ func (a *App) handleFileStream(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if ct := mimeByExt(full); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	name := filepath.Base(full)
+	ct := mimeByExt(name)
+	// Preserve the established explicit preview types (including PDF), but
+	// never let ServeContent sniff arbitrary uploaded HTML/SVG or unknown
+	// bytes into active same-origin content.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if ct == "" {
+		ct = "application/octet-stream"
+		d := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+		if d == "" || strings.ContainsAny(d, "\r\n") {
+			d = "attachment"
+		}
+		w.Header().Set("Content-Disposition", d)
 	}
-	http.ServeContent(w, r, filepath.Base(full), st.ModTime(), f)
+	w.Header().Set("Content-Type", ct)
+	http.ServeContent(w, r, name, st.ModTime(), f)
 }
 
 func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +197,39 @@ func (a *App) handleMediaPage(w http.ResponseWriter, r *http.Request) {
 	v.Root = rootName
 	v.Path = strings.TrimSpace(r.URL.Query().Get("path"))
 	if root, ok := a.findRoot(rootName); ok {
-		if full, err := safeJoin(root.Path, v.Path); err == nil && !a.isAppDataPath(full) {
+		if a.userPerm(u, rootName) == "" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if root.VolumeGuard != nil {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead {
+				w.Header().Set("Allow", "GET, HEAD")
+				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+				return
+			}
+			v.Path = r.URL.Query().Get("path")
+			entries, e := a.guardedStillEntries(r, root, v.Path, a.openGuardedStillVolume)
+			if e != nil {
+				guardedGalleryFailure(w, e)
+				return
+			}
+			freshUser, ok := a.cookieUser(r)
+			if !ok || a.userPerm(freshUser, root.Name) == "" {
+				guardedGalleryFailure(w, os.ErrPermission)
+				return
+			}
+			v.User = freshUser
+			v.Entries = entries
+			// Do not expose paths of other ACL-restricted guarded roots in the form.
+			v.Cfg.Roots = make([]Root, 0, len(cfg.Roots))
+			for _, candidate := range cfg.Roots {
+				if a.userPerm(freshUser, candidate.Name) != "" {
+					v.Cfg.Roots = append(v.Cfg.Roots, candidate)
+				}
+			}
+			w.Header().Set("Cache-Control", "private, no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+		} else if full, err := safeJoin(root.Path, v.Path); err == nil && !a.isAppDataPath(full) {
 			if entries, err := os.ReadDir(full); err == nil {
 				for _, e := range entries {
 					if e.IsDir() {

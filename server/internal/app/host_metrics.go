@@ -158,6 +158,19 @@ func hostLine(points []hostPlotPoint) string {
 	return line.String()
 }
 
+// Select the newest recorded observation before checking wall-clock freshness.
+// A later sample (even an unsuccessful one) must not make an older gauge
+// appear current when the clock moves backwards. The ring is never mutated.
+func newestRecordedHostMinute(minutes *[hostHistoryMinutes]hostMetricMinute) hostMetricMinute {
+	var latest hostMetricMinute
+	for _, p := range minutes {
+		if p.recorded && (!latest.recorded || p.minute > latest.minute) {
+			latest = p
+		}
+	}
+	return latest
+}
+
 func (m *hostMetrics) snapshot(now time.Time) hostMetricView {
 	m.mu.Lock()
 	minutes := m.minutes
@@ -165,7 +178,7 @@ func (m *hostMetrics) snapshot(now time.Time) hostMetricView {
 	v := hostMetricView{State: "host_waiting", CPU: "—", Memory: "—", Load: "—", At: "—"}
 	last := now.Unix() / 60
 	first := last - hostHistoryMinutes + 1
-	latest := hostMetricMinute{}
+	latest := newestRecordedHostMinute(&minutes)
 	var cpu, mem []hostPlotPoint
 	flush := func() {
 		if len(cpu) > 1 {
@@ -181,8 +194,7 @@ func (m *hostMetrics) snapshot(now time.Time) hostMetricView {
 			flush()
 			continue
 		}
-		latest = p
-		if !p.valid {
+		if !p.valid || p.sample.SampledAt.After(now) {
 			flush()
 			continue
 		}
@@ -196,18 +208,22 @@ func (m *hostMetrics) snapshot(now time.Time) hostMetricView {
 		v.MemoryPoints = append(v.MemoryPoints, r)
 	}
 	flush()
-	if !latest.recorded {
+	if !latest.recorded || latest.minute < first {
 		return v
 	}
-	if last-latest.minute > 1 {
+	if latest.minute > last || last-latest.minute > 1 {
 		v.State = "host_stale"
 		return v
 	}
-	if !latest.valid {
+	if !latest.valid || !hostSampleOK(latest.sample) {
 		v.State = "host_unavailable"
 		return v
 	}
 	s := latest.sample
+	if now.Before(s.SampledAt) || now.Sub(s.SampledAt) > 2*hostSampleInterval {
+		v.State = "host_stale"
+		return v
+	}
 	v.State = "host_available"
 	v.At = s.SampledAt.Format("2006-01-02 15:04:05 UTC")
 	v.CPU = fmt.Sprintf("%.1f%%", s.CPUPercent)

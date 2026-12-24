@@ -4,3 +4,6 @@
 
 *.bat  text eol=crlf
 *.cmd  text eol=crlf
+
+# Preserve exact upstream JSR305 license whitespace and manifest hash.
+android/app/src/main/assets/third_party/tink/LICENSE-jsr305-BSD-3-Clause.txt whitespace=-blank-at-eol

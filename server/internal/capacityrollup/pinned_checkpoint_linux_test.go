@@ -1,0 +1,93 @@
+//go:build linux
+
+package capacityrollup
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"testing"
+
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+)
+
+type pinnedCheckpointFixture struct {
+	data  []byte
+	stamp *volumeguard.StateCheckpoint
+}
+
+func (f *pinnedCheckpointFixture) ReadCheckpoint(n string) ([]byte, *volumeguard.StateCheckpoint, error) {
+	if n != pinnedCheckpointName {
+		return nil, nil, ErrBlocked
+	}
+	if f.data == nil {
+		return nil, nil, os.ErrNotExist
+	}
+	return bytes.Clone(f.data), f.stamp, nil
+}
+func (f *pinnedCheckpointFixture) CompareReplaceCheckpoint(n string, expected *volumeguard.StateCheckpoint, raw []byte) (*volumeguard.StateCheckpoint, error) {
+	if n != pinnedCheckpointName || expected != f.stamp || expected == nil && f.data != nil {
+		return nil, ErrBlocked
+	}
+	f.stamp = new(volumeguard.StateCheckpoint)
+	f.data = bytes.Clone(raw)
+	return f.stamp, nil
+}
+func TestPinnedHistoryCheckpoint(t *testing.T) {
+	f := &pinnedCheckpointFixture{}
+	if _, e := openPinnedHistory(f, at(1000), false); !errors.Is(e, ErrBlocked) {
+		t.Fatal("missing implicitly created")
+	}
+	p, e := openPinnedHistory(f, at(1000), true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	rec(p.history, 1000, 60, 50)
+	rec(p.history, 1001, 50, 40)
+	if e = p.Persist(at(1001), false); e != nil {
+		t.Fatal(e)
+	}
+	old := bytes.Clone(f.data)
+	if _, e = openPinnedHistory(f, at(1001), true); !errors.Is(e, ErrBlocked) {
+		t.Fatal("existing create accepted")
+	}
+	rec(p.history, 1002, 40, 30)
+	if e = p.Persist(at(1002), false); e != nil || !bytes.Equal(old, f.data) {
+		t.Fatal("ordinary throttle")
+	}
+	if e = p.Persist(at(1002), true); e != nil || bytes.Equal(old, f.data) {
+		t.Fatal("forced checkpoint failed")
+	}
+	p, e = openPinnedHistory(f, at(1002), false)
+	if e != nil || p.Status() != Saved {
+		t.Fatal("restart load rejected")
+	}
+	oldGeneration := p.generation
+	for _, s := range p.Series() {
+		if s.Active {
+			t.Fatal("active baseline restored")
+		}
+	}
+	rec(p.history, 1003, 30, 20)
+	rec(p.history, 1004, 20, 10)
+	if e = p.Persist(at(1004), true); e != nil || p.generation <= oldGeneration {
+		t.Fatal("new generation not saved")
+	}
+	before := bytes.Clone(f.data)
+	// Same-content external identity replacement is detected by CAS receipt.
+	f.stamp = new(volumeguard.StateCheckpoint)
+	rec(p.history, 1005, 21, 11)
+	if e = p.Persist(at(1005), true); !errors.Is(e, ErrBlocked) || !bytes.Equal(before, f.data) || p.Status() != Blocked {
+		t.Fatal("external replacement overwritten")
+	}
+	if e = p.Persist(at(1006), true); !errors.Is(e, ErrBlocked) {
+		t.Fatal("blocked checkpoint retried")
+	}
+	f.data = []byte("{broken")
+	if _, e = openPinnedHistory(f, at(1006), false); !errors.Is(e, ErrBlocked) {
+		t.Fatal("corrupt accepted")
+	}
+	if _, e = openPinnedHistory(f, at(1006), true); !errors.Is(e, ErrBlocked) || string(f.data) != "{broken" {
+		t.Fatal("corrupt overwritten")
+	}
+}

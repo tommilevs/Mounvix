@@ -68,6 +68,16 @@ android {
     }
 }
 
+// Hosted CI supplies a verified preinstrumented SDK directory explicitly.
+// Local builds and ordinary test invocations keep Robolectric defaults.
+providers.gradleProperty("mounvixRobolectricSdkDir").orNull?.let { sdkDir ->
+    val sdkDirectory = file(sdkDir)
+    require(sdkDirectory.isDirectory) { "Verified Robolectric SDK directory is unavailable" }
+    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        systemProperty("robolectric.dependency.dir", sdkDirectory.absolutePath)
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.02.01"))
     implementation("androidx.compose.ui:ui")
@@ -84,6 +94,8 @@ dependencies {
     implementation("com.hierynomus:smbj:0.13.0")
     implementation("com.hierynomus:sshj:0.38.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    // Opt-in isolated Streaming AEAD adapter; no enrollment or activation.
+    implementation("com.google.crypto.tink:tink-android:1.24.0")
     implementation("io.coil-kt:coil-compose:2.5.0")
     implementation("androidx.work:work-runtime-ktx:2.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")

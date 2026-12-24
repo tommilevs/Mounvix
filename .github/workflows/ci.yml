@@ -21,6 +21,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Test release tag ancestry gate offline
+        shell: bash
+        run: bash scripts/qa-release-main.sh
+
+      - name: Test synthetic supervisor wire protocol
+        working-directory: scripts/r1-supervisor-fixture
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: PYTHONPATH=../r1-guest-provision-fixture python3 -m unittest -v test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py test_guest_observation_reader.py test_content_receipt.py test_held_receipt.py test_baseline_receipt.py test_baseline_plan_bridge.py test_guest_launch.py test_guest_controller.py test_guest_capture.py test_guest_baseline_readonly.py test_guest_blocked_readonly.py test_prelaunch_census.py test_guest_observer_binding.py test_task_census_scale.py test_keeper_protocol.py test_historical_census_contract.py
+
+      - name: Test inert guest provisioning and inventory
+        working-directory: scripts/r1-guest-provision-fixture
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest -v test_provision.py test_inventory.py test_one_shot_gate.py test_format_contract.py
+
+      - name: Test synthetic release reconciliation
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/qa-router-deploy-reconciliation.py -v
+
+      - name: Test inert NoCloud plan and receipt
+        working-directory: scripts/r1-nocloud-plan-fixture
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: PYTHONPATH=../r1-guest-provision-fixture python3 -m unittest -v test_seed.py test_bootstrap.py test_ordinary.py test_ordinary_inline.py test_ordinary_boot_gate.py test_ordinary_http.py test_ordinary_process_plan.py test_ordinary_candidate.py test_ordinary_owned_tree.py test_ordinary_receipt_order.py test_ordinary_seed.py test_ordinary_diagnostic.py test_ordinary_diagnostic_seed.py
+
+      - name: Test disposable Entware init lifecycle
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 2
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/test-init-lifecycle.py
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -54,6 +88,12 @@ jobs:
           MOUNVIX_LOAD_TEST: '1'
         run: go test -race -v -run '^TestConcurrentIsolatedRequests$' -count=1 -timeout=120s ./internal/app
 
+      - name: Disposable ext4 mount lifecycle (hosted runner only)
+        if: runner.environment == 'github-hosted'
+        working-directory: server
+        timeout-minutes: 3
+        run: bash ../scripts/qa-volume-mount.sh
+
   android:
     name: Android tests, lint, and debug build
     runs-on: ubuntu-24.04
@@ -69,9 +109,46 @@ jobs:
             android/**/*.gradle*
             android/gradle/wrapper/gradle-wrapper.properties
 
+      # setup-java's Gradle cache does not contain Robolectric's separately
+      # resolved runtime SDKs. Restore only the exact pinned SDK directory.
+      - name: Cache pinned Robolectric runtime SDKs
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mounvix-robolectric-sdk-4.11.1
+          key: ${{ runner.os }}-${{ runner.arch }}-mounvix-robolectric-4.11.1-v1-${{ hashFiles('android/ci/robolectric-sdk-4.11.1.tsv', 'android/ci/prepare-robolectric-sdk.sh') }}
+
+      - name: Prepare and verify pinned Robolectric runtime SDKs
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 8
+        shell: bash
+        env:
+          MOUNVIX_ROBOLECTRIC_SDK_DIR: ${{ runner.temp }}/mounvix-robolectric-sdk-4.11.1
+        run: |
+          bash android/ci/test-prepare-robolectric-sdk.sh
+          bash android/ci/prepare-robolectric-sdk.sh prepare "$MOUNVIX_ROBOLECTRIC_SDK_DIR"
+
       - name: Run Android unit tests, lint, and debug build
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug --no-daemon
+        shell: bash
+        env:
+          MOUNVIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          MOUNVIX_ROBOLECTRIC_SDK_DIR: ${{ runner.temp }}/mounvix-robolectric-sdk-4.11.1
+        run: |
+          sdk_args=()
+          if [[ "$MOUNVIX_RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            sdk_args+=("-PmounvixRobolectricSdkDir=$MOUNVIX_ROBOLECTRIC_SDK_DIR")
+          fi
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon "${sdk_args[@]}"
+
+      - name: Preserve failed Android unit test XML
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
   packaging:
     name: Cross-build and validate release packages
@@ -116,6 +193,27 @@ jobs:
           [[ ${#feed_ipks[@]} -eq 6 ]] || { echo "Expected 6 feed IPKs, found ${#feed_ipks[@]}" >&2; exit 1; }
           gzip -t dist/feed/Packages.gz
           cmp <(gzip -dc dist/feed/Packages.gz) dist/feed/Packages
+
+          # Record the actual stripped cross-build products, not dev binaries
+          # or compressed package estimates. RSS requires separate runtime QA.
+          for arch in arm64 arm mipsle mips amd64 386; do
+            binary="dist/server/linux_${arch}/mounvix-server"
+            bytes="$(stat -c '%s' -- "$binary")"
+            sha="$(sha256sum -- "$binary" | awk '{print $1}')"
+            printf 'footprint kind=server arch=%s bytes=%s sha256=%s file=%s\n' "$arch" "$bytes" "$sha" "$binary"
+            if [[ "$arch" == arm64 ]]; then arm64_bytes="$bytes"; fi
+          done
+          for ipk in "${ipks[@]}"; do
+            arch="${ipk##*_}"
+            arch="${arch%.ipk}"
+            bytes="$(stat -c '%s' -- "$ipk")"
+            sha="$(sha256sum -- "$ipk" | awk '{print $1}')"
+            printf 'footprint kind=ipk arch=%s bytes=%s sha256=%s file=%s\n' "$arch" "$bytes" "$sha" "$ipk"
+          done
+          [[ "${arm64_bytes:?missing ARM64 footprint}" =~ ^[0-9]+$ ]] && (( arm64_bytes <= 25000000 )) || {
+            echo "ARM64 stripped server exceeds the 25 MB (25,000,000-byte) design budget: $arm64_bytes" >&2
+            exit 1
+          }
 
       - name: Use the deterministic metrics-plugin toolchain
         uses: actions/setup-go@v5

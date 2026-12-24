@@ -17,7 +17,7 @@ import (
 var errAIDescribeForbidden = errors.New("forbidden")
 
 type aiView struct {
-	CSRF string
+	CSRF    string
 	Title   string
 	Lang    string
 	User    *User
@@ -41,6 +41,9 @@ func (a *App) describeImage(ctx context.Context, user *User, rootName, rel, prom
 	}
 	if a.userPerm(user, rootName) == "" {
 		return "", errAIDescribeForbidden
+	}
+	if root.VolumeGuard != nil {
+		return "", errGuardedPathUnavailable
 	}
 	full, err := safeJoin(root.Path, rel)
 	if err != nil {
@@ -154,6 +157,10 @@ func (a *App) handleAIDescribeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	text, err := a.describeImage(r.Context(), u, req.Root, req.Path, req.Prompt)
 	if err != nil {
+		if errors.Is(err, errGuardedPathUnavailable) {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if errors.Is(err, errAIDescribeForbidden) {
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return

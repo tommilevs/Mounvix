@@ -183,10 +183,10 @@ fun WebDavScreen(
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = trust, onCheckedChange = { trust = it })
-                Text("Принимать самоподписанный сертификат")
+                Text(WebDavTrustChoicePresentation.label)
             }
             Text(
-                "По умолчанию сертификат проверяется. Включайте обход проверки только для доверенного сервера в контролируемой сети.",
+                WebDavTrustChoicePresentation.warning(trust),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
             )
@@ -461,10 +461,14 @@ fun WebDavScreen(
             Text("Доступы: используйте учётные данные, выданные администратором Mounvix. Новый сервер создаёт случайный пароль администратора; замените его в панели.",
                 style = MaterialTheme.typography.bodySmall)
 
+            var folderPairProfileRevision by remember { mutableStateOf(0) }
             FeedProfileSection(
                 onOpenAdvancedMode = onOpenAdvancedMode,
                 onProfileDisabled = onProfileDisabled,
+                onProfileChanged = { folderPairProfileRevision += 1 },
             )
+            FolderPairDemoSection(profileRevision = folderPairProfileRevision)
+            FolderPairLiveEnrollmentSection(profileRevision = folderPairProfileRevision)
         }
     }
 }

@@ -17,13 +17,33 @@ import (
 	"github.com/tommilevs/Mounvix/server/internal/version"
 )
 
+// Bound incomplete headers and unused keep-alive connections on weak hosts.
+// Deliberately leave ReadTimeout/WriteTimeout unset: authenticated WebDAV
+// uploads, streamed downloads, and long handlers are not time-limited here.
+func newLegacyHTTPServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+}
+
 func main() {
 	configPath := flag.String("config", "", "path to config.json (default <data>/config.json)")
 	dataDir := flag.String("data", "", "data dir override")
 	addr := flag.String("addr", "", "listen address (default :<config.port>)")
+	guardedRequired := flag.Bool("guarded-required", false, "require an existing guarded configuration; never bootstrap a missing config")
 	flag.Parse()
 
-	cfg, cfgPath, err := app.LoadConfig(*configPath)
+	var cfg app.Config
+	var cfgPath string
+	var err error
+	if *guardedRequired {
+		cfg, cfgPath, err = app.LoadExistingGuardedConfig(*configPath)
+	} else {
+		cfg, cfgPath, err = app.LoadConfig(*configPath)
+	}
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
@@ -42,7 +62,7 @@ func main() {
 		*addr = fmt.Sprintf(":%d", cfg.Port)
 	}
 	log.Printf("mounvix-server %s on %s (data=%s)", version.Version, *addr, cfg.DataDir)
-	server := &http.Server{Addr: *addr, Handler: a}
+	server := newLegacyHTTPServer(*addr, a)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.ListenAndServe() }()
 	signals := make(chan os.Signal, 1)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/tommilevs/Mounvix/server/internal/media"
 	"github.com/tommilevs/Mounvix/server/internal/plugins"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 	"golang.org/x/net/webdav"
 )
 
@@ -37,10 +38,68 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "read-only", http.StatusForbidden)
 		return
 	}
-	h := &webdav.Handler{
-		Prefix:     "/dav/" + name,
-		FileSystem: protectedWebDAVFS{root: root.Path, app: a},
-		LockSystem: a.locks,
+	var files webdav.FileSystem = protectedWebDAVFS{root: root.Path, app: a}
+	if root.VolumeGuard != nil {
+		if !isSafeMethod(r.Method) && !guardedDAVMethodAllowed(r) {
+			http.Error(w, "guarded operation unavailable", http.StatusForbidden)
+			return
+		}
+		writerToken, claimErr := a.guardedDAVWriterToken(r, root)
+		if !isSafeMethod(r.Method) && claimErr != nil {
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "guarded DAV writer claim required", http.StatusServiceUnavailable)
+			return
+		}
+		pinned, err := volumeguard.Open(*root.VolumeGuard)
+		if err != nil {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		defer func() {
+			if e := pinned.Close(); e != nil && writerToken != nil {
+				writerToken.writer.noteCloseError(e)
+			}
+		}()
+		guarded, err := newGuardedWebDAVFS(pinned)
+		if err != nil || !guardedStateIsolated(a.configSnapshot(), a.cfgPath, pinned) {
+			w.Header().Set("Retry-After", "30")
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if !guardedDAVMethodAllowed(r) {
+			http.Error(w, "guarded operation unavailable", http.StatusForbidden)
+			return
+		}
+		if writerToken != nil {
+			guarded.closeError = writerToken.writer.noteCloseError
+		}
+		if !isSafeMethod(r.Method) {
+			guard := a.guardedDAVWriteCheck(r, u.Name, root, pinned)
+			if e := guard(r.Context()); e != nil {
+				http.Error(w, "guarded DAV write unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			guarded.writeCheck = guard
+		}
+		if r.Method == http.MethodOptions {
+			allow := "OPTIONS, GET, HEAD, PROPFIND"
+			if _, e := a.guardedDAVWriterToken(r, root); e == nil {
+				allow += ", PUT, MKCOL, MOVE, DELETE"
+			}
+			w.Header().Set("Allow", allow)
+			w.Header().Set("DAV", "1")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		files = guarded
+	}
+	h := &webdav.Handler{Prefix: "/dav/" + name, FileSystem: files, LockSystem: a.locks}
+	if fs, ok := files.(guardedWebDAVFS); ok && r.Method == "PROPFIND" {
+		serveGuardedPropfind(w, r, h, fs)
+		return
 	}
 	if r.Method != http.MethodPut {
 		h.ServeHTTP(w, r)
@@ -48,6 +107,10 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 	}
 	recorder := &davStatusWriter{ResponseWriter: w}
 	h.ServeHTTP(recorder, r)
+	// Until hooks are guard-aware, do not dispatch ambient-path processing.
+	if root.VolumeGuard != nil {
+		return
+	}
 	status := recorder.status
 	if status == 0 {
 		status = http.StatusOK
@@ -176,4 +239,19 @@ func (w *davStatusWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(data)
+}
+
+func guardedDAVMethodAllowed(r *http.Request) bool {
+	switch r.Method {
+	case "COPY":
+		// Until a pinned, bounded copy implementation is available, even a
+		// prechecked file could be replaced by a directory during WebDAV COPY.
+		return false
+	case "PROPFIND":
+		depth := r.Header.Values("Depth")
+		return len(depth) == 1 && (depth[0] == "0" || depth[0] == "1")
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodPut, "MKCOL", "MOVE", http.MethodDelete:
+		return true
+	}
+	return false
 }

@@ -56,17 +56,12 @@ func (m *hostMetrics) supportHost(now time.Time) diagnosticbundle.Host {
 	m.mu.Lock()
 	bins := m.minutes
 	m.mu.Unlock()
-	var latest hostMetricMinute
+	latest := newestRecordedHostMinute(&bins)
 	last := now.Unix() / 60
-	for _, p := range bins {
-		if p.recorded && p.minute <= last && (!latest.recorded || p.minute > latest.minute) {
-			latest = p
-		}
-	}
 	if !latest.recorded {
 		return diagnosticbundle.Host{State: diagnosticbundle.Waiting}
 	}
-	if last-latest.minute > 1 {
+	if latest.minute > last || last-latest.minute > 1 {
 		return diagnosticbundle.Host{State: diagnosticbundle.Stale}
 	}
 	s := latest.sample
@@ -79,6 +74,9 @@ func (m *hostMetrics) supportHost(now time.Time) diagnosticbundle.Host {
 	return diagnosticbundle.Host{State: diagnosticbundle.Available, Current: &diagnosticbundle.HostGauge{CPUPercent: s.CPUPercent, MemoryPercent: s.Memory.UsedPercent, MemoryTotalBytes: s.Memory.TotalBytes, MemoryAvailableBytes: s.Memory.AvailableBytes, LoadAverage: s.LoadAverage}}
 }
 func (h *hostCapacityState) supportCapacity(now time.Time) diagnosticbundle.Capacity {
+	if h.disabled {
+		return diagnosticbundle.Capacity{State: diagnosticbundle.Unavailable}
+	}
 	h.mu.Lock()
 	at, s := h.at, h.sample
 	h.mu.Unlock()
@@ -181,7 +179,9 @@ func (a *App) supportBundle(now time.Time) supportBundle {
 	if h := a.hostMetrics.ioLong.Load(); h != nil {
 		v.Checkpoints.IO = supportCheckpoint(string(h.Status()))
 	}
-	if h := a.hostMetrics.capacity.history.Load(); h != nil {
+	if a.hostMetrics.capacity.disabled {
+		v.Checkpoints.Capacity = diagnosticbundle.Unavailable
+	} else if h := a.hostMetrics.capacity.history.Load(); h != nil {
 		v.Checkpoints.Capacity = supportCheckpoint(string(h.Status()))
 	}
 	return v

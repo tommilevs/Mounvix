@@ -8,6 +8,9 @@ func (a *App) handleBackupRestoreAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !a.legacyBackupAllowed(w) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -28,10 +31,11 @@ func (a *App) handleBackupRestoreAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rep, err := a.backups.Restore(r.Context(), id, dest)
+	a.auditBackupAttempt(u.Name, "restore", rep, err)
+	w.Header().Set("Cache-Control", "no-store")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "backup operation failed", http.StatusBadRequest)
 		return
 	}
-	a.store.Audit(u.Name, "backup_restore", id+" -> "+dest)
-	writeJSON(w, map[string]any{"report": rep})
+	writeJSON(w, map[string]any{"report": publicBackupReport(rep, nil)})
 }

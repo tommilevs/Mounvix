@@ -27,11 +27,11 @@ func stringsRU() map[string]string {
 		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
 		"host_rollup_title": "Долговременная история CPU и RAM", "host_rollup_note": "Среднее доступных минутных снимков за 15 минут (24 часа) и час (7 дней). Пропуски не заполняются нулём. Контрольная запись раз в 15 минут и при штатном завершении; при внезапном отключении последние снимки могут потеряться.", "host_rollup_day": "24 часа, интервалы 15 минут", "host_rollup_week": "7 дней, интервалы 1 час", "host_rollup_waiting": "Ожидаем запись истории", "host_rollup_saved": "История сохранена", "host_rollup_failed": "Не удалось записать историю", "host_rollup_blocked": "Существующий файл истории недоступен или повреждён; сохранён без изменений", "host_rollup_buckets": "Интервалов с данными", "host_rollup_samples": "Минутных снимков",
 		"host_capacity_rollup_title": "История ёмкости локальных дисков", "host_capacity_rollup_note": "Последнее наблюдаемое значение за интервал и минимум доступного места. Пропуски неизвестны; поколения монтирования не объединяются. Новое поколение после пропуска, смены идентификатора или перезапуска. Сохранение раз в 15 минут и при штатном завершении.", "host_capacity_rollup_min": "Минимум доступно, ГиБ", "host_capacity_rollup_exact": "Точные байты (всего / свободно / доступно / минимум доступно)",
-		"host_capacity_title": "Ёмкость локальных дисков", "host_capacity_note": "Только локальные файловые системы, проверка монтирования в фоне. Не суммируется. Доступно — без зарезервированных блоков.", "host_capacity_mount": "Точка монтирования", "host_capacity_fs": "Файловая система", "host_capacity_total": "Всего, ГиБ", "host_capacity_used": "Занято, ГиБ", "host_capacity_free": "Свободно, ГиБ", "host_capacity_available": "Доступно, ГиБ",
+		"host_capacity_disabled": "Сбор ёмкости отключён", "host_capacity_title": "Ёмкость локальных дисков", "host_capacity_note": "Только локальные файловые системы, проверка монтирования в фоне. Не суммируется. Доступно — без зарезервированных блоков.", "host_capacity_mount": "Точка монтирования", "host_capacity_fs": "Файловая система", "host_capacity_total": "Всего, ГиБ", "host_capacity_used": "Занято, ГиБ", "host_capacity_free": "Свободно, ГиБ", "host_capacity_available": "Доступно, ГиБ",
 		"host_io_title": "Диски и сеть", "host_io_note": "Скорость по изменению счётчиков за фактический интервал между снимками. Без суммирования устройств и интерфейсов: логические и физические счётчики могут пересекаться. Пропуски и сбросы не считаются нулевой скоростью. История 60 минут, в памяти.", "host_io_disk": "Диски (МиБ/с)", "host_io_network": "Сеть (Мбит/с)", "host_io_read": "Чтение", "host_io_write": "Запись", "host_io_rx": "Приём", "host_io_tx": "Передача", "host_io_partial": "Часть счётчиков недоступна или ограничена", "host_io_peak": "Верхняя граница шкалы", "host_io_select": "Выбрать графики",
 		"host_io_rollup_title": "Долговременная история дисков и сети", "host_io_rollup_note": "Средняя скорость взвешена по наблюдаемым фактическим интервалам. Пропуски не нули; устройства не суммируются. До восьми серий каждого типа; наблюдаемые пропуски, сбросы, смена идентичности и перезапуски разделяют серии. Сеть учитывается по наблюдаемому ifindex. Контрольная запись раз в 15 минут и при штатном завершении.", "host_io_rollup_current": "Текущая наблюдаемая серия", "host_io_rollup_past": "Историческая серия (не текущая)", "host_io_rollup_last": "Последнее наблюдение", "host_io_rollup_generation": "Серия", "host_io_rollup_seconds": "Наблюдаемых секунд",
 		"host_title": "Ресурсы хоста", "host_cpu": "CPU, %", "host_memory": "RAM, %", "host_load": "Load average (1/5/15 мин)", "host_history": "CPU и RAM за последние 60 минут", "host_note": "Снимки /proc раз в минуту; CPU по интервалу 250 мс, пробелы — нет данных. Данные хоста, не только Mounvix; в контейнерах /proc может показывать весь хост. История сбрасывается при рестарте.", "host_waiting": "Ожидаем первый снимок", "host_stale": "Устаревший снимок", "host_unavailable": "Метрики недоступны", "host_available": "Снимок получен", "host_sample": "Время снимка",
-		"diag_title": "Диагностика HTTP", "diag_note": "Ограниченный журнал ошибок, медленных запросов и изменений; только обезличенные данные. История сбрасывается при рестарте.", "diag_level": "Уровень", "diag_subsystem": "Подсистема", "diag_id": "ID запроса", "diag_limit": "Лимит", "diag_all": "Все", "diag_bundle": "Скачать обезличенный пакет диагностики", "diag_export": "Экспорт JSON", "diag_retained": "В журнале", "diag_overwritten": "Перезаписано", "diag_method": "Метод", "diag_status": "Статус", "diag_duration": "Время, мс", "diag_inout": "Вход/выход, байт", "diag_code": "Код",
+		"diag_title": "Диагностика HTTP", "diag_note": "Ограниченный журнал ошибок, медленных запросов и изменений; только обезличенные данные. История сбрасывается при рестарте.", "diag_level": "Уровень", "diag_subsystem": "Подсистема", "diag_id": "ID запроса", "diag_limit": "Лимит", "diag_all": "Все", "diag_bundle": "Скачать обезличенный пакет диагностики", "diag_export": "Экспорт JSON", "diag_retained": "В журнале", "diag_overwritten": "Перезаписано", "diag_method": "Метод", "diag_status": "Статус", "diag_duration": "Время, мс", "diag_inout": "Вход/выход, байт", "diag_code": "Код", "diag_shown_matched": "Показано / совпало среди сохранённых", "diag_truncated": "Остальные совпадения скрыты лимитом",
 		"settings_note": "Корни задаются в config.json. Здесь можно сменить язык и настроить ленту «Воспоминания».",
 		"feeds_title":   "Воспоминания", "feeds_enable": "Включить автоматические подборки", "feeds_roots": "Корни для сканирования", "feeds_weekdays": "Дни недели", "feeds_times": "Время генерации (ЧЧ:ММ, через запятую)",
 		"feeds_quiet_start": "Начало тихих часов", "feeds_quiet_end": "Конец тихих часов", "feeds_period": "Период поиска, дней", "feeds_max_items": "Медиа в карточке (макс. 8)", "feeds_retention": "Хранить карточки, дней",
@@ -60,11 +60,11 @@ func stringsEN() map[string]string {
 		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
 		"host_rollup_title": "Long-term CPU and RAM history", "host_rollup_note": "Averages of available minute samples in 15-minute (24 hours) and hourly (7 days) bins. Missing data is not zero. Checkpoint every 15 minutes and on graceful shutdown; abrupt shutdown can lose recent samples.", "host_rollup_day": "24 hours, 15-minute intervals", "host_rollup_week": "7 days, hourly intervals", "host_rollup_waiting": "Waiting for history checkpoint", "host_rollup_saved": "History saved", "host_rollup_failed": "Unable to write history", "host_rollup_blocked": "Existing history file unavailable or invalid; preserved unchanged", "host_rollup_buckets": "Intervals with data", "host_rollup_samples": "Minute samples",
 		"host_capacity_rollup_title": "Local capacity history", "host_capacity_rollup_note": "Last observed gauge per interval and minimum available space. Missing intervals are unknown; never combine mount generations. New generation after observed gap, identity change or restart. Checkpoint every 15 minutes and on graceful shutdown.", "host_capacity_rollup_min": "Minimum available, GiB", "host_capacity_rollup_exact": "Exact bytes (total / free / available / minimum available)",
-		"host_capacity_title": "Local filesystem capacity", "host_capacity_note": "Only verified local filesystems, sampled in the background. Never summed. Available excludes reserved blocks.", "host_capacity_mount": "Mount point", "host_capacity_fs": "Filesystem", "host_capacity_total": "Total, GiB", "host_capacity_used": "Used, GiB", "host_capacity_free": "Free, GiB", "host_capacity_available": "Available, GiB",
+		"host_capacity_disabled": "Capacity sampling disabled", "host_capacity_title": "Local filesystem capacity", "host_capacity_note": "Only verified local filesystems, sampled in the background. Never summed. Available excludes reserved blocks.", "host_capacity_mount": "Mount point", "host_capacity_fs": "Filesystem", "host_capacity_total": "Total, GiB", "host_capacity_used": "Used, GiB", "host_capacity_free": "Free, GiB", "host_capacity_available": "Available, GiB",
 		"host_io_title": "Disk and network", "host_io_note": "Rates use counter deltas over actual intervals. Devices and interfaces are never summed because physical and logical counters may overlap. Missing and reset counters are not real zero throughput. In-memory 60-minute history.", "host_io_disk": "Disks (MiB/s)", "host_io_network": "Network (Mbit/s)", "host_io_read": "Read", "host_io_write": "Write", "host_io_rx": "Receive", "host_io_tx": "Transmit", "host_io_partial": "Some counters are unavailable or limited", "host_io_peak": "Upper scale bound", "host_io_select": "Select charts",
 		"host_io_rollup_title": "Long-term disk and network history", "host_io_rollup_note": "Rates are weighted over observed elapsed intervals. Missing samples are not zero; devices are never summed. Up to eight series per type; observed gaps, resets, identity changes and restarts separate series. Network uses observed ifindex. Checkpoints every 15 minutes and on graceful shutdown.", "host_io_rollup_current": "Current observed series", "host_io_rollup_past": "Historical series (not current)", "host_io_rollup_last": "Last observation", "host_io_rollup_generation": "Series", "host_io_rollup_seconds": "Observed seconds",
 		"host_title": "Host resources", "host_cpu": "CPU, %", "host_memory": "RAM, %", "host_load": "Load average (1/5/15 min)", "host_history": "CPU and RAM over the last 60 minutes", "host_note": "Procfs snapshots each minute; CPU over a 250 ms sample, gaps indicate missing data. Host-wide, not Mounvix-only; containers may expose host procfs. History resets on restart.", "host_waiting": "Waiting for first sample", "host_stale": "Stale sample", "host_unavailable": "Metrics unavailable", "host_available": "Sample received", "host_sample": "Sample time",
-		"diag_title": "HTTP diagnostics", "diag_note": "Bounded log of errors, slow requests and mutations; no raw request data. History resets on restart.", "diag_level": "Level", "diag_subsystem": "Subsystem", "diag_id": "Request ID", "diag_limit": "Limit", "diag_all": "All", "diag_export": "Export JSON", "diag_bundle": "Download sanitized diagnostic bundle", "diag_retained": "Retained", "diag_overwritten": "Overwritten", "diag_method": "Method", "diag_status": "Status", "diag_duration": "Duration, ms", "diag_inout": "In/out bytes", "diag_code": "Code",
+		"diag_title": "HTTP diagnostics", "diag_note": "Bounded log of errors, slow requests and mutations; no raw request data. History resets on restart.", "diag_level": "Level", "diag_subsystem": "Subsystem", "diag_id": "Request ID", "diag_limit": "Limit", "diag_all": "All", "diag_export": "Export JSON", "diag_bundle": "Download sanitized diagnostic bundle", "diag_retained": "Retained", "diag_overwritten": "Overwritten", "diag_method": "Method", "diag_status": "Status", "diag_duration": "Duration, ms", "diag_inout": "In/out bytes", "diag_code": "Code", "diag_shown_matched": "Shown / matching retained", "diag_truncated": "Additional retained matches omitted by limit",
 		"settings_note": "Roots are set in config.json. Here you can change the language and configure Memories.",
 		"feeds_title":   "Memories", "feeds_enable": "Enable automatic collections", "feeds_roots": "Roots to scan", "feeds_weekdays": "Weekdays", "feeds_times": "Generation times (HH:MM, comma-separated)",
 		"feeds_quiet_start": "Quiet hours start", "feeds_quiet_end": "Quiet hours end", "feeds_period": "Search period, days", "feeds_max_items": "Media per card (max 8)", "feeds_retention": "Keep cards, days",
@@ -83,6 +83,7 @@ type permRoot struct {
 }
 
 type view struct {
+	GuardedTools     bool
 	CSRF             string
 	Title            string
 	User             *User
@@ -175,6 +176,7 @@ func (a *App) handleFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Roots = append(v.Roots, permRoot{Name: rt.Name, Path: rt.Path, ReadOnly: rt.ReadOnly, Perm: perm})
 	}
+	v.GuardedTools = len(a.guardedToolsRoots(r, cfg)) > 0
 	a.render(w, "folders.html", v)
 }
 
@@ -314,7 +316,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	v.HostIO = a.hostMetrics.io.snapshot(now, r.URL.Query().Get("disk"), r.URL.Query().Get("network"))
 	v.HostIOLong = hostIOLongSnapshot(a.hostMetrics.ioLong.Load(), now, v.HostIO.Disk.Selected, v.HostIO.Network.Selected, r.URL.Query().Get("disk_history"), r.URL.Query().Get("network_history"))
 	v.HostCapacity = a.hostMetrics.capacity.snapshot(now)
-	v.HostCapacityLong = hostCapacityLongSnapshot(a.hostMetrics.capacity.history.Load(), now, r.URL.Query().Get("capacity_history"))
+	v.HostCapacityLong = a.hostMetrics.capacity.longSnapshot(now, r.URL.Query().Get("capacity_history"))
 	w.Header().Set("Cache-Control", "no-store")
 	a.render(w, "stats.html", v)
 }
@@ -358,7 +360,7 @@ func mustTemplates(a *App) *template.Template {
 			return t.Format("02.01 15:04:05")
 		},
 	})
-	return template.Must(t.Parse(panelHTML + loginHTML))
+	return template.Must(t.Parse(panelHTML + loginHTML + guardedToolsHTML))
 }
 
 const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" for="theme-select">
@@ -410,6 +412,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "folders.html"}}{{template "head.html" .}}
 <h1>{{T "folders"}}</h1>
+{{if .GuardedTools}}<p><a class="button" href="{{route "/file-tools"}}">{{if eq .Lang "ru"}}Безопасные инструменты файлов{{else}}Guarded file tools{{end}}</a></p>{{end}}
 <div class="table-wrap"><table><tr><th>{{T "name"}}</th><th>{{T "path"}}</th><th>{{T "readonly"}}</th><th>{{T "your_perm"}}</th></tr>
 {{range .Roots}}<tr><td>{{.Name}}</td><td>{{.Path}}</td><td>{{if .ReadOnly}}yes{{else}}no{{end}}</td><td>{{if .Perm}}{{.Perm}}{{else}}—{{end}}</td></tr>{{end}}</table></div>
 {{template "foot.html" .}}{{end}}
@@ -494,10 +497,12 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <form method="get" action="{{route "/logs"}}" class="row">
 <label>{{T "diag_level"}} <select name="level"><option value="">{{T "diag_all"}}</option>{{range .Diagnostics.Levels}}<option value="{{.}}"{{if eq . $.Diagnostics.Filter.Level}} selected{{end}}>{{.}}</option>{{end}}</select></label>
 <label>{{T "diag_subsystem"}} <select name="subsystem"><option value="">{{T "diag_all"}}</option>{{range .Diagnostics.Subsystems}}<option value="{{.}}"{{if eq . $.Diagnostics.Filter.Subsystem}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<label>{{T "diag_code"}} <select name="code"><option value="">{{T "diag_all"}}</option>{{range .Diagnostics.Codes}}<option value="{{.}}"{{if eq . $.Diagnostics.Filter.Code}} selected{{end}}>{{.}}</option>{{end}}</select></label>
 <label>{{T "diag_id"}} <input name="request_id" value="{{.Diagnostics.Filter.RequestID}}" maxlength="64"></label>
 <label>{{T "diag_limit"}} <input name="limit" type="number" min="1" max="256" value="{{.Diagnostics.Filter.Limit}}"></label>
 <button>{{T "apply"}}</button><a href="{{.Diagnostics.ExportURL}}">{{T "diag_export"}}</a>
 </form>
+<p class="muted" id="diag-match-summary">{{T "diag_shown_matched"}}: {{.Diagnostics.Shown}} / {{.Diagnostics.MatchedRetained}}{{if .Diagnostics.Truncated}} · {{T "diag_truncated"}}{{end}}</p>
 <div class="table-wrap"><table><tr><th>{{T "time"}}</th><th>{{T "diag_id"}}</th><th>{{T "diag_subsystem"}}</th><th>{{T "diag_method"}}</th><th>{{T "diag_level"}}</th><th>{{T "diag_code"}}</th><th>{{T "diag_status"}}</th><th>{{T "diag_duration"}}</th><th>{{T "diag_inout"}}</th></tr>
 {{range .Diagnostics.Entries}}<tr><td>{{fmtTime .At}}</td><td><code>{{.RequestID}}</code></td><td>{{.Subsystem}}</td><td>{{.Method}}</td><td class="diag-{{.Level}}">{{.Level}}</td><td>{{.Code}}</td><td>{{.Status}}</td><td>{{.DurationMS}}</td><td>{{.InBytes}} / {{.OutBytes}}</td></tr>{{end}}
 </table></div></section>
@@ -659,15 +664,16 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 </section>
 <section class="telemetry-panel" id="host-capacity">
 <h2>{{T "host_capacity_title"}}</h2>
-<p class="muted">{{T "host_capacity_note"}}</p>
+{{if ne .HostCapacity.State "host_capacity_disabled"}}<p class="muted">{{T "host_capacity_note"}}</p>{{end}}
 <p>{{T .HostCapacity.State}}{{if .HostCapacity.Partial}} · {{T "host_io_partial"}}{{end}} {{.HostCapacity.At}}</p>
 {{if .HostCapacity.Rows}}<div class="table-wrap"><table><tr><th>{{T "host_capacity_mount"}}</th><th>{{T "host_capacity_fs"}}</th><th>{{T "host_capacity_total"}}</th><th>{{T "host_capacity_used"}}</th><th>{{T "host_capacity_free"}}</th><th>{{T "host_capacity_available"}}</th></tr>
 {{range .HostCapacity.Rows}}<tr><td>{{.Mount}}</td><td>{{.FS}}</td><td>{{.Total}}</td><td>{{.Used}}</td><td>{{.Free}}</td><td>{{.Available}}</td></tr>{{end}}
 </table></div>{{end}}</section>
 <section class="telemetry-panel" id="host-capacity-rollups">
 <h2>{{T "host_capacity_rollup_title"}}</h2>
-<p class="muted">{{T "host_capacity_rollup_note"}}</p>
+{{if ne .HostCapacityLong.State "host_capacity_disabled"}}<p class="muted">{{T "host_capacity_rollup_note"}}</p>{{end}}
 <p>{{T .HostCapacityLong.Persistence}}</p>
+{{if ne .HostCapacityLong.State "host_capacity_disabled"}}
 <form action="{{route "/stats"}}" method="get" class="row">
 {{if .HostIO.Disk.Selected}}<input type="hidden" name="disk" value="{{.HostIO.Disk.Selected}}">{{end}}
 {{if .HostIO.Network.Selected}}<input type="hidden" name="network" value="{{.HostIO.Network.Selected}}">{{end}}
@@ -679,6 +685,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <p>{{T .HostCapacityLong.State}} · {{T "host_io_rollup_last"}}: {{.HostCapacityLong.Last}}</p>
 {{template "host-capacity-long-chart" .HostCapacityLong.Day}}
 {{template "host-capacity-long-chart" .HostCapacityLong.Week}}
+{{end}}
 </section>
 <section class="telemetry-panel" id="http-long-history">
 <h2>{{T "http_long_title"}}</h2>
@@ -775,17 +782,18 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <input name="local_path" placeholder="Локальная папка/USB" style="min-width:180px">
 <input name="webdav_url" placeholder="WebDAV URL (необяз.)" style="min-width:200px">
 <input name="webdav_user" placeholder="WebDAV логин" style="width:130px">
-<input name="webdav_pass" placeholder="WebDAV пароль" style="width:130px">
+<input type="password" name="webdav_pass" placeholder="WebDAV пароль" autocomplete="new-password" style="width:130px">
 <input name="interval_hours" placeholder="интервал, ч (0=вручную)" style="width:180px">
 <button>Создать задание</button>
 </form>
 <div class="table-wrap"><table><tr><th>Задание</th><th>Источник</th><th>Цели</th><th>Расписание</th><th>Последний запуск</th><th></th></tr>
 {{range .Jobs}}<tr>
 <td>{{.Name}}</td><td class="muted">{{.Source}}</td>
-<td>{{range .Targets}}{{.Type}}: {{if eq .Type "local"}}{{.Path}}{{else}}{{.URL}}{{end}}<br>{{end}}</td>
+<td>{{range .Targets}}{{.Type}}: {{if eq .Type "local"}}{{.Path}}{{else}}{{.URL}}{{if .URLRedacted}} <span class="muted">(скрыты путь и параметры)</span>{{end}}{{if .PasswordSet}} <span class="muted">(пароль задан)</span>{{end}}{{end}}<br>{{end}}</td>
 <td>{{if .IntervalHours}}каждые {{.IntervalHours}} ч{{else}}вручную{{end}}</td>
 <td>{{if .LastRun.IsZero}}—{{else}}{{fmtTime .LastRun}}{{end}}
-{{with index $.Reports .ID}}<br><span class="muted">файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{len .Errors}}</span>{{end}}</td>
+{{with index $.Reports .ID}}<br><span class="muted">{{if eq .Outcome "failed"}}Запуск завершился ошибкой{{else if eq .Outcome "incomplete"}}Неполный запуск{{else if eq .Outcome "completed_unverified"}}Запуск без зарегистрированных ошибок (покрытие не проверено){{else}}Статус запуска неизвестен{{end}}; файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{.ErrorCount}}</span>{{end}}
+{{with index $.RestoreReports .ID}}<br><span class="muted">{{if eq .Outcome "failed"}}Восстановление завершилось ошибкой{{else if eq .Outcome "incomplete"}}Неполное восстановление{{else if eq .Outcome "completed_unverified"}}Восстановление без зарегистрированных ошибок (покрытие не проверено){{else}}Статус восстановления неизвестен{{end}}; файлов: {{.Files}}, ошибок: {{.ErrorCount}}</span>{{end}}</td>
 <td>
 <form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="run"><input type="hidden" name="id" value="{{.ID}}"><button>Запустить</button></form>
 <form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{.ID}}"><button>Удалить</button></form>

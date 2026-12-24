@@ -46,6 +46,10 @@ func (a *App) handleMediaCapabilities(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if root.VolumeGuard != nil {
+		http.Error(w, errGuardedPathUnavailable.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	cfg := a.configSnapshot()
 	response := mediaCapabilitiesResponse{
 		VideoPreviewUpload: perm == "rw" && !root.ReadOnly,

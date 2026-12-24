@@ -41,12 +41,25 @@ func newFeedAPITestApp(t *testing.T) (*App, []feeds.Root, map[string]string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Close the fixture before TempDir cleanup, including on AddUser failure.
+	t.Cleanup(func() {
+		if err := a.Close(); err != nil {
+			t.Errorf("App.Close() error = %v", err)
+		}
+	})
 	if err := a.store.AddUser("alice", "alice-pass", "user"); err != nil {
 		t.Fatal(err)
 	}
 	a.store.SetACL("alice", map[string]string{"shared": "r"})
 	roots := []feeds.Root{{Name: "shared", Path: publicPath}, {Name: "private", Path: privatePath}}
 	return a, roots, map[string]string{"shared": publicPath, "private": privatePath}
+}
+
+func TestNewFeedAPITestAppClosesBackgroundBeforeTempDirCleanup(t *testing.T) {
+	assertAppFixtureCleanup(t, func(t *testing.T) *App {
+		a, _, _ := newFeedAPITestApp(t)
+		return a
+	})
 }
 
 func apiSessionClient(t *testing.T, srv *httptest.Server, username, password string) *http.Client {

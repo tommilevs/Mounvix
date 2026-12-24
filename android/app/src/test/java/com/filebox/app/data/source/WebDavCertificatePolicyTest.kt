@@ -45,7 +45,7 @@ class WebDavCertificatePolicyTest {
     }
 
     @Test
-    fun explicitSelfSignedCertificateOptInRemainsAvailable() {
+    fun explicitTrustAllOptInRemainsAvailable() {
         assertTrue(WebDavServer(baseUrl = "https://nas.example/dav", trustAll = true).trustAll)
     }
 }

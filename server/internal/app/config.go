@@ -9,16 +9,22 @@ import (
 	"strings"
 
 	"github.com/tommilevs/Mounvix/server/internal/feeds"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 )
 
 type Root struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	ReadOnly bool   `json:"read_only"`
+	Name        string                `json:"name"`
+	Path        string                `json:"path"`
+	ReadOnly    bool                  `json:"read_only"`
+	VolumeGuard *volumeguard.Identity `json:"volume_guard,omitempty"`
 }
 type FeedConfig = feeds.Config
 
 type Config struct {
+	GuardedZIPEnabled        bool       `json:"guarded_zip_enabled,omitempty"`
+	GuardedRenamePreviewEnabled bool `json:"guarded_rename_preview_enabled,omitempty"`
+	GuardedUsageMapEnabled bool `json:"guarded_usage_map_enabled,omitempty"`
+	GuardedMetadataSearchEnabled bool `json:"guarded_metadata_search_enabled,omitempty"`
 	MetricsPrometheusEnabled bool       `json:"metrics_prometheus_enabled,omitempty"`
 	Port                     int        `json:"port"`
 	DataDir                  string     `json:"data_dir"`
@@ -32,6 +38,9 @@ type Config struct {
 	RcloneSourceRoot         string     `json:"rclone_source_root,omitempty"`
 	PublicBasePath           string     `json:"public_base_path,omitempty"`
 	PublicScheme             string     `json:"public_scheme,omitempty"`
+
+	// HostCapacitySamplingDisabled skips optional mount-capacity probes and history for this process.
+	HostCapacitySamplingDisabled bool `json:"host_capacity_sampling_disabled,omitempty"`
 }
 
 func DefaultConfig() Config {
