@@ -36,7 +36,52 @@ func newTestApp(t *testing.T) (*App, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Cleanups run in LIFO order: stop all tracked background writers
+	// before testing.TempDir removes the application's data directory.
+	t.Cleanup(func() {
+		if err := a.Close(); err != nil {
+			t.Errorf("App.Close() error = %v", err)
+		}
+	})
 	return a, share
+}
+
+// The shared fixture must drain the actual background lifetime before
+// testing.TempDir removes the data directory. A tracked observer proves the
+// order without depending on the initial sampler's timing.
+func TestNewTestAppClosesBackgroundBeforeTempDirCleanup(t *testing.T) {
+	var a *App
+	observed := make(chan error, 1)
+	t.Run("fixture", func(t *testing.T) {
+		a, _ = newTestApp(t)
+		dataDir := a.configSnapshot().DataDir
+		a.background.Add(1)
+		go func() {
+			defer a.background.Done()
+			<-a.ctx.Done()
+			_, err := os.Stat(dataDir)
+			observed <- err
+		}()
+	})
+	if a == nil {
+		return
+	}
+	if a.ctx.Err() == nil {
+		t.Error("newTestApp cleanup did not cancel application background work")
+		// In the fail-first path, stop the leaked fixture rather than
+		// leave it running alongside subsequent tests.
+		if err := a.Close(); err != nil {
+			t.Errorf("fallback App.Close: %v", err)
+		}
+	}
+	select {
+	case err := <-observed:
+		if err != nil {
+			t.Errorf("background shutdown did not precede TempDir cleanup: %v", err)
+		}
+	default:
+		t.Fatal("newTestApp cleanup did not wait for background shutdown")
+	}
 }
 
 func seedTestAdmin(t *testing.T, dataDir string) {
