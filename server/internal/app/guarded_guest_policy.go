@@ -17,8 +17,9 @@ import (
 // config changes must use the existing respective locks. Never reenter App or
 // Manager from the synchronous publication callback.
 type guardedGuestPolicy struct {
-	app  *App
-	open func(volumeguard.Identity) (*volumeguard.PinnedRoot, error)
+	app   *App
+	open  func(volumeguard.Identity) (*volumeguard.PinnedRoot, error)
+	lease func(volumeguard.Identity) error
 }
 
 func (a *App) newGuardedGuestPolicy() *guardedGuestPolicy {
@@ -70,6 +71,9 @@ func (p *guardedGuestPolicy) withTarget(ctx context.Context, t guestdrop.Target,
 		return guestdrop.ErrUnavailable
 	}
 	identity := *root.VolumeGuard
+	if p.lease != nil && p.lease(identity) != nil {
+		return guestdrop.ErrUnavailable
+	}
 	pinned, e := p.open(identity)
 	if e != nil || pinned == nil {
 		return guestdrop.ErrUnavailable
@@ -165,12 +169,18 @@ func (p *guardedGuestPolicy) WithWriteGrant(ctx context.Context, t guestdrop.Tar
 		}
 		// Manager checks actual FD statfs reserve before reservation and again
 		// inside this ACL-locked callback immediately preceding no-replace linkat.
+		if p.lease != nil && p.lease(id) != nil {
+			return guestdrop.ErrUnavailable
+		}
 		if e = publish(); e != nil {
 			return e
 		}
 		// External unmount can race any userspace check, but cannot redirect the
 		// held fd. If identity changes after linkat, report uncertain publication,
 		// never remove/refund or retry an already published object.
+		if p.lease != nil && p.lease(id) != nil {
+			return guestdrop.ErrCommitUncertain
+		}
 		fresh, e := p.open(id)
 		if e != nil || fresh == nil {
 			return guestdrop.ErrCommitUncertain
