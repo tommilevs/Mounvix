@@ -144,9 +144,31 @@ func TestUnregisteredRestoreHTTPActualIndexAndExecutor(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	opts := restoreHTTPOptions{BodyTimeout: time.Second,
+	var authCount atomic.Int64
+	var blockAuth, deadlineAuth atomic.Bool
+	started, releaseAuth := make(chan struct{}, 1), make(chan struct{})
+	sticky := false
+	opts := restoreHTTPOptions{BodyTimeout: time.Second, ControlTimeout: 2 * time.Second,
 		// Explicit synthetic auth only, not a production identity mechanism.
 		Authenticate: func(r *http.Request) (string, error) {
+			authCount.Add(1)
+			if blockAuth.Load() {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				select {
+				case <-releaseAuth:
+					return "", errRestoreHTTPAuth
+				case <-r.Context().Done():
+					return "", r.Context().Err()
+				}
+			}
+			if deadlineAuth.Load() {
+				<-r.Context().Done()
+				// Deliberate late successful callback must not be accepted.
+				return "alice", nil
+			}
 			v := r.Header.Get("X-Fixture-Owner")
 			if v != "alice" && v != "bob" {
 				return "", errRestoreHTTPAuth
@@ -170,7 +192,7 @@ func TestUnregisteredRestoreHTTPActualIndexAndExecutor(t *testing.T) {
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		srv.Close()
-		if e := h.Close(); e != nil {
+		if e := h.Close(); e != nil && !(sticky && errors.Is(e, ErrProviderCleanupUncertain)) {
 			t.Error(e)
 		}
 	})
@@ -198,12 +220,66 @@ func TestUnregisteredRestoreHTTPActualIndexAndExecutor(t *testing.T) {
 		if e != nil || result.StatusCode != want || result.Header.Get("Cache-Control") != "no-store" {
 			t.Fatal(result.StatusCode, string(data), e)
 		}
+		if result.Header.Get("Retry-After") != "" {
+			t.Fatal("unexpected retry hint", result.StatusCode, result.Header.Get("Retry-After"))
+		}
 		if strings.Contains(string(data), f.sourceDir) || strings.Contains(string(data), f.dstDir) || strings.Contains(string(data), "http-restore-key") {
 			t.Fatal("private detail leaked")
 		}
 		return string(data)
 	}
 	target := filepath.Join(f.sourceDir, plan.Target)
+	// First request occupies gate while blocked inside cooperative auth;
+	// a second receives the only explicit retry hint, before any auth/body.
+	type gateResult struct {
+		code  int
+		retry string
+		err   error
+	}
+	request := func() gateResult {
+		u, e := http.NewRequest(http.MethodPost, srv.URL+restoreHTTPPath, strings.NewReader(string(b)))
+		if e != nil {
+			return gateResult{err: e}
+		}
+		u.Header.Set("Content-Type", "application/json")
+		u.Header.Set("X-Fixture-Owner", "alice")
+		resp, e := srv.Client().Do(u)
+		if e != nil {
+			return gateResult{err: e}
+		}
+		_, e = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return gateResult{resp.StatusCode, resp.Header.Get("Retry-After"), e}
+	}
+	blockAuth.Store(true)
+	done := make(chan gateResult, 1)
+	go func() { done <- request() }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("auth gate not entered")
+	}
+	count := authCount.Load()
+	second := request()
+	if second.err != nil || second.code != 503 || second.retry != "1" || authCount.Load() != count {
+		t.Fatal("busy gate admitted callback", second, authCount.Load(), count)
+	}
+	close(releaseAuth)
+	blockAuth.Store(false)
+	select {
+	case first := <-done:
+		if first.err != nil || first.code != 401 || first.retry != "" {
+			t.Fatal("blocked auth result", first)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked request not drained")
+	}
+	deadlineAuth.Store(true)
+	send(http.MethodPost, restoreHTTPPath, "alice", string(b), 503)
+	deadlineAuth.Store(false)
+	if _, e = os.Stat(filepath.Join(f.sourceDir, volumeguard.VersionObjectsName)); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("expired callback created stage", e)
+	}
 	send(http.MethodGet, restoreHTTPPath, "alice", "", 405)
 	send(http.MethodPost, restoreHTTPPath, "", string(b), 401)
 	send(http.MethodPost, restoreHTTPPath, "bob", string(b), 403)
@@ -249,8 +325,18 @@ func TestUnregisteredRestoreHTTPActualIndexAndExecutor(t *testing.T) {
 	authority.allowed.Store(false)
 	send(http.MethodPost, restoreHTTPPath, "alice", string(b), 503)
 	authority.allowed.Store(true)
-	if e = h.Close(); e != nil {
-		t.Fatal(e)
+	// Proven exact same-key replay above succeeded. Sticky uncertainty is
+	// different: never hint automatic retry and retain uncertain close error.
+	r.mu.Lock()
+	r.uncertain = true
+	r.mu.Unlock()
+	sticky = true
+	send(http.MethodPost, restoreHTTPPath, "alice", string(b), 503)
+	if e = h.Close(); !errors.Is(e, ErrProviderCleanupUncertain) {
+		t.Fatal("uncertain close lost", e)
+	}
+	if e = h.Close(); !errors.Is(e, ErrProviderCleanupUncertain) {
+		t.Fatal("uncertain repeat close lost", e)
 	}
 	send(http.MethodPost, restoreHTTPPath, "alice", string(b), 503)
 }

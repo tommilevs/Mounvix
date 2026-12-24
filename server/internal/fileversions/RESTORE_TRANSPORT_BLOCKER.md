@@ -33,3 +33,10 @@ Production composition is blocked, not enabled by these tests:
 * An actual hosted mount fixture is not a production external fencing proof.
   Do not expose this handler or claim production readiness until these
   composition and lifecycle/current-grant tests exist.
+
+The disabled transport admits at most one request before any lock/auth/body or
+executor work. Only a request rejected at that pre-admission gate receives a
+retry hint; generic unavailable, expired callback and unknown/uncertain state
+never do. Authenticate/authorize/index callbacks must cooperate with the short
+control context (no detached goroutines); late callback success is discarded.
+Restore uses its own bounded work context through the stable current grant.

@@ -275,6 +275,11 @@ func (r *restoreExecutor) Restore(ctx context.Context, q RestoreRequest) (out Re
 	if metadata.Known && (metadata.Mode&0400 == 0 || r.opts.PermitMetadata == nil || r.opts.PermitMetadata(c, q, metadata) != nil) {
 		return out, ErrForbidden
 	}
+	// Pure policy callbacks must honor the work deadline; never admit a
+	// late successful callback into stage initialization or mutation.
+	if e = r.check(c); e != nil {
+		return out, e
+	}
 	if r.stage == nil {
 		r.stage, e = volumeguard.OpenVersionObjects(r.target, r.verify)
 		if e != nil {

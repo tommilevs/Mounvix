@@ -31,7 +31,9 @@ type restoreHTTPScope struct {
 }
 type restoreHTTPKey struct{}
 type restoreHTTPOptions struct {
-	BodyTimeout time.Duration
+	BodyTimeout, ControlTimeout time.Duration
+	// Authenticate and Authorize must cooperate with the bounded request
+	// context. No detached callback goroutine or late approval is accepted.
 	// Authenticate must verify current session, origin and CSRF as applicable;
 	// it never trusts owner/body or a caller-supplied identity header.
 	Authenticate func(*http.Request) (string, error)
@@ -40,6 +42,7 @@ type restoreHTTPOptions struct {
 	Authorize func(*http.Request, restoreHTTPScope) error
 }
 type restoreHTTP struct {
+	requests sync.Mutex
 	mu       sync.RWMutex
 	index    *Index
 	executor *restoreExecutor
@@ -53,7 +56,7 @@ type restoreHTTP struct {
 // One HTTP lifecycle per executor; never claim a second lease or re-enable
 // after close. Constructor is used only by isolated fixture tests.
 func newRestoreHTTP(i *Index, e *restoreExecutor, o restoreHTTPOptions) (*restoreHTTP, error) {
-	if i == nil || e == nil || i.identity != e.targetID || o.Authenticate == nil || o.Authorize == nil || o.BodyTimeout <= 0 || o.BodyTimeout > 15*time.Second {
+	if i == nil || e == nil || i.identity != e.targetID || o.Authenticate == nil || o.Authorize == nil || o.BodyTimeout <= 0 || o.BodyTimeout > 15*time.Second || o.ControlTimeout <= 0 || o.ControlTimeout > 15*time.Second {
 		return nil, ErrInvalid
 	}
 	if !i.mu.TryLock() {
@@ -105,7 +108,11 @@ func readRestoreHTTPCommand(w http.ResponseWriter, r *http.Request, timeout time
 		return q, ErrInvalid
 	}
 	rc := http.NewResponseController(w)
-	if e = rc.SetReadDeadline(time.Now().Add(timeout)); e != nil {
+	deadline := time.Now().Add(timeout)
+	if d, ok := r.Context().Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if e = rc.SetReadDeadline(deadline); e != nil {
 		return q, ErrUnavailable
 	}
 	defer rc.SetReadDeadline(time.Time{})
@@ -182,6 +189,8 @@ func lookupRestoreHTTPReceipt(ctx context.Context, i *Index, s restoreHTTPScope)
 func writeRestoreHTTPError(w http.ResponseWriter, e error) {
 	code, msg := 503, "restore unavailable"
 	switch {
+	case errors.Is(e, ErrProviderCleanupUncertain) || errors.Is(e, ErrCorrupt):
+		// Unknown/uncertain state is not a transient admission wait.
 	case errors.Is(e, errRestoreHTTPAuth):
 		code, msg = 401, "authentication required"
 	case errors.Is(e, ErrForbidden):
@@ -195,16 +204,26 @@ func writeRestoreHTTPError(w http.ResponseWriter, e error) {
 	case errors.Is(e, ErrQuota):
 		code, msg = 507, "restore quota"
 	}
-	if code == 503 {
-		w.Header().Set("Retry-After", "30")
-	}
+	// Only the explicitly denied request gate can advertise Retry-After.
+	// Generic busy/unavailable/unknown completion must not invite retries.
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
 func (h *restoreHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json")
-	h.mu.RLock()
+	// One admitted request before lifecycle lock, auth, body allocation or
+	// storage. A busy response means THIS request did not reach any callback.
+	if !h.requests.TryLock() {
+		w.Header().Set("Retry-After", "1")
+		writeRestoreHTTPError(w, ErrBusy)
+		return
+	}
+	defer h.requests.Unlock()
+	if !h.mu.TryRLock() {
+		writeRestoreHTTPError(w, ErrUnavailable)
+		return
+	}
 	defer h.mu.RUnlock()
 	if h.closed {
 		writeRestoreHTTPError(w, ErrUnavailable)
@@ -219,27 +238,50 @@ func (h *restoreHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRestoreHTTPError(w, ErrInvalid)
 		return
 	}
-	owner, e := h.opts.Authenticate(r)
+	control, cancel := context.WithTimeout(r.Context(), h.opts.ControlTimeout)
+	defer cancel()
+	owner, e := h.opts.Authenticate(r.WithContext(control))
+	if control.Err() != nil {
+		writeRestoreHTTPError(w, ErrUnavailable)
+		return
+	}
 	if e != nil || !textOK(owner, 128) {
 		writeRestoreHTTPError(w, errRestoreHTTPAuth)
 		return
 	}
-	q, e := readRestoreHTTPCommand(w, r, h.opts.BodyTimeout)
+	q, e := readRestoreHTTPCommand(w, r.WithContext(control), h.opts.BodyTimeout)
+	if control.Err() != nil {
+		writeRestoreHTTPError(w, ErrUnavailable)
+		return
+	}
 	if e != nil {
 		writeRestoreHTTPError(w, e)
 		return
 	}
 	s := restoreHTTPScope{owner: owner, command: q}
-	ctx := context.WithValue(r.Context(), restoreHTTPKey{}, s)
-	if e = h.opts.Authorize(r.WithContext(ctx), s); e != nil {
+	controlScope := context.WithValue(control, restoreHTTPKey{}, s)
+	e = h.opts.Authorize(r.WithContext(controlScope), s)
+	if control.Err() != nil {
+		writeRestoreHTTPError(w, ErrUnavailable)
+		return
+	}
+	if e != nil {
 		writeRestoreHTTPError(w, ErrForbidden)
 		return
 	}
-	receipt, e := lookupRestoreHTTPReceipt(ctx, h.index, s)
+	receipt, e := lookupRestoreHTTPReceipt(controlScope, h.index, s)
+	if control.Err() != nil {
+		writeRestoreHTTPError(w, ErrUnavailable)
+		return
+	}
 	if e != nil {
 		writeRestoreHTTPError(w, e)
 		return
 	}
+	// End short control budget; executor applies its own bounded operation
+	// context to the late stable grant and actual restore work.
+	cancel()
+	ctx := context.WithValue(r.Context(), restoreHTTPKey{}, s)
 	out, e := h.executor.Restore(ctx, RestoreRequest{Owner: owner, RequestKey: q.RequestKey, Target: q.Target, Confirmed: receipt})
 	if e != nil {
 		writeRestoreHTTPError(w, e)
