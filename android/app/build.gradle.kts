@@ -94,6 +94,8 @@ dependencies {
     implementation("com.hierynomus:smbj:0.13.0")
     implementation("com.hierynomus:sshj:0.38.0")
     implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
+    // Opt-in isolated Streaming AEAD adapter; no enrollment or activation.
+    implementation("com.google.crypto.tink:tink-android:1.24.0")
     implementation("io.coil-kt:coil-compose:2.5.0")
     implementation("androidx.work:work-runtime-ktx:2.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
