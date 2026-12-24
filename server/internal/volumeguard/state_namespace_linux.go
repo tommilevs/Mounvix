@@ -40,7 +40,14 @@ func openStateNamespace(id Identity, content []Identity, open func(Identity) (*P
 	if id.Validate() != nil || len(content) == 0 || len(content) > 32 {
 		return nil, ErrUnavailable
 	}
+	seenUUID := make(map[string]bool, len(content))
+	seenMount := make(map[string]bool, len(content))
 	for _, g := range content {
+		if seenUUID[g.UUID] || seenMount[g.MountPoint] {
+			return nil, ErrUnavailable
+		}
+		seenUUID[g.UUID] = true
+		seenMount[g.MountPoint] = true
 		if g.Validate() != nil || g.UUID == id.UUID || g.MountPoint == id.MountPoint {
 			return nil, ErrUnavailable
 		}
@@ -200,6 +207,40 @@ func (s *StateNamespace) Read(name string) ([]byte, error) {
 // writes, no symlinks, no temporary overwrite. Failure after rename is
 // explicitly uncertain: caller must stop and reconcile before reuse.
 func (s *StateNamespace) Replace(name string, value []byte) error {
+	return s.publish(name, value, false)
+}
+
+// Create publishes a new immutable receipt without replacing an old one.
+func (s *StateNamespace) Create(name string, value []byte) error {
+	return s.publish(name, value, true)
+}
+
+// MatchesContent binds a state adapter to precisely the configured content volumes.
+func (s *StateNamespace) MatchesContent(ids []Identity) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(ids) != len(s.guards) || s.verifyLocked() != nil {
+		return false
+	}
+	seen := make(map[Identity]bool, len(ids))
+	for _, id := range ids {
+		if seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	for _, id := range s.guards {
+		if !seen[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *StateNamespace) publish(name string, value []byte, exclusive bool) error {
 	if s == nil || !safeStateName(name) || len(value) > maxStateValue {
 		return ErrUnavailable
 	}
@@ -214,6 +255,9 @@ func (s *StateNamespace) Replace(name string, value []byte) error {
 	}
 	if old != nil {
 		defer old.Close()
+		if exclusive {
+			return os.ErrExist
+		}
 	}
 	var token [16]byte
 	if _, e = rand.Read(token[:]); e != nil {

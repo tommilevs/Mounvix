@@ -43,11 +43,29 @@ func TestStateNamespaceFixture(t *testing.T) {
 	if SameFilesystem(a, b) {
 		t.Skip("separate disposable filesystem unavailable")
 	}
+	if bad, e := openStateNamespace(id, []Identity{g, g}, open); !errors.Is(e, ErrUnavailable) {
+		if bad != nil {
+			_ = bad.Close()
+		}
+		t.Fatal("duplicate content accepted")
+	}
 	s, e := openStateNamespace(id, []Identity{g}, open)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer s.Close()
+	if !s.MatchesContent([]Identity{g}) || s.MatchesContent([]Identity{id}) {
+		t.Fatal("wrong content identity")
+	}
+	if e = s.Create("receipt", []byte("only")); e != nil {
+		t.Fatal(e)
+	}
+	if e = s.Create("receipt", []byte("other")); !errors.Is(e, os.ErrExist) {
+		t.Fatal("receipt overwrite")
+	}
+	if b, e := s.Read("receipt"); e != nil || string(b) != "only" {
+		t.Fatal("receipt changed")
+	}
 	if e = s.Replace("config.json", []byte("first")); e != nil {
 		t.Fatal(e)
 	}
