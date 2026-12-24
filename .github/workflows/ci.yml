@@ -105,7 +105,7 @@ jobs:
           if [[ "$MOUNVIX_RUNNER_ENVIRONMENT" == github-hosted ]]; then
             sdk_args+=("-PmounvixRobolectricSdkDir=$MOUNVIX_ROBOLECTRIC_SDK_DIR")
           fi
-          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug --no-daemon "${sdk_args[@]}"
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon "${sdk_args[@]}"
 
       - name: Preserve failed Android unit test XML
         if: failure()
