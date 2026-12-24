@@ -57,6 +57,7 @@ type State struct {
 	Offset         int64
 	Expires        time.Time
 	ExpectedSHA256 string
+	Metadata       string `json:",omitempty"`
 	Published      bool
 	SHA256         string
 }
@@ -170,7 +171,10 @@ func (s *Store) openRegular(name string, flags int) (*os.File, error) {
 
 // load recovers uncommitted trailing bytes left by a crash after data sync
 // but before the atomic metadata update. A short file never gets padded.
-func (s *Store) load(id string) (State, error) {
+func (s *Store) load(id string) (State, error) { return s.readState(id, true) }
+
+// readState can inspect the committed state without performing private recovery.
+func (s *Store) readState(id string, repair bool) (State, error) {
 	var st State
 	if !validID(id) {
 		return st, ErrNotFound
@@ -189,7 +193,7 @@ func (s *Store) load(id string) (State, error) {
 	b, e := io.ReadAll(io.LimitReader(f, maxMetadata+1))
 	f.Close()
 	if e != nil || len(b) > maxMetadata || json.Unmarshal(b, &st) != nil || st.ID != id ||
-		!validOwner(st.Owner) || !validName(st.Name) || !validDigest(st.ExpectedSHA256) ||
+		!validOwner(st.Owner) || !validName(st.Name) || !validDigest(st.ExpectedSHA256) || !validMetadataHeader(st.Metadata) ||
 		st.Length < 0 || st.Length > s.limits.MaxFileBytes || st.Offset < 0 || st.Offset > st.Length ||
 		st.Expires.IsZero() || (!st.Published && st.SHA256 != "") ||
 		(st.Published && (st.Offset != st.Length || st.SHA256 == "" || !validDigest(st.SHA256))) {
@@ -200,15 +204,17 @@ func (s *Store) load(id string) (State, error) {
 		if _, e = s.regular(pending); e != nil {
 			return State{}, ErrCorrupt
 		}
-		if e = s.root.Remove(pending); e != nil {
-			return State{}, e
+		if repair {
+			if e = s.root.Remove(pending); e != nil {
+				return State{}, e
+			}
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return State{}, e
 	}
 	info, e := s.regular(data(id))
 	if st.Published {
-		if e == nil {
+		if e == nil && repair {
 			if e = s.root.Remove(data(id)); e != nil {
 				return State{}, e
 			}
@@ -224,7 +230,7 @@ func (s *Store) load(id string) (State, error) {
 	if e != nil || info.Size() < st.Offset || info.Size() > st.Length {
 		return State{}, ErrCorrupt
 	}
-	if info.Size() > st.Offset {
+	if repair && info.Size() > st.Offset {
 		f, e := s.openRegular(data(id), os.O_RDWR)
 		if e != nil {
 			return State{}, e
@@ -371,7 +377,12 @@ func (s *Store) authorized(owner, id string) (State, error) {
 // Create reserves length (including empty files) until completion or expiry.
 // Stage receipts also count against MaxUploads until explicit expiry cleanup.
 func (s *Store) Create(owner, name string, length int64, expectedSHA256 string) (State, error) {
-	if !validOwner(owner) || !validName(name) || length < 0 || length > s.limits.MaxFileBytes || !validDigest(expectedSHA256) {
+	return s.create(owner, name, length, expectedSHA256, "")
+}
+
+// create persists only a bounded, previously validated protocol metadata header.
+func (s *Store) create(owner, name string, length int64, expectedSHA256, metadata string) (State, error) {
+	if !validOwner(owner) || !validName(name) || length < 0 || length > s.limits.MaxFileBytes || !validDigest(expectedSHA256) || !validMetadataHeader(metadata) {
 		return State{}, ErrInvalid
 	}
 	if e := s.lock(); e != nil {
@@ -432,7 +443,7 @@ func (s *Store) Create(owner, name string, length int64, expectedSHA256 string) 
 			_ = s.cleanupDir(temp)
 		}
 	}()
-	st := State{ID: id, Owner: owner, Name: name, Length: length, Expires: s.now().UTC().Add(s.limits.TTL), ExpectedSHA256: expectedSHA256}
+	st := State{ID: id, Owner: owner, Name: name, Length: length, Expires: s.now().UTC().Add(s.limits.TTL), ExpectedSHA256: expectedSHA256, Metadata: metadata}
 	b, e := json.Marshal(st)
 	if e != nil {
 		return State{}, e
@@ -469,6 +480,26 @@ func (s *Store) Create(owner, name string, length int64, expectedSHA256 string) 
 	committed = true
 	if e = syncDir(s.root, StageName); e != nil {
 		return State{}, e
+	}
+	return st, nil
+}
+
+// peek is the HTTP-safe metadata lookup: it never truncates an uncommitted
+// tail or removes recovery aliases. Mutators recover after access admission.
+func (s *Store) peek(owner, id string) (State, error) {
+	if e := s.lock(); e != nil {
+		return State{}, e
+	}
+	defer s.mu.Unlock()
+	st, e := s.readState(id, false)
+	if e != nil {
+		return State{}, e
+	}
+	if st.Owner != owner {
+		return State{}, ErrNotFound
+	}
+	if !s.now().Before(st.Expires) {
+		return State{}, ErrExpired
 	}
 	return st, nil
 }
