@@ -5,16 +5,19 @@ import os
 import array
 import unittest
 
-from fence import Observation, Process, Credentials
+from fence import Observation, Process
+from guest_capture import CaptureAdapter, CapturePolicy, HeldBaseline, PostExecSample
+from test_guest_capture import HOLD, blocked_for, postexec_for
 from guest_controller import GuestController, WatchdogWindow
 from guest_launch import LaunchLifecycle
 from supervisor import binding_digest, envelope, TTL_MS
-from test_guest_launch import CAPTURE as BASE_CAPTURE, CONTENT, ENDPOINT, KEY, OWNER, PLAN, VIEWS
-# Actually sent AF_UNIX record credentials in this nonprivileged local test.
-# This fake capture deliberately does not claim UID20001 guest execution.
-LEADER = Process(os.getpid(), 200)
-CREDS = Credentials(os.geteuid(), os.getegid(), (), (0,0,0,0,0), True)
-CAPTURE = replace(BASE_CAPTURE, leader=LEADER, credentials=CREDS)
+from test_guest_launch import CAPTURE as BASE_CAPTURE, CONTENT, ENDPOINT, EXEC_PROOF, KEY, OWNER, PLAN, PROOF, VIEWS
+# Fake typed guest capture always enforces the real UID20001 contract.
+# Actual local transport test separately substitutes only expected SCM
+# sender UID/GID after checking the controller derived the guest tuple.
+LEADER = Process(os.getpid(),200)
+CREDS = BASE_CAPTURE.credentials
+CAPTURE = replace(BASE_CAPTURE,leader=LEADER)
 
 BIND = binding_digest(CAPTURE.volumes[0].wire(), [v.wire() for v in CAPTURE.volumes[1:]])
 
@@ -29,7 +32,7 @@ def message(kind, seq, ack=False):
 class Backend:
     def __init__(self, parent):
         self.parent = parent
-        self.plan, self.owner = PLAN, OWNER
+        self.plan, self.owner, self.proof = PLAN, OWNER, PROOF
         self.events = []
         self.dead = False
         self.exec_ok = True
@@ -69,8 +72,12 @@ class Tests(unittest.TestCase):
         self.wrong_watchdog=False
         self.bad_obs=False
         self.requests=[]
+        baseline=HeldBaseline(PLAN,OWNER,HOLD,EXEC_PROOF,VIEWS,CONTENT,100,200)
+        self.adapter=CaptureAdapter(plan=PLAN,owner=OWNER,preflight=PROOF,baseline=baseline,
+            policy=lambda:CapturePolicy(PLAN,OWNER,HOLD,self.now,*([True]*11)),
+            watchdog=self.watchdog,read_blocked=lambda *_: blocked_for(LEADER,self.now),clock=lambda:self.now)
         self.controller=GuestController(life=self.life,plan=PLAN,owner=OWNER,
-            collect_capture=lambda *_: CAPTURE, collect=self.collect,
+            collect_capture=self.adapter, collect=self.collect,
             watchdog=self.watchdog,clock=lambda:self.now)
         self.backend.controller=self.controller
     def watchdog(self):
@@ -89,13 +96,21 @@ class Tests(unittest.TestCase):
             CONTENT if final else ())
         if self.bad_obs:
             obs=replace(obs,tracked=tracked+(Process(21,201),))
-        return obs
+        return PostExecSample(obs,None) if final else postexec_for(LEADER,obs,self.now,phase)
+    def start(self):
+        ok=self.controller.start()
+        if ok:
+            self.assertEqual(self.controller.expected_peer,(LEADER.pid,CREDS.uid,CREDS.gid))
+            actual=(LEADER.pid,os.geteuid(),os.getegid())
+            self.controller.expected_peer=actual
+            self.controller.wire_peer.expected=actual
+        return ok
     def exchange(self,kind,seq):
         self.child.send(message(kind,seq))
         self.assertTrue(self.controller.step())
         self.assertEqual(self.child.recv(4096),message(kind,seq,True))
     def start_active(self):
-        self.assertTrue(self.controller.start())
+        self.assertTrue(self.start())
         self.exchange("acquire",1)
     def assert_hold(self):
         self.assertEqual(self.controller.state,"quarantined")
@@ -108,7 +123,7 @@ class Tests(unittest.TestCase):
             self.backend.plan=plan; self.backend.owner=owner
             with self.assertRaises(ValueError):
                 GuestController(life=self.life,plan=PLAN,owner=OWNER,
-                    collect_capture=lambda *_: CAPTURE,collect=self.collect,
+                    collect_capture=self.adapter,collect=self.collect,
                     watchdog=lambda: self.fail("watchdog before plan bind"),clock=lambda:self.now)
             self.assertEqual(self.backend.events,[])
 
@@ -122,15 +137,15 @@ class Tests(unittest.TestCase):
         self.assert_hold()
 
     def test_wrong_kernel_record_credentials_never_grants(self):
-        self.assertTrue(self.controller.start())
-        self.controller.wire_peer.expected=(LEADER.pid+1,CREDS.uid,CREDS.gid)
+        self.assertTrue(self.start())
+        self.controller.wire_peer.expected=(LEADER.pid+1,os.geteuid(),os.getegid())
         self.child.send(message("acquire",1))
         self.assertFalse(self.controller.step())
         self.assert_hold()
         self.assertEqual(self.requests,[])
 
     def test_ancillary_rights_never_grants(self):
-        self.assertTrue(self.controller.start())
+        self.assertTrue(self.start())
         r,w=os.pipe()
         try:
             self.child.sendmsg([message("acquire",1)],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,array.array("i",[r]))])
@@ -185,7 +200,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.controller.step())
         self.assert_hold()
     def test_missing_active_lease_no_term(self):
-        self.assertTrue(self.controller.start())
+        self.assertTrue(self.start())
         self.assertFalse(self.controller.begin_graceful_stop())
         self.assertNotIn("term",self.backend.events)
         self.assert_hold()
@@ -196,7 +211,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.controller.step())
         self.assert_hold()
     def test_unknown_process_or_exec_before_grant(self):
-        self.assertTrue(self.controller.start())
+        self.assertTrue(self.start())
         self.bad_obs=True
         self.child.send(message("acquire",1))
         self.assertFalse(self.controller.step())

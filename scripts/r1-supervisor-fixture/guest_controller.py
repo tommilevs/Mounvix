@@ -15,6 +15,7 @@ import time
 from fence import Capture, Observation, Owner, SyntheticFence, process_set
 from guest_launch import LaunchLifecycle, Plan, START_NS, RUN_NS, Refused, need
 from supervisor import PACKET_MAX, serve_one
+from guest_capture import CaptureAdapter, PostExecSample, validate_postexec
 
 MAX_AGE_NS = 250_000_000
 MAX_WINDOW_NS = START_NS + RUN_NS + 5_000_000_000
@@ -83,9 +84,11 @@ class _CredentialPeer:
 class GuestController:
     """Single caller, bounded steps; no threads, implicit stop or retry.
 
-    collect_capture(leader, endpoint) supplies pre-exec exact Capture.
-    collect(sequence, phase, tracked, reaped) supplies independent current
-    Observation from reviewed SnapshotCollector + policy/content sources;
+    Exact CaptureAdapter.prepare() before fork and its independently supplied
+    blocked snapshot after drop are mandatory. collect(sequence,phase,tracked,
+    reaped) returns typed PostExecSample with exact independent raw child FD
+    inventory for live/drain; final reconcile has inventory=None. Reviewed
+    SnapshotCollector + policy/content sources are still required;
     the controller never manufactures any member, mount, policy or content.
     watchdog() supplies the verified independent WatchdogWindow on demand.
     """
@@ -93,9 +96,11 @@ class GuestController:
                  clock=time.monotonic_ns):
         need(type(life) is LaunchLifecycle and type(plan) is Plan
              and type(owner) is Owner and owner.checked().boot_id == plan.boot_id)
-        need(all(callable(x) for x in (collect_capture, collect, watchdog, clock)))
-        need(type(getattr(life.backend, "plan", None)) is Plan and life.backend.plan == plan
-             and type(getattr(life.backend, "owner", None)) is Owner and life.backend.owner == owner)
+        need(type(collect_capture) is CaptureAdapter and all(callable(x) for x in (collect,watchdog,clock)))
+        need(type(getattr(life.backend,"plan",None)) is Plan and life.backend.plan==plan
+             and type(getattr(life.backend,"owner",None)) is Owner and life.backend.owner==owner
+             and collect_capture.plan==plan and collect_capture.owner==owner
+             and collect_capture.preflight==getattr(life.backend,"proof",None))
         self.life, self.plan, self.owner = life, plan, owner
         self.collect_capture, self.collect, self.watchdog = collect_capture, collect, watchdog
         self.clock = clock
@@ -163,8 +168,11 @@ class GuestController:
     def start(self):
         need(self.state == "idle")
         try:
-            need(self.life.backend.plan == self.plan and self.life.backend.owner == self.owner)
+            need(self.life.backend.plan==self.plan and self.life.backend.owner==self.owner
+                 and self.collect_capture.plan==self.plan and self.collect_capture.owner==self.owner
+                 and self.collect_capture.preflight==self.life.backend.proof)
             self._watchdog()  # before any child launch
+            need(self.collect_capture.prepare() is True and self.collect_capture.stop_ns==self.hard_deadline)
             need(callable(getattr(SyntheticFence, "begin_graceful_stop", None)))
             need(all(callable(getattr(self.life.backend, x, None)) for x in
                      ("verify_child_exec", "reap_known", "revoke_lease")))
@@ -197,7 +205,13 @@ class GuestController:
         if phase in ("live", "drain"):
             need(self.life.backend.verify_child_exec() is True)
         seq = self.sequence + 1
-        obs = self.collect(seq, phase, self.tracked, self.reaped)
+        sample = self.collect(seq, phase, self.tracked, self.reaped)
+        need(type(sample) is PostExecSample)
+        if phase in ("live","drain"):
+            obs = validate_postexec(self.collect_capture,sample,phase)
+        else:
+            need(sample.inventory is None)
+            obs = sample.observation
         now = self._deadline()
         need(type(obs) is Observation and obs.sequence == seq and obs.owner == self.owner
              and type(obs.observed_ns) is int and 0 <= now - obs.observed_ns <= MAX_AGE_NS

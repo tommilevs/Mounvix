@@ -48,3 +48,44 @@ retain quarantine on unsupported proof, process D-state, descendant or
 identity uncertainty, timeout or SSH loss. PIDFD/cgroup2 APIs are guest-only
 requirements, not router/Linux4.9 compatibility claims. No entire process-tree
 or independent kernel isolation proof is established by mock tests.
+
+## Independent capture gate (source-only)
+
+The controller now requires the exact typed `CaptureAdapter`, matching the
+backend's complete plan, owner and current Preflight. It calls `prepare()`
+before fork; arbitrary capture callbacks cannot start the lab. HeldBaseline
+contains original independently hashed raw/tree receipts, exact volume and
+executable identities, original start/completion monotonic times and the
+immutable hold generation id. A subsequent fresh CapturePolicy/WatchdogWindow
+must prove the same retained hold; the old digest is **not** retimestamped as
+fresh. Baseline receipt collection before the child is a separate slow phase,
+not implemented by this contract.
+
+After the blocked fork/drop, a reviewed independent provider must supply
+BlockedSnapshot: exact raw before/after root and child ProcSnapshot,
+single-task blocked child, namespaces and initial ID maps, exact cgroup
+membership and all nine FD identities. FD0–2 are the same approved /dev/null,
+3 the anonymous manifest read pipe, 4 the exact child UNIX seqpacket whose
+SO_PEERCRED creator is root and parent SO_PASSCRED is armed, 5 the exact
+loopback listener. Three high CLOEXEC handles are pinned executable, gate
+read, ready write. Exact root counterparts and full special-inode FD owners
+must be independently observed. No received child SCM_CREDENTIALS is claimed
+before child exec; the controller checks each actual record later.
+
+Live/drain collector must return PostExecSample (existing Observation plus
+exact corresponding full raw child ProcSnapshot, task inventory, exact proc
+mount identity and current retained proof). Only source-justified quiescent
+roles admitted: stdio; exact lease/listener; same-volume RO pinned roots,
+markers and approved state/content files; exact raw UUID nodes; Go runtime
+netpoll eventpoll/eventfd from installed Go1.27.4 runtime/netpoll_epoll.go;
+own proc mountinfo/fdinfo reads from VolumeGuard. The runner closes inherited
+manifest/lease/listener originals before runtime (runner_linux.go:159/167/175).
+Unknown/transient descriptors, including TLS accepted sockets lacking a
+reviewed exact connection proof, refuse. Thus this is **not** a functional
+live traffic acceptance yet. Final reconcile requires no postexec inventory
+and separate complete reaped/FD/content evidence as before.
+
+No actual raw prelaunch reader/provider, independent task/namespace/migration/
+device policy, baseline receipt generator, or host watchdog is implemented by
+this adapter. None may be fabricated from the fixture booleans. Missing or
+unsupported actual evidence means HOLD, retain the exact owned lab VM/disks.
