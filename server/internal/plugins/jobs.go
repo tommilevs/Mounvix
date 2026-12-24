@@ -536,7 +536,14 @@ func (s *JobStore) trimRetainingPendingLocked(now time.Time) error {
 	}
 	kept := s.journal.Records[:0]
 	for _, item := range s.journal.Records {
-		if terminalJobStatus(item.Record.Status) && now.Sub(item.Record.CreatedAt) > jobRetentionAge {
+		// A job deferred for months still needs its terminal outcome retained
+		// after completion/cancellation. Older journal rows without a finish
+		// timestamp use the original creation time.
+		retentionAt := item.Record.FinishedAt
+		if retentionAt.IsZero() {
+			retentionAt = item.Record.CreatedAt
+		}
+		if terminalJobStatus(item.Record.Status) && now.Sub(retentionAt) > jobRetentionAge {
 			markPruned(item.Record.Seq)
 		} else {
 			kept = append(kept, item)

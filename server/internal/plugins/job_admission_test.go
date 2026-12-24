@@ -368,6 +368,36 @@ func TestPendingRetentionPreservesOldDeferredAndResetsCursor(t *testing.T) {
 		t.Fatal("restored denied job not queued")
 	}
 }
+func TestPendingRetentionKeepsTerminalOutcomeAfterLongDeferral(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewJobStoreRetainingPending(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Enqueue(context.Background(), JobRequest{ActorID: "admin", Kind: "plugin", PluginID: "demo", JobID: "long-held"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.journal.Records[0].Record.CreatedAt = time.Now().Add(-40 * 24 * time.Hour)
+	s.mu.Unlock()
+	if err = s.MarkRunning(context.Background(), r.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Finish(context.Background(), r.RunID, "success", "done"); err != nil {
+		t.Fatal(err)
+	}
+	if !statusIs(s, r.RunID, JobStatusSucceeded) {
+		t.Fatal("terminal outcome pruned at finish")
+	}
+	s, err = NewJobStoreRetainingPending(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !statusIs(s, r.RunID, JobStatusSucceeded) {
+		t.Fatal("terminal outcome pruned on restart")
+	}
+}
 func TestAdmissionOptInRequiredAndPressureAdapter(t *testing.T) {
 	s, err := NewJobStore(t.TempDir())
 	if err != nil {
