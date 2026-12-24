@@ -24,10 +24,11 @@ type hostMetricMinute struct {
 }
 
 type hostMetrics struct {
-	mu      sync.Mutex
-	minutes [hostHistoryMinutes]hostMetricMinute
-	rollups hostRollups
-	io      hostIOHistory
+	mu       sync.Mutex
+	minutes  [hostHistoryMinutes]hostMetricMinute
+	rollups  hostRollups
+	io       hostIOHistory
+	capacity hostCapacityState
 }
 
 func hostMinuteIndex(minute int64) int {

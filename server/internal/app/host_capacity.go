@@ -1,0 +1,109 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/tommilevs/Mounvix/server/internal/syscapacity"
+)
+
+const hostCapacityInterval = 1 * time.Minute
+
+type hostCapacityState struct {
+	mu     sync.Mutex
+	at     time.Time
+	sample syscapacity.Snapshot
+}
+
+func (h *hostCapacityState) record(at time.Time, s syscapacity.Snapshot) {
+	if len(s.Filesystems) > syscapacity.MaxFilesystems {
+		s.Filesystems = s.Filesystems[:syscapacity.MaxFilesystems]
+		s.Partial = true
+	}
+	s.Filesystems = append([]syscapacity.Filesystem(nil), s.Filesystems...)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if at.Before(h.at) {
+		return
+	}
+	h.at = at
+	h.sample = s
+}
+
+func (h *hostCapacityState) run(ctx context.Context) {
+	h.runSampler(ctx, hostCapacityInterval, syscapacity.Read)
+}
+
+// One worker at a time, beginning after the initial interval. Local statfs
+// may get stuck in the kernel: App.Close must not wait on a stuck syscall,
+// and no further workers are launched until the preceding sample returns.
+// The buffered channel permits an in-flight worker to finish after cancellation
+// without writing application state or blocking forever.
+func (h *hostCapacityState) runSampler(ctx context.Context, interval time.Duration, collect func(context.Context) syscapacity.Snapshot) {
+	if interval <= 0 || collect == nil {
+		return
+	}
+	for {
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		result := make(chan syscapacity.Snapshot, 1)
+		go func() { result <- collect(ctx) }()
+		select {
+		case <-ctx.Done():
+			return
+		case sample := <-result:
+			if ctx.Err() != nil {
+				return
+			}
+			h.record(time.Now(), sample)
+		}
+	}
+}
+
+type hostCapacityRow struct{ Mount, FS, Total, Used, Free, Available string }
+type hostCapacityView struct {
+	State, At string
+	Partial   bool
+	Rows      []hostCapacityRow
+}
+
+func capacityGiB(n uint64) string { return fmt.Sprintf("%.2f", float64(n)/(1<<30)) }
+func (h *hostCapacityState) snapshot(now time.Time) hostCapacityView {
+	h.mu.Lock()
+	at, s := h.at, h.sample
+	h.mu.Unlock()
+	v := hostCapacityView{State: "host_waiting"}
+	if at.IsZero() {
+		return v
+	}
+	v.At = at.UTC().Format(time.RFC3339)
+	v.Partial = s.Partial
+	if now.Before(at) || now.Sub(at) > 2*hostCapacityInterval {
+		v.State = "host_stale"
+		return v
+	}
+	if !s.Available || len(s.Filesystems) == 0 {
+		v.State = "host_unavailable"
+		return v
+	}
+	for _, f := range s.Filesystems {
+		if f.MountPoint == "" || f.FileSystem == "" || f.TotalBytes == 0 || f.FreeBytes > f.TotalBytes || f.AvailableBytes > f.FreeBytes || f.UsedBytes != f.TotalBytes-f.FreeBytes {
+			v.Partial = true
+			continue
+		}
+		v.Rows = append(v.Rows, hostCapacityRow{Mount: f.MountPoint, FS: f.FileSystem, Total: capacityGiB(f.TotalBytes), Used: capacityGiB(f.UsedBytes), Free: capacityGiB(f.FreeBytes), Available: capacityGiB(f.AvailableBytes)})
+	}
+	if len(v.Rows) == 0 {
+		v.State = "host_unavailable"
+		return v
+	}
+	v.State = "host_available"
+	return v
+}

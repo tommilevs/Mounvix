@@ -294,8 +294,9 @@ func New(cfg Config, cfgPath string) (*App, error) {
 	a.tmpl = mustTemplates(a)
 	a.mux = http.NewServeMux()
 	a.routes()
-	a.background.Add(3)
+	a.background.Add(4)
 	go func() { defer a.background.Done(); a.hostMetrics.run(appCtx, cfg.DataDir) }()
+	go func() { defer a.background.Done(); a.hostMetrics.capacity.run(appCtx) }()
 	go func() { defer a.background.Done(); a.runFeedScheduler(appCtx) }()
 	go func() { defer a.background.Done(); a.runPluginScheduler(appCtx) }()
 	return a, nil
