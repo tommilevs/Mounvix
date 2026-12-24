@@ -1,5 +1,11 @@
 package com.mounvix.app.data.folderpair
 
+/** Shared exact pair/revision check. Revision zero is verified empty state,
+ * not an unavailable or corrupt history read. */
+internal fun verifiedLiveHistory(current: FolderPairState, identity: PairIdentity, revision: Long): Boolean =
+    current.identity == identity && current.revision == revision && revision >= 0 &&
+        (revision != 0L || current.history.isEmpty() && current.checkpoint == null)
+
 /** Exact ephemeral association for a successfully observed preview only.
  * It carries no admission or permission. Keep private enrollment fields in
  * this opaque binding; callers may render only the detached overview.
@@ -25,8 +31,7 @@ internal class LivePreviewDisplayBinding private constructor(
             preview.expiresAtMs == expiresAtMs && preview.size == rowCount
 
     internal fun matchesHistory(current: FolderPairState): Boolean =
-        current.identity == config.identity && current.revision == historyRevision &&
-            (current.revision != 0L || current.history.isEmpty() && current.checkpoint == null)
+        verifiedLiveHistory(current, config.identity, historyRevision)
 
     companion object {
         internal fun capture(config: LiveFolderPairConfig, profile: LiveProfileIdentity,
@@ -34,8 +39,7 @@ internal class LivePreviewDisplayBinding private constructor(
             if (!config.matchesProfile(profile) || preview.policy != config.policy ||
                 preview.policy.allowPreviewTrash || preview.historyRevision < 0 ||
                 preview.historyRevision != (history?.revision ?: 0L) ||
-                history?.let { it.identity != config.identity ||
-                    it.revision == 0L && (it.history.isNotEmpty() || it.checkpoint != null) } == true ||
+                history?.let { !verifiedLiveHistory(it, config.identity, preview.historyRevision) } == true ||
                 preview.createdAtMs < 0 || preview.expiresAtMs <= preview.createdAtMs) return null
             return LivePreviewDisplayBinding(config, profile, enrollmentFingerprint(config),
                 preview.previewId, preview.historyRevision, preview.createdAtMs, preview.expiresAtMs, preview.size)

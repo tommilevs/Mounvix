@@ -15,6 +15,9 @@ internal class LivePreviewAdmission private constructor(
     private val used = AtomicBoolean(false)
     internal fun valid(configNow: LiveFolderPairConfig, nowMs: Long) =
         configNow == config && nowMs >= issuedAtMs && nowMs - issuedAtMs <= 120_000L
+    // Read-only observation; the existing runner remains the only consumer.
+    internal fun available(configNow: LiveFolderPairConfig, nowMs: Long) = !used.get() && valid(configNow, nowMs)
+    internal fun wasConsumed() = used.get()
     internal fun consume(configNow: LiveFolderPairConfig, nowMs: Long) =
         used.compareAndSet(false, true) && valid(configNow, nowMs)
 
