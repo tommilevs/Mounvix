@@ -101,6 +101,9 @@ type providerFixture struct {
 }
 
 func newProviderFixture(t *testing.T) *providerFixture {
+	return newProviderFixtureLimits(t, 64, 128)
+}
+func newProviderFixtureLimits(t *testing.T, maxFile, maxStored int64) *providerFixture {
 	t.Helper()
 	f := &providerFixture{sourceDir: t.TempDir(), dstDir: t.TempDir()}
 	f.sourceID = volumeguard.Identity{MountPoint: f.sourceDir, UUID: "12345678-1234-1234-1234-123456789abc", Marker: markerFixture}
@@ -118,7 +121,7 @@ func newProviderFixture(t *testing.T) *providerFixture {
 	f.authority = &snapshotAuthorityFixture{sourceID: f.sourceID, storageID: f.dstID, allow: true}
 	f.allowed.Store(true)
 	f.grant.Store(true)
-	f.opts = ProviderOptions{MaxFileBytes: 64, MaxStoredBytes: 128, MaxObjects: 4, ReserveBytes: 4096, WorkTimeout: time.Second * 5, Authority: f.authority,
+	f.opts = ProviderOptions{MaxFileBytes: maxFile, MaxStoredBytes: maxStored, MaxObjects: 4, ReserveBytes: 4096, WorkTimeout: time.Second * 5, Authority: f.authority,
 		Isolated: func(*volumeguard.PinnedRoot, *volumeguard.PinnedRoot) bool { return true },
 		Authorize: func(_ context.Context, a CopyAccess) error {
 			if f.held.Load() {

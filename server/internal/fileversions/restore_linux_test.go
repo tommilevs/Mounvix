@@ -67,11 +67,19 @@ type restoredFixture struct {
 }
 
 func newRestoreFixture(t *testing.T) *restoredFixture {
+	return newRestoreFixtureContent(t, "hello", 64, nil)
+}
+func newRestoreFixtureContent(t *testing.T, contents string, maxFile int64, observe func() func()) *restoredFixture {
 	t.Helper()
 	c := context.Background()
-	f := newProviderFixture(t)
-	q := fixtureSource(t, f, "folder/file.txt", "hello")
+	f := newProviderFixtureLimits(t, maxFile, maxFile*2)
+	q := fixtureSource(t, f, "folder/file.txt", contents)
+	done := func() {}
+	if observe != nil {
+		done = observe()
+	}
 	snap, e := f.p.Snapshot(c, q)
+	done()
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -84,7 +92,7 @@ func newRestoreFixture(t *testing.T) *restoredFixture {
 		t.Fatal(e)
 	}
 	pin := pinProviderFixture(t, f.sourceDir, markerFixture)
-	o := Options{Limits: Limits{MaxRecords: 4, MaxPerFile: 2, KeepLatest: 1, MaxFileBytes: 64, MaxTotalBytes: 128, MaxOwnerBytes: 128, MaxAge: time.Hour}, Isolated: func(*volumeguard.PinnedRoot) bool { return true }, Authorize: func(context.Context, Access) error { return nil }, RecordGrant: func(context.Context, Access) (func(), error) { return func() {}, nil }, VerifyObject: f.p.VerifyObject, ProofTimeout: time.Second * 3}
+	o := Options{Limits: Limits{MaxRecords: 4, MaxPerFile: 2, KeepLatest: 1, MaxFileBytes: maxFile, MaxTotalBytes: maxFile * 2, MaxOwnerBytes: maxFile * 2, MaxAge: time.Hour}, Isolated: func(*volumeguard.PinnedRoot) bool { return true }, Authorize: func(context.Context, Access) error { return nil }, RecordGrant: func(context.Context, Access) (func(), error) { return func() {}, nil }, VerifyObject: f.p.VerifyObject, ProofTimeout: time.Second * 3}
 	index, e := openPinned(c, f.sourceID, pin, state, pin.VerifyMarker, o, false)
 	if e != nil {
 		t.Fatal(e)
