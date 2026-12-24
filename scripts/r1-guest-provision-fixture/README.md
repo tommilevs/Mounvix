@@ -26,16 +26,30 @@ under the lifetime fence immediately before the one-time format.
 Admitted plans describe typed enum steps only: root-only runtime reservation,
 private mount/net namespace, private execute-only traversal, fixed nondelegated
 cgroup; both independently pinned/rechecked zero devices before any initial
-ext4; exact per-volume UUID and marker bound to nonce, fixed configuration,
-synthetic file and authentication/share digest receipts, exact readback;
-remount and block read-only, private raw-node identity and final verification.
+ext4; create exact minimal root-only private raw nodes (root:root0600)
+before formatting/mounting, use **those exact paths as mountinfo sources**
+and independently verify them (never mount via an ambient /dev/sdX and
+later hide it). Exact per-volume UUID and marker bound to nonce, fixed
+configuration, synthetic file and authentication/share digest receipts,
+exact readback. A standard ext4 lost+found is retained only if independently
+proven exact empty root:root0700, included in canonical full tree receipts;
+unexpected content or absence is uncertainty, no recursive removal.
+Remount and block read-only, independently verify mount+superblock+block RO
+and exact source/identity before final raw ACL root:20001 mode0440; final
+verification after that ACL. No aliases or real nodes exposed.
 The plan never gives arbitrary command strings or arbitrary file names.
 Private metadata /run/mounvix-r1-lab/<nonce>/meta is root:root 0700.
 The required traversal parent/run path is root:20001 0710 (execute-only to
 the group) **inside the private mount namespace only**, distinct from sensitive
-metadata; no broad chmod. State directory UID/GID20001 mode0700, content directory mode0500, fixed
-fixture files mode0400, raw nodes root:20001 mode0440; mount and block RO
-remain mandatory. The child UID/GID20001 must independently prove it
+metadata; no broad chmod. State directory UID/GID20001 mode0700, state config.json/users.json/shares.json
+UID/GID20001 mode0600 with one link (exact Go StateNamespace stateOwner
+requirement, not 0400). Content directory mode0500, content file0400, marker
+0400 child-readable regular same mount/inode/content (separate VerifyMarker).
+Mount and block RO remain mandatory: state file mode0600 must not permit
+actual writes. Before any launch, also require independently verified
+private read-only EXEC-enabled mount of exact source-attested executable
+at <nonce>/mounvix-dedicated, no writers, no file capability xattr, and
+pinned digest/identity (same inode alone is not immutable). The child UID/GID20001 must independently prove it
 can access exactly the needed read-only volume files/raw nodes but not list
 private traversal directories or read sensitive metadata. Actual permission
 and identity checks, namespace pinning, mountinfo, block read-only enforcement,

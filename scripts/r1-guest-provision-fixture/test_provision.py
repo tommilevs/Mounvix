@@ -54,6 +54,16 @@ class AdmissionTests(unittest.TestCase):
                 self.assertEqual(p.layout.child_uid,20001)
                 self.assertEqual(p.layout.state_dir_mode,0o700)
                 self.assertEqual(p.layout.content_dir_mode,0o500)
+                self.assertEqual(p.layout.state_file_mode,0o600)
+                self.assertEqual(p.layout.content_file_mode,0o400)
+                self.assertEqual(p.layout.marker_mode,0o400)
+                self.assertEqual((p.layout.raw_init_uid,p.layout.raw_init_gid,p.layout.raw_init_mode),(0,0,0o600))
+                self.assertEqual((p.layout.raw_uid,p.layout.raw_gid,p.layout.raw_mode),(0,20001,0o440))
+                self.assertEqual((p.layout.lost_found_name,p.layout.lost_found_uid,p.layout.lost_found_gid,p.layout.lost_found_mode),("lost+found",0,0,0o700))
+                self.assertTrue(p.layout.lost_found_empty)
+                self.assertTrue(p.layout.executable_mount_private_ro and p.layout.executable_exec_enabled
+                                and p.layout.executable_no_writers and p.layout.executable_no_file_caps)
+
                 self.assertTrue(p.layout.private_dir.endswith("/meta"))
                 self.assertNotEqual(p.state.uuid,p.content.uuid)
                 self.assertNotEqual(p.state.marker,p.content.marker)
@@ -68,6 +78,19 @@ class AdmissionTests(unittest.TestCase):
                 self.assertEqual(len(fmt),2)
                 self.assertEqual(len(pinned),2)
                 self.assertLess(max(pinned),min(fmt))
+                for volume in (p.state,p.content):
+                    seq=[x.action for x in p.steps if x.volume==volume]
+                    self.assertLess(seq.index(Action.PRIVATE_RAW_NODE),seq.index(Action.INITIAL_EXT4))
+                    self.assertLess(seq.index(Action.PRIVATE_RAW_NODE),seq.index(Action.PRIVATE_MOUNT))
+                    self.assertLess(seq.index(Action.PRIVATE_MOUNT),seq.index(Action.VERIFY_MOUNT_SOURCE))
+                    self.assertLess(seq.index(Action.VERIFY_MOUNT_SOURCE),seq.index(Action.VERIFY_LOST_FOUND))
+                    self.assertLess(seq.index(Action.VERIFY_LOST_FOUND),seq.index(Action.WRITE_FIXTURE))
+                    self.assertLess(seq.index(Action.REMOUNT_RO),seq.index(Action.VERIFY_RO))
+                    self.assertLess(seq.index(Action.BLOCK_RO),seq.index(Action.VERIFY_RO))
+                    self.assertLess(seq.index(Action.VERIFY_RO),seq.index(Action.FINAL_RAW_ACL))
+                    self.assertLess(seq.index(Action.FINAL_RAW_ACL),seq.index(Action.VERIFY_FINAL))
+                self.assertEqual(p.steps[-2].action,Action.VERIFY_EXECUTABLE)
+
                 self.assertTrue(all(x.volume is None or x.volume.role in (Role.STATE,Role.CONTENT) for x in p.steps))
                 m=RecordingMock(synthetic_receipts(p))
                 self.assertEqual(m.simulate(p,o,NOW),"SYNTHETIC_PLAN_ONLY")

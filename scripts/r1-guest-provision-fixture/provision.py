@@ -361,12 +361,17 @@ class Action(Enum):
     PIN_RECHECK_BLANK = "pin-and-recheck-blank"
     INITIAL_EXT4 = "one-time-initial-ext4"
     PRIVATE_MOUNT = "private-initial-writable-mount"
+    VERIFY_MOUNT_SOURCE = "verify-exact-private-raw-mount-source"
+    VERIFY_LOST_FOUND = "verify-standard-empty-root-owned-lost-found"
     WRITE_FIXTURE = "write-fixed-fixture-once"
     READBACK_FIXTURE = "readback-exact-fixture"
     REMOUNT_RO = "remount-readonly"
     BLOCK_RO = "set-block-readonly"
-    PRIVATE_RAW_NODE = "private-raw-node"
+    PRIVATE_RAW_NODE = "private-root-only-initial-raw-node"
+    VERIFY_RO = "verify-independent-mount-superblock-and-block-readonly"
+    FINAL_RAW_ACL = "final-private-raw-readonly-child-acl"
     VERIFY_FINAL = "verify-final-readonly-identity"
+    VERIFY_EXECUTABLE = "verify-private-readonly-exec-mount-pinned-binary-no-writers-no-file-caps"
     VERIFY_CHILD_ACCESS = "verify-required-readonly-access-and-denied-private-metadata"
 
 
@@ -394,7 +399,29 @@ class Layout:
     child_gid: int = FIXTURE_GID
     state_dir_mode: int = 0o700
     content_dir_mode: int = 0o500
-    fixture_file_mode: int = 0o400
+    # Go stateOwner requires data files exactly0600, UID == child EUID,
+    # nlink1. Mount and block RO, not file mode, enforce no write.
+    state_file_mode: int = 0o600
+    content_file_mode: int = 0o400
+    marker_mode: int = 0o400
+    raw_init_uid: int = 0
+    raw_init_gid: int = 0
+    raw_init_mode: int = 0o600
+    lost_found_name: str = "lost+found"
+    lost_found_uid: int = 0
+    lost_found_gid: int = 0
+    lost_found_mode: int = 0o700
+    lost_found_empty: bool = True
+    # These are mandatory future independent proofs, not current facts.
+    executable_mount_private_ro: bool = True
+    executable_exec_enabled: bool = True
+    executable_no_writers: bool = True
+    executable_no_file_caps: bool = True
+
+    @property
+    def executable_path(self):
+        return self.run_dir + "/mounvix-dedicated"
+
     raw_uid: int = 0
     raw_gid: int = FIXTURE_GID
     raw_mode: int = 0o440
@@ -428,10 +455,16 @@ def admit(expected, observed, now_ns):
              Step(Action.PRIVATE_TRAVERSAL), Step(Action.NONDELEGATED_CGROUP)]
     # Both devices pinned/rechecked before ANY initial formatting.
     steps += [Step(Action.PIN_RECHECK_BLANK,s), Step(Action.PIN_RECHECK_BLANK,c)]
+    # Create exact initial root-only private nodes only after both pins;
+    # use these as mount sources, never the original ambient /dev/sdX.
+    steps += [Step(Action.PRIVATE_RAW_NODE,s), Step(Action.PRIVATE_RAW_NODE,c)]
     for v in (s,c):
         steps += [Step(a,v) for a in (Action.INITIAL_EXT4, Action.PRIVATE_MOUNT,
+                  Action.VERIFY_MOUNT_SOURCE, Action.VERIFY_LOST_FOUND,
                   Action.WRITE_FIXTURE, Action.READBACK_FIXTURE, Action.REMOUNT_RO,
-                  Action.BLOCK_RO, Action.PRIVATE_RAW_NODE, Action.VERIFY_FINAL)]
+                  Action.BLOCK_RO, Action.VERIFY_RO, Action.FINAL_RAW_ACL,
+                  Action.VERIFY_FINAL)]
+    steps.append(Step(Action.VERIFY_EXECUTABLE))
     steps.append(Step(Action.VERIFY_CHILD_ACCESS))
     return Plan(expected, digest(observed), s, c, layout, tuple(steps))
 
