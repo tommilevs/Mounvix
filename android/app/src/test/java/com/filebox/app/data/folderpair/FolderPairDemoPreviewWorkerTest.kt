@@ -1,0 +1,108 @@
+package com.mounvix.app.data.folderpair
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+
+class FolderPairDemoPreviewWorkerTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val key = "a".repeat(64)
+    private fun config(direction: PairDirection = PairDirection.BIDIRECTIONAL) =
+        FolderPairDemoConfig.create(key, "Local demo", "Remote demo", direction)
+
+    @Test fun demoShowsTransferConflictUnknownAndSameWithoutTrash() {
+        val c = config()
+        val r = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000)
+            as DemoPreviewResult.Ready
+        assertEquals(5, r.rows.size)
+        assertEquals(2, r.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(1, r.summary.count(PreviewCategory.CONFLICT))
+        assertEquals(1, r.summary.count(PreviewCategory.BLOCKED))
+        assertEquals(1, r.summary.count(PreviewCategory.NO_CHANGE))
+        assertEquals(0, r.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        assertFalse(c.policy.allowPreviewTrash)
+        assertEquals(PreviewCategory.BLOCKED, r.rows.single { it.relativePath == "unknown.bin" }.category)
+        assertEquals(PreviewCategory.CONFLICT, r.rows.single { it.relativePath == "conflict.docx" }.category)
+        val one = config(PairDirection.LEFT_TO_RIGHT)
+        val left = FolderPairDemoPreviewWorker.run(one, { key }, { DemoConfigRead.Saved(one) }, 1000)
+            as DemoPreviewResult.Ready
+        assertEquals(1, left.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(0, left.summary.count(PreviewCategory.TRASH_CANDIDATE))
+    }
+
+    @Test fun disabledProfileChangedConfigChangedAndCancelledFailClosed() {
+        val c = config()
+        val disabled = c.copy(enabled = false)
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.DISABLED),
+            FolderPairDemoPreviewWorker.run(disabled, { key }, { DemoConfigRead.Saved(disabled) }, 1000))
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.PROFILE_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { null }, { DemoConfigRead.Saved(c) }, 1000))
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CONFIG_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Missing }, 1000))
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CANCELLED),
+            FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000, InventoryCancellation { true }))
+        var reads = 0
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.PROFILE_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { if (++reads == 1) key else "b".repeat(64) },
+                { DemoConfigRead.Saved(c) }, 1000))
+        var stateReads = 0
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CONFIG_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { key },
+                { if (++stateReads == 1) DemoConfigRead.Saved(c) else DemoConfigRead.Missing }, 1000))
+    }
+
+    @Test fun privateConfigPersistsWithProfileIsolationAndCompareAndSwap() {
+        val dir = temp.newFolder()
+        val store = FolderPairDemoConfigStore(dir)
+        val c = config()
+        assertEquals(DemoConfigRead.Missing, store.load(key))
+        assertTrue(store.save(c, DemoConfigRead.Missing))
+        val restart = FolderPairDemoConfigStore(dir)
+        assertEquals(DemoConfigRead.Saved(c), restart.load(key))
+        assertEquals(DemoConfigRead.Missing, restart.load("b".repeat(64)))
+        assertFalse(restart.save(c.copy(enabled = false), DemoConfigRead.Missing))
+        assertFalse(restart.save(config(), DemoConfigRead.Saved(c))) // pair identity cannot drift
+        val disabled = c.copy(enabled = false)
+        assertTrue(restart.save(disabled, DemoConfigRead.Saved(c)))
+        assertEquals(DemoConfigRead.Saved(disabled), store.load(key))
+        val text = dir.listFiles()!!.single().readBytes().toString(Charsets.ISO_8859_1)
+        assertFalse(text.contains("https://"))
+        assertTrue(text.contains(key))
+    }
+
+    @Test fun corruptionAndForeignProfileRecordAreNotOverwritten() {
+        val dir = temp.newFolder()
+        val store = FolderPairDemoConfigStore(dir)
+        val c = config()
+        assertTrue(store.save(c, DemoConfigRead.Missing))
+        val source = dir.listFiles()!!.single()
+        val foreign = dir.resolve("pair-" + "b".repeat(64) + ".cfg")
+        source.copyTo(foreign)
+        assertEquals(DemoConfigRead.Unavailable, store.load("b".repeat(64)))
+        val bytes = source.readBytes()
+        bytes[8] = (bytes[8].toInt() xor 1).toByte()
+        source.writeBytes(bytes)
+        assertEquals(DemoConfigRead.Unavailable, store.load(key))
+        assertFalse(store.save(c, DemoConfigRead.Unavailable))
+        assertArrayEquals(bytes, source.readBytes())
+        assertFalse(store.save(c, DemoConfigRead.Missing))
+    }
+
+    @Test fun boundedProfileRecordsAndLabels() {
+        val dir = temp.newFolder()
+        val store = FolderPairDemoConfigStore(dir)
+        for (i in 0..7) {
+            val k = i.toString().repeat(64)
+            assertTrue(store.save(FolderPairDemoConfig.create(k, "L", "R", PairDirection.BIDIRECTIONAL), DemoConfigRead.Missing))
+        }
+        assertFalse(store.save(FolderPairDemoConfig.create("8".repeat(64), "L", "R", PairDirection.BIDIRECTIONAL), DemoConfigRead.Missing))
+        assertEquals(8, dir.listFiles()!!.size)
+        for (label in listOf("", "a".repeat(65), "path/part", "path\\part", "\u0000")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                FolderPairDemoConfig.create(key, label, "R", PairDirection.BIDIRECTIONAL)
+            }
+        }
+        assertEquals(DemoConfigRead.Unavailable, store.load("../etc"))
+    }
+}
