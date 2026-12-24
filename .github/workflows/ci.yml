@@ -46,7 +46,7 @@ jobs:
         working-directory: scripts/r1-nocloud-plan-fixture
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -m unittest -v test_seed.py test_bootstrap.py
+        run: python3 -m unittest -v test_seed.py test_bootstrap.py test_ordinary.py test_ordinary_inline.py
 
       - name: Test disposable Entware init lifecycle
         if: runner.environment == 'github-hosted'
