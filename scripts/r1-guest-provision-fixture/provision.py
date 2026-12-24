@@ -90,6 +90,10 @@ class DiskSpec:
                 self.size % 512 == 0, "invalid exact disk spec")
         if self.role in (Role.STATE, Role.CONTENT):
             require(self.size == GIB, "fixture disk not exactly 1 GiB")
+        elif self.role is Role.BOOT:
+            require(self.size == 8*GIB, "reviewed boot disk not exactly 8 GiB")
+        elif self.role is Role.CIDATA:
+            require(self.size <= 128*1024*1024, "CIDATA exceeds bound")
         return self
 
 
@@ -134,7 +138,8 @@ class Expected:
                 "duplicate disk identity")
         require(self.root_device not in {d.device for d in specs[1:]},
                 "fixture overlaps root device")
-        require(self.state.serial == "mvr1s-" + self.nonce[:12] and
+        require(self.boot.serial == "mvr1b-" + self.nonce[:12] and
+                self.state.serial == "mvr1s-" + self.nonce[:12] and
                 self.content.serial == "mvr1c-" + self.nonce[:12],
                 "fixture serial not bound to nonce")
         require(type(self.users) is FileDigest and type(self.shares) is FileDigest,
@@ -387,7 +392,8 @@ class Layout:
     traversal_mode: int = 0o710
     child_uid: int = FIXTURE_UID
     child_gid: int = FIXTURE_GID
-    fixture_dir_mode: int = 0o500
+    state_dir_mode: int = 0o700
+    content_dir_mode: int = 0o500
     fixture_file_mode: int = 0o400
     raw_uid: int = 0
     raw_gid: int = FIXTURE_GID
@@ -417,7 +423,7 @@ def admit(expected, observed, now_ns):
                s.files + (file_receipt("config.json", config_bytes(s,c)), expected.users, expected.shares))
     c = Volume(c.role,c.device,c.serial,c.size,c.pin,c.mount,c.raw,c.uuid,c.marker,
                c.files + (file_receipt("file.txt", PAYLOAD),))
-    layout = Layout(RUN_PARENT, expected.runtime_dir, expected.runtime_dir + "/private", expected.cgroup)
+    layout = Layout(RUN_PARENT, expected.runtime_dir, expected.runtime_dir + "/meta", expected.cgroup)
     steps = [Step(Action.RESERVE_RUNTIME), Step(Action.PRIVATE_NAMESPACES),
              Step(Action.PRIVATE_TRAVERSAL), Step(Action.NONDELEGATED_CGROUP)]
     # Both devices pinned/rechecked before ANY initial formatting.

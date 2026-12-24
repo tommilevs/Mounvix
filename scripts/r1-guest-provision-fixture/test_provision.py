@@ -13,7 +13,7 @@ BOOT = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 
 
 def fixture(seed=True):
-    boot = DiskSpec(Role.BOOT, (8,0), "boot-owned", 8*GIB)
+    boot = DiskSpec(Role.BOOT, (8,0), "mvr1b-"+NONCE[:12], 8*GIB)
     state = DiskSpec(Role.STATE,(8,16),"mvr1s-"+NONCE[:12],GIB)
     content = DiskSpec(Role.CONTENT,(8,32),"mvr1c-"+NONCE[:12],GIB)
     cidata = DiskSpec(Role.CIDATA,(11,0),"seed-owned",2*1024*1024) if seed else None
@@ -52,6 +52,9 @@ class AdmissionTests(unittest.TestCase):
                 self.assertEqual(p.layout.traversal_mode,0o710)
                 self.assertEqual(p.layout.traversal_gid,20001)
                 self.assertEqual(p.layout.child_uid,20001)
+                self.assertEqual(p.layout.state_dir_mode,0o700)
+                self.assertEqual(p.layout.content_dir_mode,0o500)
+                self.assertTrue(p.layout.private_dir.endswith("/meta"))
                 self.assertNotEqual(p.state.uuid,p.content.uuid)
                 self.assertNotEqual(p.state.marker,p.content.marker)
                 self.assertEqual([x.name for x in p.state.files],[".mounvix-volume-id","config.json","users.json","shares.json"])
@@ -84,8 +87,10 @@ class AdmissionTests(unittest.TestCase):
         }.items():
             with self.subTest(k=k): self.assert_refused(e,replace(o,**{k:v}))
         self.assert_refused(e,o,NOW+5_000_000_001)
+        self.assert_refused(replace(e,boot=replace(e.boot,serial="foreign")),o)
         for k,v in {"nonce":"0"*32,"dmi_uuid":"bad","boot_id":"bad",
                     "root_device":e.state.device,"state":replace(e.state,size=GIB-512),
+                    "boot":replace(e.boot,size=GIB), "cidata":replace(e.cidata,size=129*1024*1024),
                     "content":replace(e.content,device=e.state.device),
                     "users":FileDigest("../evil","a"*64,3)}.items():
             with self.subTest(expected=k): self.assert_refused(replace(e,**{k:v}),o)

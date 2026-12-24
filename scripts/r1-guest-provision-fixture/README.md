@@ -8,8 +8,9 @@ operations from this fixture. Do not treat mock receipts as observations.
 
 The immutable expected identity binds the reviewed canonical nonzero 32-hex
 nonce, DMI UUID, boot ID, derived NoCloud instance, root whole disk and root
-device, exact QEMU disk serials/device numbers/partition-free 1 GiB sizes,
-optional exact read-only CIDATA seed, and private synthetic users/shares
+device, exact nonce-bound QEMU boot/state/content serials, exact 8 GiB boot and
+partition-free 1 GiB synthetic state/content device numbers/sizes,
+optional exact read-only uppercase CIDATA seed (at most 128 MiB), and private synthetic users/shares
 payload digests. The complete ordered observed whole-disk set must match the
 reviewed boot, state, content and optionally CIDATA; no extra disks. Boot and
 CIDATA are never mutation targets. A fixture disk must be writable and fully
@@ -29,10 +30,12 @@ ext4; exact per-volume UUID and marker bound to nonce, fixed configuration,
 synthetic file and authentication/share digest receipts, exact readback;
 remount and block read-only, private raw-node identity and final verification.
 The plan never gives arbitrary command strings or arbitrary file names.
-Private metadata /run/mounvix-r1-lab/<nonce>/private is root:root 0700.
+Private metadata /run/mounvix-r1-lab/<nonce>/meta is root:root 0700.
 The required traversal parent/run path is root:20001 0710 (execute-only to
 the group) **inside the private mount namespace only**, distinct from sensitive
-metadata; no broad chmod. The child UID/GID20001 must independently prove it
+metadata; no broad chmod. State directory UID/GID20001 mode0700, content directory mode0500, fixed
+fixture files mode0400, raw nodes root:20001 mode0440; mount and block RO
+remain mandatory. The child UID/GID20001 must independently prove it
 can access exactly the needed read-only volume files/raw nodes but not list
 private traversal directories or read sensitive metadata. Actual permission
 and identity checks, namespace pinning, mountinfo, block read-only enforcement,
@@ -54,4 +57,50 @@ not instructions to act on the development host, hypervisor or live router.
 Run only inert tests:
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_provision.py
+```
+
+
+## Read-only guest inventory receipt  separate pre-admission evidence
+
+`inventory.py` adds a bounded metadata probe, not a formatter or executor.
+`probe_inventory(manifest, fake_reader)` marks the receipt provenance as
+`supplied_metadata_not_live`; only the separate `probe_live(manifest)`
+entrypoint labels its fixed Linux metadata capture. There is no CLI or
+automatic call. The actual live entrypoint must be called only after separately
+authorized/verified disposable VM boot, with a host-owned deadline and isolated
+serial collector. Do **not** call it on the development host, hypervisor or
+router. Tests use an in-memory fake only.
+
+The immutable expected manifest binds nonzero nonce, exact QEMU DMI UUID,
+derived cloud instance-id, nonce-bound boot/state/content serials, exact 8 GiB
+boot and 1 GiB fixture sizes, optionally exact uppercase CIDATA read-only
+optical media <=128 MiB. Guest boot ID and major:minor are observed on first
+boot; if independently reviewed in the manifest, they must match exactly.
+Guest identity (QEMU vendor, DMI, boot ID, exact cloud instance) and guest
+loopback-only interface metadata are checked before any block inventory.
+The Linux adapter only reads bounded fixed sysfs/proc/cloud metadata and
+readlinks known device-label metadata, never opens a /dev block node or
+reads filesystem signatures or block contents. It parses complete bounded
+whole-disk/partition parent, serial, size, read-only, holder, and mountinfo
+metadata, rejects unknown/extra/duplicate devices, verifies the root ext4
+mount is on the reviewed boot disk, requires fixture disks unpartitioned,
+unmounted, writable and without holders, and optionally verifies CIDATA
+read-only label link and RO mount state. A second bounded read checks that
+observable identity, topology, and mountinfo have not changed. Any
+incomplete/ambiguous observation is refusal, not a partial success.
+
+The bounded canonical `MOUNVIX_R1_GUEST_INVENTORY_V1` line carries a manifest
+and receipt SHA-256, explicitly unkeyed integrity only. Its status is
+`INVENTORY_ONLY`, authority unavailable. The guest loopback view is not a
+hypervisor no-NIC proof; raw aliases and open writers remain unproven; full
+zero scanning and exclusive block pins are not performed. It cannot be
+promoted to the full `Observation`/provisioning plan without separate
+independent evidence. No actor, capability, mount, raw-node permission,
+format, lease or process operation occurs. The real exclusive pinned device
+adapter and lifetime authority remain missing. Preserve uncertainty and
+never use this inventory to automatically reformat a previously used disk.
+
+Run only fake/synthetic tests:
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_provision.py test_inventory.py
 ```
