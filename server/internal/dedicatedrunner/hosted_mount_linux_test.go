@@ -104,12 +104,206 @@ func fixtureUUID(t *testing.T) string {
 
 var dedicatedLoopName = regexp.MustCompile("^/dev/loop[0-9]+$")
 
-func newDedicatedLoop(t *testing.T, uuid string) string {
+// Each artifact is under a fresh private directory without testing.TempDir
+// recursive cleanup. Any uncertain operation retains disposable evidence;
+// never traverse a possibly still-mounted filesystem.
+type dedicatedVolumeFixture struct {
+	root, image, target, loop                string
+	rootInfo, imageInfo, targetInfo          os.FileInfo
+	allocationAttempted, allocationConfirmed bool
+}
+
+func fixtureSamePath(p string, expected os.FileInfo, dir bool) bool {
+	if expected == nil {
+		return false
+	}
+	info, e := os.Lstat(p)
+	if e != nil || !os.SameFile(info, expected) {
+		return false
+	}
+	if dir {
+		return info.IsDir() && info.Mode()&os.ModeSymlink == 0
+	}
+	return info.Mode().IsRegular()
+}
+
+var fixtureMountEscape = strings.NewReplacer("\\040", " ", "\\011", "\t", "\\012", "\n", "\\134", "\\")
+
+type fixtureMountState struct {
+	targetCount, loopCount int
+	exact                  bool
+}
+
+// Observe exact target and every mount of the loop in this private
+// namespace; stacked/child/aliased mounts are uncertainty, not absence.
+func inspectFixtureMount(target, loop string) (fixtureMountState, error) {
+	var result fixtureMountState
+	f, e := os.Open("/proc/self/mountinfo")
+	if e != nil {
+		return result, e
+	}
+	defer f.Close()
+	raw, e := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+	if e != nil || len(raw) > 4<<20 {
+		return result, fmt.Errorf("mountinfo unavailable")
+	}
+	var dev string
+	if loop != "" {
+		info, e := os.Stat(loop)
+		if e != nil || info.Mode()&os.ModeDevice == 0 || info.Mode()&os.ModeCharDevice != 0 {
+			return result, fmt.Errorf("fixture loop unavailable")
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			return result, fmt.Errorf("fixture block identity unavailable")
+		}
+		dev = fmt.Sprintf("%d:%d", unix.Major(uint64(st.Rdev)), unix.Minor(uint64(st.Rdev)))
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			return result, fmt.Errorf("invalid mountinfo")
+		}
+		sep := 6
+		for sep < len(fields) && fields[sep] != "-" {
+			sep++
+		}
+		if sep+3 >= len(fields) {
+			return result, fmt.Errorf("invalid mountinfo record")
+		}
+		point := fixtureMountEscape.Replace(fields[4])
+		src := fixtureMountEscape.Replace(fields[sep+2])
+		if strings.HasPrefix(point, target+"/") {
+			return result, fmt.Errorf("unexpected child mount")
+		}
+		if loop != "" && (src == loop || fields[2] == dev) {
+			result.loopCount++
+		}
+		if point != target {
+			continue
+		}
+		result.targetCount++
+		if src == loop && loop != "" && fields[2] == dev && fields[3] == "/" && fields[sep+1] == "ext4" {
+			result.exact = true
+		}
+	}
+	if result.targetCount > 1 {
+		return result, fmt.Errorf("stacked fixture target")
+	}
+	return result, nil
+}
+func (v *dedicatedVolumeFixture) ownsLoop() bool {
+	if !v.allocationConfirmed || !dedicatedLoopName.MatchString(v.loop) || !fixtureSamePath(v.image, v.imageInfo, false) {
+		return false
+	}
+	current, e := dedicatedMountCmd("losetup", "-j", v.image)
+	if e != nil || !strings.HasPrefix(current, v.loop+": ") || strings.Contains(current, "\n") {
+		return false
+	}
+	backing, e := dedicatedMountCmd("losetup", "--list", "--noheadings", "--raw", "--output", "BACK-FILE", v.loop)
+	return e == nil && backing == v.image
+}
+func (v *dedicatedVolumeFixture) cleanup(t *testing.T) {
 	t.Helper()
-	image := filepath.Join(t.TempDir(), "disposable.ext4")
-	f, e := os.OpenFile(image, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	retain := func() { t.Error("fixture cleanup uncertain; retained exact disposable artifacts") }
+	if !fixtureSamePath(v.root, v.rootInfo, true) {
+		retain()
+		return
+	}
+	if v.allocationAttempted && !v.allocationConfirmed {
+		retain()
+		return
+	}
+	if v.targetInfo != nil {
+		if v.allocationConfirmed && !v.ownsLoop() {
+			retain()
+			return
+		}
+		state, e := inspectFixtureMount(v.target, v.loop)
+		if e != nil {
+			retain()
+			return
+		}
+		if state.targetCount > 0 {
+			if !v.ownsLoop() || !state.exact || state.targetCount != 1 || state.loopCount != 1 {
+				retain()
+				return
+			}
+			if _, e = dedicatedMountCmd("umount", "--no-mtab", v.target); e != nil {
+				retain()
+				return
+			}
+		}
+		state, e = inspectFixtureMount(v.target, v.loop)
+		if e != nil || state.targetCount != 0 || state.loopCount != 0 || !fixtureSamePath(v.target, v.targetInfo, true) {
+			retain()
+			return
+		}
+	}
+	if v.allocationConfirmed {
+		if !v.ownsLoop() {
+			retain()
+			return
+		}
+		if _, e := dedicatedMountCmd("losetup", "-d", v.loop); e != nil {
+			retain()
+			return
+		}
+		current, e := dedicatedMountCmd("losetup", "-j", v.image)
+		if e != nil || current != "" {
+			retain()
+			return
+		}
+	}
+	if v.targetInfo != nil {
+		if !fixtureSamePath(v.target, v.targetInfo, true) || os.Remove(v.target) != nil {
+			retain()
+			return
+		}
+	}
+	if v.imageInfo != nil {
+		if !fixtureSamePath(v.image, v.imageInfo, false) || os.Remove(v.image) != nil {
+			retain()
+			return
+		}
+	}
+	// Nonrecursive removal only: unexpected files leave the root intact.
+	if os.Remove(v.root) != nil {
+		retain()
+	}
+}
+func newDedicatedVolumeFixture(t *testing.T, uuid string) *dedicatedVolumeFixture {
+	t.Helper()
+	root, e := os.MkdirTemp("", "mounvix-dedicated-hosted-")
 	if e != nil {
 		t.Fatal(e)
+	}
+	v := &dedicatedVolumeFixture{root: root, image: filepath.Join(root, "disposable.ext4"), target: filepath.Join(root, "mount")}
+	// Register before creating image, allocating loop or attempting mount.
+	t.Cleanup(func() { v.cleanup(t) })
+	resolved, e := filepath.EvalSymlinks(root)
+	if e != nil || resolved != root || !filepath.IsAbs(root) || filepath.Clean(root) != root || strings.ContainsAny(root, " \t\r\n\\") {
+		t.Fatal("unsafe fixture root")
+	}
+	v.rootInfo, e = os.Lstat(root)
+	if e != nil || !fixtureSamePath(root, v.rootInfo, true) {
+		t.Fatal("private fixture directory unavailable")
+	}
+	if e = os.Mkdir(v.target, 0700); e != nil {
+		t.Fatal(e)
+	}
+	v.targetInfo, e = os.Lstat(v.target)
+	if e != nil {
+		t.Fatal(e)
+	}
+	f, e := os.OpenFile(v.image, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	v.imageInfo, e = f.Stat()
+	if e != nil || !v.imageInfo.Mode().IsRegular() {
+		f.Close()
+		t.Fatal("fixture image not regular")
 	}
 	if e = f.Truncate(32 << 20); e != nil {
 		f.Close()
@@ -118,62 +312,31 @@ func newDedicatedLoop(t *testing.T, uuid string) string {
 	if e = f.Close(); e != nil {
 		t.Fatal(e)
 	}
-	st, e := os.Lstat(image)
-	if e != nil || !st.Mode().IsRegular() {
-		t.Fatal("fixture image not regular")
+	if !fixtureSamePath(v.image, v.imageInfo, false) {
+		t.Fatal("fixture image replaced")
 	}
-	mustDedicatedMountCmd(t, "mkfs.ext4", "-F", "-q", "-U", uuid, image)
-	loop := mustDedicatedMountCmd(t, "losetup", "--find", "--show", "--nooverlap", image)
-	if !dedicatedLoopName.MatchString(loop) {
-		t.Fatal("unexpected allocated loop")
+	mustDedicatedMountCmd(t, "mkfs.ext4", "-F", "-q", "-U", uuid, v.image)
+	v.allocationAttempted = true
+	loop, e := dedicatedMountCmd("losetup", "--find", "--show", "--nooverlap", v.image)
+	if e != nil || !dedicatedLoopName.MatchString(loop) {
+		t.Fatal("fixture loop allocation uncertain")
 	}
-	owns := func() (bool, error) {
-		current, e := dedicatedMountCmd("losetup", "-j", image)
-		if e != nil {
-			return false, e
-		}
-		if current == "" {
-			return false, nil
-		}
-		if !strings.HasPrefix(current, loop+": ") || strings.Contains(current, "\n") {
-			return false, fmt.Errorf("unexpected loop association")
-		}
-		return true, nil
-	}
-	t.Cleanup(func() {
-		own, e := owns()
-		if e != nil {
-			t.Error(e)
-			return
-		}
-		if !own {
-			return
-		}
-		if _, e = dedicatedMountCmd("losetup", "-d", loop); e != nil {
-			t.Error(e)
-		}
-	})
-	if own, e := owns(); e != nil || !own {
+	v.loop = loop
+	v.allocationConfirmed = true
+	if !v.ownsLoop() {
+		v.allocationConfirmed = false
 		t.Fatal("allocated loop backing image mismatch")
 	}
-	return loop
-}
-func dedicatedMount(t *testing.T, loop, target string) {
-	t.Helper()
-	if !dedicatedLoopName.MatchString(loop) {
-		t.Fatal("unexpected fixture source")
+	state, e := inspectFixtureMount(v.target, v.loop)
+	if e != nil || state.targetCount != 0 || state.loopCount != 0 {
+		t.Fatal("fixture already mounted")
 	}
-	mustDedicatedMountCmd(t, "mount", "--no-mtab", "-t", "ext4", "-o", "nosuid,nodev,noexec", "--source", loop, "--target", target)
-	t.Cleanup(func() {
-		source, e := dedicatedMountCmd("findmnt", "-rn", "-o", "SOURCE", "--mountpoint", target)
-		if e != nil || source != loop {
-			t.Error("refusing to unmount unexpected fixture source")
-			return
-		}
-		if _, e = dedicatedMountCmd("umount", "--no-mtab", target); e != nil {
-			t.Error(e)
-		}
-	})
+	mustDedicatedMountCmd(t, "mount", "--no-mtab", "-t", "ext4", "-o", "nosuid,nodev,noexec", "--source", v.loop, "--target", v.target)
+	state, e = inspectFixtureMount(v.target, v.loop)
+	if e != nil || !state.exact || state.targetCount != 1 || state.loopCount != 1 {
+		t.Fatal("fixture mount identity unavailable")
+	}
+	return v
 }
 func fixtureReadOnly(path string) bool {
 	var st unix.Statfs_t
@@ -249,14 +412,15 @@ func TestDedicatedHostedRunnerChild(t *testing.T) {
 func TestDedicatedHostedRunnerRealMount(t *testing.T) {
 	requireDedicatedHostedMount(t)
 	marker := strings.Repeat("a", 32)
-	sid := volumeguard.Identity{MountPoint: t.TempDir(), UUID: fixtureUUID(t), Marker: marker}
-	cid := volumeguard.Identity{MountPoint: t.TempDir(), UUID: fixtureUUID(t), Marker: strings.Repeat("b", 32)}
-	stateLoop, contentLoop := newDedicatedLoop(t, sid.UUID), newDedicatedLoop(t, cid.UUID)
+	stateUUID, contentUUID := fixtureUUID(t), fixtureUUID(t)
+	stateDisk := newDedicatedVolumeFixture(t, stateUUID)
+	contentDisk := newDedicatedVolumeFixture(t, contentUUID)
+	sid := volumeguard.Identity{MountPoint: stateDisk.target, UUID: stateUUID, Marker: marker}
+	cid := volumeguard.Identity{MountPoint: contentDisk.target, UUID: contentUUID, Marker: strings.Repeat("b", 32)}
+	stateLoop, contentLoop := stateDisk.loop, contentDisk.loop
 	if stateLoop == contentLoop {
 		t.Fatal("fixture loops not distinct")
 	}
-	dedicatedMount(t, stateLoop, sid.MountPoint)
-	dedicatedMount(t, contentLoop, cid.MountPoint)
 	if e := os.Chmod(sid.MountPoint, 0700); e != nil {
 		t.Fatal(e)
 	}
