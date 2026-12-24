@@ -1,0 +1,64 @@
+//go:build linux
+
+// Test-only shim: copy into an isolated source snapshot's internal/dedicatedrunner
+// package solely to exercise the exact, existing unprivileged test constructor.
+package dedicatedrunner
+
+import (
+	"os"
+	"strconv"
+	"testing"
+)
+
+func TestIndependentPythonSupervisorWire(t *testing.T) {
+	if os.Getenv("MOUNVIX_R1_CHILD_FIXTURE") != "1" || os.Geteuid() == 0 || os.Getuid() != os.Geteuid() {
+		t.Fatal("only explicit unprivileged synthetic child fixture is allowed")
+	}
+	fd, e := strconv.Atoi(os.Getenv("MOUNVIX_R1_FIXTURE_FD"))
+	if e != nil || fd < 3 {
+		t.Fatal("fixture descriptor unavailable")
+	}
+	pid, e := strconv.ParseInt(os.Getenv("MOUNVIX_R1_FIXTURE_PEER_PID"), 10, 32)
+	if e != nil || pid <= 1 {
+		t.Fatal("fixture peer unavailable")
+	}
+	f := os.NewFile(uintptr(fd), "fixture")
+	if f == nil {
+		t.Fatal("fixture descriptor unavailable")
+	}
+	defer f.Close()
+	var key [32]byte
+	for n := range key {
+		key[n] = byte(n + 1) // public test vector only
+	}
+	b := fixtureBinding()
+	b.State.MountPoint = "/state<&>\u2028\u2029-é"
+	lease, err := newLeaseClient(f, int32(pid), uint32(os.Geteuid()), key, b)
+	if err != nil {
+		t.Fatal("fixture peer pin unavailable")
+	}
+	defer lease.Abort()
+	if _, err = lease.AcquireDedicatedRuntime(b.State, b.Content); err != nil {
+		t.Fatal("acquire compatibility failed")
+	}
+	mode := os.Getenv("MOUNVIX_R1_FIXTURE_MODE")
+	err = lease.VerifyDedicatedRuntime(b.State, b.Content)
+	if mode == "disconnect" {
+		if err == nil || lease.CloseAfterDrain(nil) == nil {
+			t.Fatal("disconnect incorrectly accepted")
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal("verify compatibility failed")
+	}
+	if mode == "uncertain" {
+		if lease.CloseAfterDrain(ErrUnavailable) == nil {
+			t.Fatal("uncertainty erased")
+		}
+		return
+	}
+	if mode != "clean" || lease.CloseAfterDrain(nil) != nil {
+		t.Fatal("clean drain compatibility failed")
+	}
+}
