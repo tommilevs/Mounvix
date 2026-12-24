@@ -73,6 +73,7 @@ type Permit struct {
 	Sender, Receiver Peer
 	Metadata         Metadata
 	ExpiresAt        time.Time
+	seal             string // process-local non-exported capability witness
 }
 
 // Policy is mandatory. Resolve derives the registered endpoint and pinned
@@ -103,6 +104,7 @@ const (
 	accepted
 	confirmed
 	consumed
+	completed
 	revoked
 )
 
@@ -113,6 +115,7 @@ type record struct {
 	phase       phase
 	code        string
 	grantDigest string
+	permitSeal  string
 }
 type rateEntry struct {
 	started time.Time
@@ -279,7 +282,7 @@ func (m *Manager) pruneLocked(now time.Time) {
 func (m *Manager) activeLocked(p Peer) int {
 	count := 0
 	for _, r := range m.records {
-		if r.phase == consumed || r.phase == revoked {
+		if r.phase == completed || r.phase == revoked {
 			continue
 		}
 		// Rate/cap identity follows the trusted device key, not replaceable port.
@@ -596,8 +599,8 @@ func (m *Manager) ConsumeGrant(ctx context.Context, actor, grant string, expecte
 			return ErrUnavailable
 		}
 		delete(m.grants, hash)
-		r.grantDigest, r.phase = "", consumed
-		out = Permit{ID: id, Sender: r.detail.Sender, Receiver: receiver, Metadata: metadata, ExpiresAt: r.detail.ExpiresAt}
+		r.grantDigest, r.permitSeal, r.phase = "", hash, consumed
+		out = Permit{ID: id, Sender: r.detail.Sender, Receiver: receiver, Metadata: metadata, ExpiresAt: r.detail.ExpiresAt, seal: hash}
 		return nil
 	})
 	if e != nil {
@@ -606,9 +609,9 @@ func (m *Manager) ConsumeGrant(ctx context.Context, actor, grant string, expecte
 	return out, nil
 }
 
-// Revoke is available to either exact trusted participant before consumption.
-// It never cancels or deletes a separately running transfer, which does not
-// exist in this foundation. Terminal records remain bounded until expiry.
+// Revoke is available to either exact trusted participant before atomic
+// publication/finalization, including an active consumed permit. It never
+// removes an already published transfer. Terminal records remain bounded.
 func (m *Manager) Revoke(ctx context.Context, actor, id string) error {
 	p, e := m.actor(ctx, actor)
 	if e != nil {
@@ -621,12 +624,12 @@ func (m *Manager) Revoke(ctx context.Context, actor, id string) error {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		r := m.currentLocked(id)
-		if r == nil || r.phase == consumed || r.phase == revoked ||
+		if r == nil || r.phase == completed || r.phase == revoked ||
 			(r.detail.Sender != p && (r.phase == offered || r.recipient != p)) {
 			return ErrUnavailable
 		}
 		delete(m.grants, r.grantDigest)
-		r.grantDigest, r.code, r.phase = "", "", revoked
+		r.grantDigest, r.permitSeal, r.code, r.phase = "", "", "", revoked
 		return nil
 	})
 }

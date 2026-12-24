@@ -43,8 +43,12 @@ Never auto accept because QR scan/discovery succeeded.
    and LAN state during payload. No DNS/redirect/rebinding/public fallback.
    No automatic retry of consumed/ambiguous capabilities.
 
-Either exact participant may revoke before consumption. Actual transfer
-cancellation after permit use is a separate integration gate. No raw bearer,
+Either exact participant may revoke before atomic publication, including an
+active consumed permit. CheckPermit revalidates the private process-local
+witness at streaming checkpoints; PublishPermit holds trusted bindings through
+one terminal, synchronous publication callback; AbortPermit finalizes failures.
+No automatic reissue, rollback or deletion is authorized. The direct transport
+must still enforce cancellation and trusted connection binding. No raw bearer,
 actor/session handle or filename is retained in records, and no logs/URL
 generation in this package. The comparison code is a human cross-check, not an
 authentication substitute for trusted device key proof.
