@@ -52,7 +52,7 @@ func newZIPPinFixture(t *testing.T) *zipPinnedFixture {
 		t.Fatal(e)
 	}
 	seedTestAdmin(t, cfg.DataDir)
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}

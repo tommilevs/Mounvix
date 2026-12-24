@@ -54,7 +54,7 @@ func TestTrashOptInNormalAppAndMissingMountRefused(t *testing.T) {
 	if e := os.WriteFile(filepath.Join(volume, volumeguard.MarkerName), []byte(cfg.Roots[0].VolumeGuard.Marker), 0600); e != nil {
 		t.Fatal(e)
 	}
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -100,7 +100,7 @@ func TestTrashAppRealSessionACLReceiptHistoryAndNoOverwrite(t *testing.T) {
 	cfg, p, _ := guardedFixtureConfig(t)
 	cfg.PublicBasePath = "/mvx"
 	seedTestAdmin(t, cfg.DataDir)
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -291,7 +291,7 @@ func TestTrashAppRealSessionACLReceiptHistoryAndNoOverwrite(t *testing.T) {
 func TestTrashAppStableMutationGrantExactScopeAndRevocation(t *testing.T) {
 	cfg, p, _ := guardedFixtureConfig(t)
 	seedTestAdmin(t, cfg.DataDir)
-	a, e := New(cfg, p)
+	a, e := newAdmittedGuardedFixtureApp(t, cfg, p)
 	if e != nil {
 		t.Fatal(e)
 	}
