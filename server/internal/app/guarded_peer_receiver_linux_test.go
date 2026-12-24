@@ -151,7 +151,7 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, mode := range []string{"success", "collision", "wrong-grant", "revoked", "expired", "acl", "lease", "capacity", "approval", "stage-hidden"} {
+	for _, mode := range []string{"success", "collision", "wrong-grant", "revoked", "expired", "acl", "lease", "capacity", "approval", "dir-reuse", "stage-reuse", "stage-hidden"} {
 		t.Run(mode, func(t *testing.T) {
 			manager, e := peerpair.New(peerpair.Options{LANPrefixes: prefixes}, peerFixtureTrust{sender.Peer, recipient.Peer})
 			if e != nil {
@@ -182,7 +182,14 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 			if mode == "collision" {
 				batch = "batch-success"
 			}
-			approval := PeerReceiveApproval{PairID: pending.ID, Sender: pending.Sender, Receiver: pending.Receiver, Metadata: pending.Metadata, ExpiresAt: pending.ExpiresAt, Actor: "recipient", Owner: "owner", Root: "share", Directory: "destination", Batch: batch}
+			directory := "destination"
+			if mode == "dir-reuse" {
+				directory = "destination-reuse"
+				if e = os.Mkdir(filepath.Join(mount, directory), 0700); e != nil {
+					t.Fatal(e)
+				}
+			}
+			approval := PeerReceiveApproval{PairID: pending.ID, Sender: pending.Sender, Receiver: pending.Receiver, Metadata: pending.Metadata, ExpiresAt: pending.ExpiresAt, Actor: "recipient", Owner: "owner", Root: "share", Directory: directory, Batch: batch}
 			consent := &peerFixtureApproval{}
 			consent.ok.Store(true)
 			lease := &peerFixtureLease{}
@@ -285,6 +292,70 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 				lease.ok.Store(false)
 			case "approval":
 				consent.ok.Store(false)
+			case "dir-reuse", "stage-reuse":
+				stageMode := mode == "stage-reuse"
+				leaf := directory
+				if stageMode {
+					leaf = ".mounvix-peer-staging"
+				}
+				path := filepath.Join(mount, leaf)
+				currentStamp := func() volumeguard.DirectoryStamp {
+					t.Helper()
+					pin, e := guard.open(id)
+					if e != nil {
+						t.Fatal(e)
+					}
+					defer pin.Close()
+					var root *os.Root
+					if stageMode {
+						root, e = pin.OpenPeerStagingRoot()
+					} else {
+						root, e = pin.OpenDirectoryRoot(leaf)
+					}
+					if e != nil {
+						t.Fatal(e)
+					}
+					defer root.Close()
+					var s volumeguard.DirectoryStamp
+					if stageMode {
+						s, e = pin.VerifyPeerStagingStamp(root)
+					} else {
+						s, e = pin.VerifyDirectoryStamp(leaf, root)
+					}
+					if e != nil {
+						t.Fatal(e)
+					}
+					return s
+				}
+				initial := currentStamp()
+				if e = os.Remove(path); e != nil {
+					t.Fatal(e)
+				}
+				observed := false
+				for i := 0; i < 128; i++ {
+					if e = os.Mkdir(path, 0700); e != nil {
+						t.Fatal(e)
+					}
+					next := currentStamp()
+					if next.Inode == initial.Inode {
+						if next.Generation == initial.Generation {
+							t.Fatal("generation reused")
+						}
+						observed = true
+						t.Logf("same-inode recreation attempt %d", i+1)
+						break
+					}
+					if e = os.Remove(path); e != nil {
+						t.Fatal(e)
+					}
+				}
+				if !observed {
+					if e = os.Mkdir(path, 0700); e != nil {
+						t.Fatal(e)
+					}
+					t.Skip("no inode reuse in bounded fixture")
+				}
+
 			}
 			request := func(grant string) int {
 				t.Helper()
@@ -313,7 +384,7 @@ func TestGuardedPeerReceiverTLSFixture(t *testing.T) {
 				return resp.StatusCode
 			}
 			status := request(grant)
-			final := filepath.Join(mount, "destination", batch, "a.txt")
+			final := filepath.Join(mount, directory, batch, "a.txt")
 			if mode == "success" {
 				if status != 201 {
 					t.Fatalf("successful E2E status %d", status)

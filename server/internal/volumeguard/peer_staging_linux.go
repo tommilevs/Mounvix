@@ -58,26 +58,57 @@ func (p *PinnedRoot) privatePeerDirectory(f *os.File) (os.FileInfo, error) {
 	return info, nil
 }
 func (p *PinnedRoot) VerifyPeerStagingRoot(r *os.Root) (uint64, error) {
+	stamp, e := p.verifyPeerStagingRoot(r, false)
+	return stamp.Inode, e
+}
+
+// VerifyPeerStagingStamp binds the private root generation as well as exact
+// mount and inode. No fallback for an unverified generation.
+func (p *PinnedRoot) VerifyPeerStagingStamp(r *os.Root) (DirectoryStamp, error) {
+	return p.verifyPeerStagingRoot(r, true)
+}
+func (p *PinnedRoot) verifyPeerStagingRoot(r *os.Root, generation bool) (DirectoryStamp, error) {
 	if r == nil {
-		return 0, ErrUnavailable
+		return DirectoryStamp{}, ErrUnavailable
 	}
 	current, e := p.peerStage()
 	if e != nil {
-		return 0, e
+		return DirectoryStamp{}, e
 	}
 	defer current.Close()
 	pinned, e := r.Open(".")
 	if e != nil {
-		return 0, ErrUnavailable
+		return DirectoryStamp{}, ErrUnavailable
 	}
 	defer pinned.Close()
 	ci, e := p.privatePeerDirectory(current)
 	if e != nil {
-		return 0, e
+		return DirectoryStamp{}, e
 	}
 	pi, e := p.privatePeerDirectory(pinned)
 	if e != nil || !os.SameFile(ci, pi) || p.VerifyMarker() != nil {
-		return 0, ErrUnavailable
+		return DirectoryStamp{}, ErrUnavailable
 	}
-	return uint64(pi.Sys().(*syscall.Stat_t).Ino), nil
+	stamp := DirectoryStamp{Inode: uint64(pi.Sys().(*syscall.Stat_t).Ino)}
+	if generation {
+		reader, e := reopenDescriptor(current, os.O_RDONLY, 0)
+		if e != nil {
+			return DirectoryStamp{}, ErrUnavailable
+		}
+		defer reader.Close()
+		info, e := p.privatePeerDirectory(reader)
+		if e != nil || !os.SameFile(info, ci) {
+			return DirectoryStamp{}, ErrUnavailable
+		}
+		a, e := inodeGeneration(reader)
+		if e != nil {
+			return DirectoryStamp{}, ErrUnavailable
+		}
+		b, e := inodeGeneration(pinned)
+		if e != nil || a != b || p.VerifyMarker() != nil {
+			return DirectoryStamp{}, ErrUnavailable
+		}
+		stamp.Generation = b
+	}
+	return stamp, nil
 }

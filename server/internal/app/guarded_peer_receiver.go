@@ -123,11 +123,11 @@ func (a *App) newGuardedPeerReceiver(opt GuardedPeerOptions, guard *guardedGuest
 			return e
 		}
 		defer stage.Close()
-		ino, e := pin.VerifyPeerStagingRoot(stage)
+		ino, e := pin.VerifyPeerStagingStamp(stage)
 		if e != nil {
 			return e
 		}
-		p.stageInode = ino
+		p.stageStamp = ino
 		return nil
 	})
 	if e != nil {
@@ -166,7 +166,7 @@ type guardedPeerDestination struct {
 	approval   PeerReceiveApproval
 	local      PeerLocalApproval
 	target     guestdrop.Target
-	stageInode uint64
+	stageStamp volumeguard.DirectoryStamp
 }
 
 func (p *guardedPeerDestination) approved(ctx context.Context) bool {
@@ -177,11 +177,11 @@ func (p *guardedPeerDestination) matches(ctx context.Context, q peerpair.Permit,
 	return p.approved(ctx) && q.ID == a.PairID && q.Sender == a.Sender && q.Receiver == a.Receiver && q.Metadata == a.Metadata && q.ExpiresAt.Equal(a.ExpiresAt) && batch == a.Batch
 }
 func (p *guardedPeerDestination) current(pin *volumeguard.PinnedRoot, id volumeguard.Identity, d peertransfer.Destination) bool {
-	stage, e := pin.VerifyPeerStagingRoot(d.Staging)
-	if e != nil || stage != p.stageInode {
+	stage, e := pin.VerifyPeerStagingStamp(d.Staging)
+	if e != nil || stage != p.stageStamp {
 		return false
 	}
-	final, e := pin.VerifyDirectoryRoot(p.target.Directory, d.Final)
+	final, e := pin.VerifyDirectoryStamp(p.target.Directory, d.Final)
 	return e == nil && guestBinding(id, p.target, final) == p.target.VolumeBinding
 }
 func (p *guardedPeerDestination) OpenDestination(ctx context.Context, q peerpair.Permit, batch string) (peertransfer.Destination, error) {
