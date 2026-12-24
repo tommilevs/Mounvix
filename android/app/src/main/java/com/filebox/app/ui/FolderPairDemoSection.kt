@@ -164,7 +164,7 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
                 }
                 when (result) {
                     is DemoPreviewResult.Ready -> ready = result
-                    is DemoPreviewResult.Blocked -> message = "Пробный просмотр остановлен: " + result.reason.name
+                    is DemoPreviewResult.Blocked -> message = demoPreviewFailureText(result.reason)
                 }
             }
         }) { Text("Построить пробный план (dry-run)") }
@@ -184,9 +184,12 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
                     val count = demo.summary.count(category)
                     if (count > 0) Text(categoryLabel(category) + ": " + count)
                 }
-                for (row in demo.rows) Text(row.relativePath + ": " + categoryLabel(row.category) +
-                    (row.action?.let { " (" + it.name + ")" } ?: ""),
-                    style = MaterialTheme.typography.bodySmall)
+                Text(demoTransferEstimate(demo.summary), style = MaterialTheme.typography.bodySmall)
+                for (row in demo.rows) {
+                    Text(row.relativePath + ": " + categoryLabel(row.category),
+                        style = MaterialTheme.typography.bodySmall)
+                    Text(demoRowExplanation(row), style = MaterialTheme.typography.bodySmall)
+                }
                 Text("Конфликт сохраняет обе версии; неизвестное состояние блокирует действие. Это не разрешение на выполнение.",
                     style = MaterialTheme.typography.bodySmall)
             }
