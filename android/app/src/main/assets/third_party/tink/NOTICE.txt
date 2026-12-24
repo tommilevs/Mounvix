@@ -50,6 +50,30 @@ Kotlin Standard Library 1.9.22
   Apache License 2.0. Source: https://github.com/JetBrains/kotlin/tree/v1.9.22
   Full license: LICENSE-APACHE-2.0.txt
 
+Additional selected Kotlin/JetBrains dependencies (offline release graph
+at 889c225562ec41598f6deced9ef3c6a57e386ebd; no signed APK inspected):
+
+JetBrains Java Annotations 23.0.0
+  Copyright 2000-2016 JetBrains s.r.o. (pinned upstream license appendix).
+  Apache License 2.0. Version-specific upstream license:
+  https://github.com/JetBrains/java-annotations/blob/23.0.0/LICENSE.txt
+  Full shared legal terms: LICENSE-APACHE-2.0.txt
+
+Kotlin stdlib-jdk7 and stdlib-jdk8 compatibility artifacts 1.9.10
+  Copyright 2010-2020 JetBrains s.r.o. and Kotlin Programming Language
+  contributors (jdk7 source header); Copyright 2010-2017 JetBrains s.r.o.
+  (jdk8 source header). Apache License 2.0.
+  Source: https://github.com/JetBrains/kotlin/tree/v1.9.10
+  Full license: LICENSE-APACHE-2.0.txt
+
+Kotlin stdlib-common 1.9.22 was selected as metadata/constraint only in
+the observed graph; no cached standalone JAR or packaged artifact is asserted.
+Source license: https://github.com/JetBrains/kotlin/blob/v1.9.22/license/LICENSE.txt
+
+These observed selections and cache hashes do not authenticate the binaries
+or establish what is shipped in the APK. Complete release inventory and
+independent provenance verification remain required.
+
 See manifest.json for exact coordinates, evidence hashes, provenance and
 unresolved release gates. The release dependency graph and packaged component
 inventory must be independently reviewed before shipping.
