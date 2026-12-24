@@ -3,29 +3,22 @@
 package app
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/tommilevs/Mounvix/server/internal/guestdrop"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
-
-type guestFixtureLease struct{ valid atomic.Bool }
-
-func (l *guestFixtureLease) Verify(volumeguard.Identity) error {
-	if !l.valid.Load() {
-		return errGuestRouteDisabled
-	}
-	return nil
-}
 
 func TestGuestDropRoutesOptInFixture(t *testing.T) {
 	mount := t.TempDir()
@@ -45,9 +38,13 @@ func TestGuestDropRoutesOptInFixture(t *testing.T) {
 	a := &App{cfg: Config{DataDir: state, PluginDir: filepath.Join(state, "plugins"), PublicBasePath: "/mounvix", PublicScheme: "https", Roots: []Root{{Name: "share", Path: mount, VolumeGuard: &id}}}, cfgPath: filepath.Join(state, "config.json"), store: &Store{sessions: map[string]session{}, users: []*User{{Name: "owner", Role: "user", ACL: map[string]string{"share": "rw"}}, {Name: "other", Role: "user", ACL: map[string]string{"share": "r"}}}}}
 	srv := httptest.NewUnstartedServer(nil)
 	defer srv.Close()
-	lease := &guestFixtureLease{}
-	lease.valid.Store(true)
-	opt := GuestDropRouteOptions{Enabled: true, Origin: "https://" + srv.Listener.Addr().String(), Lease: lease, HTTP: guestdrop.HTTPOptions{IPLimit: 100, LinkLimit: 5, MaxBodyBytes: 16}}
+	coordinator, authority := newRouteWriterFixture(t, id)
+	wrong, e := coordinator.Acquire(context.Background(), id, volumewriter.PeerUpload)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer wrong.Release()
+	opt := GuestDropRouteOptions{Enabled: true, Origin: "https://" + srv.Listener.Addr().String(), Lease: wrong, HTTP: guestdrop.HTTPOptions{IPLimit: 100, LinkLimit: 6, MaxBodyBytes: 16}}
 	if _, e = a.NewGuestDropRoutes(opt); e == nil {
 		t.Fatal("ordinary directory established as production mount")
 	}
@@ -81,11 +78,34 @@ func TestGuestDropRoutesOptInFixture(t *testing.T) {
 		t.Fatal("normal app mux accepted")
 	}
 	a.mux = nil
+	if _, e = a.newGuestDropRoutes(opt, p); e == nil {
+		t.Fatal("wrong-feature lease accepted")
+	}
+	if e = wrong.Release(); e != nil {
+		t.Fatal(e)
+	}
+	lease, e := coordinator.Acquire(context.Background(), id, volumewriter.GuestUpload)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer lease.Release()
+	opt.Lease = lease
+	a.cfg.Roots = append(a.cfg.Roots, Root{Name: "other", Path: mount, VolumeGuard: &id})
+	if _, e = a.newGuestDropRoutes(opt, p); e == nil {
+		t.Fatal("multi-root dedicated mode accepted")
+	}
+	a.cfg.Roots = a.cfg.Roots[:1]
 	route, e := a.newGuestDropRoutes(opt, p)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer route.Close()
+	if _, e = a.newGuestDropRoutes(opt, p); e == nil {
+		t.Fatal("same lease reused by second route")
+	}
+	if e = lease.Release(); !errors.Is(e, volumewriter.ErrBusy) {
+		t.Fatal("lease released before drain")
+	}
 	srv.Config.Handler = route
 	srv.StartTLS()
 	plain := httptest.NewRequest("GET", opt.Origin+"/mounvix/guestdrop/", nil)
@@ -179,6 +199,15 @@ func TestGuestDropRoutesOptInFixture(t *testing.T) {
 		t.Fatal("receipt")
 	}
 	auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(created.Token+":"))
+	a.cfgMu.Lock()
+	a.cfg.Roots = append(a.cfg.Roots, Root{Name: "other", Path: mount, VolumeGuard: &id})
+	a.cfgMu.Unlock()
+	if status, _, _ := call("POST", upload, "abc", "", "", opt.Origin, auth, "multi.txt"); status != 403 {
+		t.Fatal("live multi-root change accepted")
+	}
+	a.cfgMu.Lock()
+	a.cfg.Roots = a.cfg.Roots[:1]
+	a.cfgMu.Unlock()
 	if status, _, _ := call("GET", upload, "", "", "", "", auth, ""); status != 405 {
 		t.Fatal("read")
 	}
@@ -201,11 +230,11 @@ func TestGuestDropRoutesOptInFixture(t *testing.T) {
 	a.store.users[0].ACL["share"] = "rw"
 	a.store.mu.Unlock()
 	// Lease check is before body and publish; simulate loss in sequential fixture.
-	lease.valid.Store(false)
+	authority.valid.Store(false)
 	if status, _, _ := call("POST", upload, "abc", "", "", opt.Origin, auth, "c.txt"); status != 403 {
 		t.Fatal("lease lost")
 	}
-	lease.valid.Store(true)
+	authority.valid.Store(true)
 	if status, _, _ := call("POST", revoke, "{\"id\":\""+created.ID+"\"}", other, sessionCSRFToken(other), opt.Origin, "", ""); status != 403 {
 		t.Fatal("other revoke")
 	}
@@ -222,5 +251,31 @@ func TestGuestDropRoutesOptInFixture(t *testing.T) {
 	data, e := os.ReadFile(filepath.Join(mount, "drop", "a.txt"))
 	if e != nil || string(data) != "abc" {
 		t.Fatal("overwrite")
+	}
+	// Simulated in-flight request proves known busy retains claim and new
+	// requests are refused until drain. External release must remain blocked.
+	route.mu.Lock()
+	route.active++
+	route.mu.Unlock()
+	if e = route.Close(); !errors.Is(e, guestdrop.ErrBusy) {
+		t.Fatal("active route closed")
+	}
+	if e = lease.Release(); !errors.Is(e, volumewriter.ErrBusy) {
+		t.Fatal("busy close released claim")
+	}
+	if status, _, _ := call("GET", base+guestLanding, "", "", "", "", "", ""); status != 503 {
+		t.Fatal("closing route accepts requests")
+	}
+	route.mu.Lock()
+	route.active--
+	route.mu.Unlock()
+	if e = route.Close(); e != nil {
+		t.Fatal(e)
+	}
+	if status, _, _ := call("GET", base+guestLanding, "", "", "", "", "", ""); status != 503 {
+		t.Fatal("closed route accepts requests")
+	}
+	if e = lease.Release(); e != nil {
+		t.Fatal("drained claim did not release", e)
 	}
 }

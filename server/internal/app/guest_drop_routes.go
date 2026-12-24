@@ -8,10 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tommilevs/Mounvix/server/internal/guestdrop"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
 
 var errGuestRouteDisabled = errors.New("guest upload route unavailable")
@@ -19,15 +21,11 @@ var errGuestRouteDisabled = errors.New("guest upload route unavailable")
 const guestLanding = "/guestdrop/"
 const guestModule = "/guestdrop/browser.mjs"
 
-// GuestWriterLease is a trusted host-wide, lifetime exclusive writer grant
-// covering every guarded volume and all competing writers (DAV, SMB, R3,
-// external processes, background jobs). Verify is nonblocking and must not
-// reenter App or Manager; it checks the still-held grant and exact identity.
-// Caller retains it until handler Close. A callback which only checks a flag
-// or locks a single guest request does not meet the contract.
-type GuestWriterLease interface {
-	Verify(volumeguard.Identity) error
-}
+// GuestWriterLease is a trusted host-wide, lifetime feature lease source.
+// ClaimFeature atomically attaches exactly one route to the exact volume and
+// feature. Caller retains the external lease until successful route Close;
+// raw identity-only verification is not sufficient.
+type GuestWriterLease = volumewriter.FeatureLeaseSource
 type GuestDropRouteOptions struct {
 	Enabled bool
 	Origin  string // exact canonical HTTPS origin; no path, query or proxy trust
@@ -35,17 +33,40 @@ type GuestDropRouteOptions struct {
 	HTTP    guestdrop.HTTPOptions
 }
 type GuestDropRoutes struct {
-	app          *App
-	base, origin string
-	adapter      *guestdrop.HTTPAdapter
-	manager      *guestdrop.Manager
+	app           *App
+	base, origin  string
+	adapter       *guestdrop.HTTPAdapter
+	manager       *guestdrop.Manager
+	claim         volumewriter.FeatureClaim
+	mu            sync.Mutex
+	active        int
+	closing, done bool
+	closeErr      error
 }
 
 func (g *GuestDropRoutes) Close() error {
 	if g == nil || g.manager == nil {
 		return nil
 	}
-	return g.manager.Close()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closing = true
+	if g.done {
+		return g.closeErr
+	}
+	// Known busy is not uncertain cleanup: keep the feature claim attached and
+	// deny new requests, allow another Close after active calls have drained.
+	if g.active != 0 {
+		return guestdrop.ErrBusy
+	}
+	e := g.manager.Close()
+	if errors.Is(e, guestdrop.ErrBusy) {
+		return e
+	}
+	claimErr := g.claim.CloseAfterDrain(e)
+	g.closeErr = errors.Join(e, claimErr)
+	g.done = true
+	return g.closeErr
 }
 
 // NewGuestDropRoutes creates an isolated direct-HTTPS handler, never installs
@@ -79,7 +100,7 @@ func (a *App) newGuestDropRoutes(opt GuestDropRouteOptions, p *guardedGuestPolic
 	a.cfgMu.RLock()
 	defer a.cfgMu.RUnlock()
 	cfg := a.cfg
-	if cfg.PublicScheme != "" && cfg.PublicScheme != "https" || validatePublicBasePath(cfg.PublicBasePath) != nil || !guardedRootsPresent(cfg.Roots) || validateVolumeGuardConfig(cfg, a.cfgPath) != nil {
+	if cfg.PublicScheme != "" && cfg.PublicScheme != "https" || validatePublicBasePath(cfg.PublicBasePath) != nil || len(cfg.Roots) != 1 || !guardedRootsPresent(cfg.Roots) || validateVolumeGuardConfig(cfg, a.cfgPath) != nil {
 		return nil, errGuestRouteDisabled
 	}
 	stateRoot, e := filepath.Abs(cfg.DataDir)
@@ -102,37 +123,44 @@ func (a *App) newGuestDropRoutes(opt GuestDropRouteOptions, p *guardedGuestPolic
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return nil, errGuestRouteDisabled
 	}
-	anyWritable := false
-	for _, root := range cfg.Roots {
-		if root.VolumeGuard == nil || opt.Lease.Verify(*root.VolumeGuard) != nil {
-			return nil, errGuestRouteDisabled
-		}
-		pin, e := p.open(*root.VolumeGuard)
-		if e != nil || pin == nil {
-			return nil, errGuestRouteDisabled
-		}
-		isolated := guardedStateIsolated(cfg, a.cfgPath, pin)
-		pin.Close()
-		if !isolated {
-			return nil, errGuestRouteDisabled
-		}
-		anyWritable = anyWritable || !root.ReadOnly
+	root := cfg.Roots[0]
+	if root.VolumeGuard == nil || root.ReadOnly {
+		return nil, errGuestRouteDisabled
 	}
-	if !anyWritable {
+	pin, e := p.open(*root.VolumeGuard)
+	if e != nil || pin == nil {
+		return nil, errGuestRouteDisabled
+	}
+	isolated := guardedStateIsolated(cfg, a.cfgPath, pin)
+	closeErr := pin.Close()
+	if !isolated || closeErr != nil {
+		return nil, errGuestRouteDisabled
+	}
+	// All read-only validation precedes the one lifetime claim, which must be
+	// exact to the dedicated single UUID and GuestUpload. No multi-root fallback.
+	claim, e := opt.Lease.ClaimFeature(*root.VolumeGuard, volumewriter.GuestUpload)
+	if e != nil || claim == nil {
+		return nil, errGuestRouteDisabled
+	}
+	if e = claim.VerifyFeature(*root.VolumeGuard, volumewriter.GuestUpload); e != nil {
+		_ = claim.CloseAfterDrain(nil)
 		return nil, errGuestRouteDisabled
 	}
 	policy := *p
-	policy.lease = opt.Lease.Verify
+	policy.lease = func(id volumeguard.Identity) error { return claim.VerifyFeature(id, volumewriter.GuestUpload) }
 	manager, e := guestdrop.New(state, guestdrop.Options{MaxConcurrent: 1}, &policy)
 	if e != nil {
+		// Manager.New may have opened/closed state resources before it failed.
+		// Conservative sticky uncertainty: never release an unproven cleanup.
+		_ = claim.CloseAfterDrain(e)
 		return nil, errGuestRouteDisabled
 	}
 	adapter, e := guestdrop.NewHTTP(manager, a.guestOwnerAuth, opt.HTTP)
 	if e != nil {
-		manager.Close()
+		_ = claim.CloseAfterDrain(manager.Close())
 		return nil, errGuestRouteDisabled
 	}
-	return &GuestDropRoutes{app: a, base: cfg.PublicBasePath, origin: origin, adapter: adapter, manager: manager}, nil
+	return &GuestDropRoutes{app: a, base: cfg.PublicBasePath, origin: origin, adapter: adapter, manager: manager, claim: claim}, nil
 }
 
 func (a *App) guestOwnerAuth(r *http.Request) (string, error) {
@@ -178,8 +206,6 @@ func guestHeaders(w http.ResponseWriter) {
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'")
 }
 func guestRouteReject(w http.ResponseWriter, r *http.Request, status int) {
-	// Invalid requests rejected before the adapter must not leave a server
-	// draining an unbounded body. Valid uploads get their full adapter deadline.
 	if r != nil && (r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.Method == http.MethodPost) {
 		w.Header().Set("Connection", "close")
 		r.Close = true
@@ -189,6 +215,19 @@ func guestRouteReject(w http.ResponseWriter, r *http.Request, status int) {
 }
 func (g *GuestDropRoutes) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	guestHeaders(w)
+	if g == nil {
+		guestRouteReject(w, r, http.StatusServiceUnavailable)
+		return
+	}
+	g.mu.Lock()
+	if g.closing || g.done {
+		g.mu.Unlock()
+		guestRouteReject(w, r, http.StatusServiceUnavailable)
+		return
+	}
+	g.active++
+	g.mu.Unlock()
+	defer func() { g.mu.Lock(); g.active--; g.mu.Unlock() }()
 	if g == nil || g.adapter == nil || r == nil || r.URL == nil || r.TLS == nil || !r.TLS.HandshakeComplete || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.Fragment != "" {
 		guestRouteReject(w, r, http.StatusNotFound)
 		return

@@ -43,6 +43,9 @@ func (p *guardedGuestPolicy) withTarget(ctx context.Context, t guestdrop.Target,
 	}
 	a.cfgMu.RLock()
 	defer a.cfgMu.RUnlock()
+	if p.lease != nil && len(a.cfg.Roots) != 1 {
+		return guestdrop.ErrUnavailable
+	}
 	a.store.mu.Lock()
 	defer a.store.mu.Unlock()
 	var root *Root
