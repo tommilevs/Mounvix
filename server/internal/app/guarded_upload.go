@@ -341,6 +341,11 @@ type appGuardedUploadRoute struct {
 // only this returned route on a separately scoped listener/dispatcher. Actual
 // production startup is deliberately absent until the writer lease is real.
 func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserve uint64, body, publish time.Duration, lease volumewriter.FeatureLeaseSource) (*appGuardedUploadRoute, error) {
+	return a.newGuardedUploadRouteWithCompletion(name, limits, reserve, body, publish, lease, false)
+}
+
+// Explicitly opt in only from dedicated local integration, never App.New.
+func (a *App) newGuardedUploadRouteWithCompletion(name string, limits resumable.Limits, reserve uint64, body, publish time.Duration, lease volumewriter.FeatureLeaseSource, completion bool) (*appGuardedUploadRoute, error) {
 	if !a.uploadOnlyLifecycle() || lease == nil {
 		return nil, errUploadWriterIsolation
 	}
@@ -357,7 +362,18 @@ func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserv
 			releaseUploadVolume(p.identity)
 		}
 	}()
-	h, e := resumable.OpenGuarded(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, Lease: lease, HTTP: p.options(body, publish),
+	opts := p.options(body, publish)
+	if completion {
+		opts.CompletionScope = func(_ *http.Request, ac resumable.Access) (resumable.CompletionScope, error) {
+			// Only called while p.publishGrant holds cfg/account locks.
+			root, e := p.currentRootFrom(a.cfg)
+			if e != nil || ac.Operation != resumable.OpPublish {
+				return resumable.CompletionScope{}, resumable.ErrForbidden
+			}
+			return resumable.CompletionScope{RootID: root.Name, RootRevision: localRootRevision(root)}, nil
+		}
+	}
+	h, e := resumable.OpenGuarded(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, Lease: lease, HTTP: opts,
 		Isolated: func(pin *volumeguard.PinnedRoot) bool {
 			// During publication a stable cfg read grant already exists.
 			// TryRLock avoids recursive-reader deadlock if any writer is queued.

@@ -94,6 +94,9 @@ func TestLocalEventIngressDurableReplayAndRevocation(t *testing.T) {
 	f.p.HTTPStatus = 500
 	deny(owner)
 	f.p.HTTPStatus = 201
+	f.p.Durable = true
+	deny(owner)
+	f.p.HTTPStatus = 0
 	if deliveries, e := o.Snapshot(now); e != nil || len(deliveries) != 0 {
 		t.Fatal(deliveries, e)
 	}

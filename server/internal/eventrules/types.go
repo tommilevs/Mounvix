@@ -51,6 +51,8 @@ type UploadPayload struct {
 	SizeKnown  bool
 	Bytes      uint64
 	HTTPStatus uint16
+	// Durable denotes a committed local receipt; no HTTP response is implied.
+	Durable bool `json:",omitempty"`
 }
 type BackupPayload struct {
 	JobID                             string
@@ -185,7 +187,7 @@ func outcomeValid(k Kind, o Outcome) bool {
 func validPayload(k Kind, p Payload) bool {
 	switch k {
 	case UploadDone:
-		return p.Upload != nil && p.Backup == nil && p.Job == nil && token(p.Upload.RootID, 64) && p.Upload.HTTPStatus >= 200 && p.Upload.HTTPStatus < 300 && (p.Upload.SizeKnown || p.Upload.Bytes == 0)
+		return p.Upload != nil && p.Backup == nil && p.Job == nil && token(p.Upload.RootID, 64) && ((p.Upload.Durable && p.Upload.HTTPStatus == 0) || (!p.Upload.Durable && p.Upload.HTTPStatus >= 200 && p.Upload.HTTPStatus < 300)) && (p.Upload.SizeKnown || p.Upload.Bytes == 0)
 	case BackupDone:
 		return p.Backup != nil && p.Upload == nil && p.Job == nil && token(p.Backup.JobID, 64)
 	default:

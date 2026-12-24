@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -27,6 +26,7 @@ type localUploadCompletion struct {
 	Bytes                           uint64
 	SizeKnown                       bool
 	HTTPStatus                      uint16
+	Durable                         bool
 }
 type localCompletionLease interface {
 	Completion() localUploadCompletion
@@ -59,17 +59,6 @@ type localEventReceipt struct {
 	Duplicate        bool
 	Receipts         []eventrules.Receipt
 	PendingIntentIDs []string
-}
-
-func localRootRevision(r Root) string {
-	// Bind current exact root policy, including path/volume marker, but never
-	// persist or return the raw path or serialized configuration.
-	b, e := json.Marshal(r)
-	if e != nil {
-		return ""
-	}
-	h := sha256.Sum256(b)
-	return hex.EncodeToString(h[:])
 }
 
 func (a *App) newLocalEventIngress(opt localEventIngressOptions) (*localEventIngress, error) {
@@ -118,7 +107,7 @@ func (i *localEventIngress) SubmitUpload(ctx context.Context, completionID, sess
 	defer lease.Release()
 	p := lease.Completion()
 	if p.ID != completionID || !automationToken(p.Owner, 64) || !automationToken(p.RootID, 64) || len(p.RootRevision) != 64 ||
-		p.CompletedAt.IsZero() || p.HTTPStatus < 200 || p.HTTPStatus >= 300 || (!p.SizeKnown && p.Bytes != 0) {
+		p.CompletedAt.IsZero() || ((p.Durable && p.HTTPStatus != 0) || (!p.Durable && (p.HTTPStatus < 200 || p.HTTPStatus >= 300))) || (!p.SizeKnown && p.Bytes != 0) {
 		return localEventReceipt{}, errLocalEventIngress
 	}
 	if !i.app.cfgMu.TryRLock() {
@@ -162,9 +151,13 @@ func (i *localEventIngress) SubmitUpload(ctx context.Context, completionID, sess
 	// The source's globally stable ID is domain-separated; repeated completion
 	// must reuse its original timestamp/metadata. Never accept parent lineage
 	// from a caller, so a local upload cannot fabricate automation feedback.
-	hash := sha256.Sum256([]byte("mounvix-local-upload-v1\x00" + p.ID))
+	identity := "mounvix-local-upload-v1\x00" + p.ID
+	if p.Durable {
+		identity = "mounvix-local-durable-upload-v1\x00" + p.RootRevision + "\x00" + p.ID
+	}
+	hash := sha256.Sum256([]byte(identity))
 	event := eventrules.NewRootEvent(hex.EncodeToString(hash[:]), eventrules.UploadDone, p.CompletedAt.UTC(),
-		eventrules.Payload{Upload: &eventrules.UploadPayload{RootID: p.RootID, SizeKnown: p.SizeKnown, Bytes: p.Bytes, HTTPStatus: p.HTTPStatus}})
+		eventrules.Payload{Upload: &eventrules.UploadPayload{RootID: p.RootID, SizeKnown: p.SizeKnown, Bytes: p.Bytes, HTTPStatus: p.HTTPStatus, Durable: p.Durable}})
 	r, e := i.outbox.EvaluateAndCommit(i.now(), event, eventrules.Admit)
 	if e != nil {
 		return localEventReceipt{}, e

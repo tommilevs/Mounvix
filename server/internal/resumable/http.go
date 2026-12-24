@@ -67,6 +67,8 @@ type HTTPOptions struct {
 	// hashing and return a nonnil release function. Guarded stores require it;
 	// it is held across publication/receipt and must not consult stale snapshots.
 	PublishGrant func(*http.Request, Access) (func(), error)
+	// Optional trusted local scope while PublishGrant is held; not HTTP input.
+	CompletionScope func(*http.Request, Access) (CompletionScope, error)
 }
 
 // HTTPHandler is an opt-in protocol adapter, not production router wiring.
@@ -86,6 +88,9 @@ type HTTPHandler struct {
 }
 
 func NewHTTPHandler(store *Store, opts HTTPOptions) (*HTTPHandler, error) {
+	if opts.CompletionScope != nil && opts.PublishGrant == nil {
+		return nil, ErrInvalid
+	}
 	if store != nil {
 		if _, ok := store.root.(interface {
 			LinkVerified(string, string, *os.File) error
@@ -352,7 +357,13 @@ func (h *HTTPHandler) finish(w http.ResponseWriter, r *http.Request, st State) (
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.opts.PublishTimeout)
 	defer cancel()
-	st, e := h.store.finish(ctx, st.Owner, st.ID, func(current State) (func(), error) {
+	var scope func(State) (CompletionScope, error)
+	if h.opts.CompletionScope != nil {
+		scope = func(current State) (CompletionScope, error) {
+			return h.opts.CompletionScope(r, access(current, OpPublish, 0))
+		}
+	}
+	st, e := h.store.finishWithCompletion(ctx, st.Owner, st.ID, func(current State) (func(), error) {
 		a := access(current, OpPublish, 0)
 		if h.opts.PublishGrant != nil {
 			return h.opts.PublishGrant(r, a)
@@ -362,7 +373,7 @@ func (h *HTTPHandler) finish(w http.ResponseWriter, r *http.Request, st State) (
 			return nil, err
 		}
 		return func() {}, nil
-	})
+	}, scope)
 	if e != nil {
 		writeStoreError(w, r, e)
 		return State{}, false

@@ -1,6 +1,7 @@
 package resumable
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"sync"
@@ -22,14 +23,16 @@ type GuardedOptions struct {
 	HTTP         HTTPOptions
 }
 type GuardedHandler struct {
-	mu       sync.RWMutex
-	handler  http.Handler
-	volume   *volumeguard.PinnedRoot
-	stage    *volumeguard.UploadRoot
-	id       volumeguard.Identity
-	claim    volumewriter.FeatureClaim
-	closed   bool
-	closeErr error
+	mu             sync.RWMutex
+	handler        http.Handler
+	store          *Store
+	completionGate func() error
+	volume         *volumeguard.PinnedRoot
+	stage          *volumeguard.UploadRoot
+	id             volumeguard.Identity
+	claim          volumewriter.FeatureClaim
+	closed         bool
+	closeErr       error
 }
 
 func guardedOptionsValid(o GuardedOptions) bool {
@@ -139,7 +142,11 @@ func openGuardedPinned(p *volumeguard.PinnedRoot, id volumeguard.Identity, check
 	if e != nil {
 		return nil, e
 	}
-	return &GuardedHandler{handler: inner, volume: p, stage: stage, id: id, claim: claim}, nil
+	var completionGate func() error
+	if opts.CompletionScope != nil {
+		completionGate = gate
+	}
+	return &GuardedHandler{handler: inner, store: s, completionGate: completionGate, volume: p, stage: stage, id: id, claim: claim}, nil
 }
 
 func (h *GuardedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +160,25 @@ func (h *GuardedHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.handler.ServeHTTP(w, r)
 }
+
+// AcquireCompletion holds both route lifetime and exclusive store read lease.
+// No HEAD recovery, no mutation or dispatch. Legacy or disabled receipts fail closed.
+func (h *GuardedHandler) AcquireCompletion(ctx context.Context, id string) (*CompletionLease, error) {
+	if h == nil || !h.mu.TryRLock() {
+		return nil, ErrUnavailable
+	}
+	if h.closed || h.store == nil || h.completionGate == nil || h.completionGate() != nil {
+		h.mu.RUnlock()
+		return nil, ErrUnavailable
+	}
+	l, e := h.store.acquireCompletion(ctx, id)
+	if e != nil {
+		h.mu.RUnlock()
+		return nil, e
+	}
+	return &CompletionLease{proof: l.Proof(), once: &sync.Once{}, release: func() { l.Release(); h.mu.RUnlock() }}, nil
+}
+
 func (h *GuardedHandler) Close() error {
 	if h == nil {
 		return nil

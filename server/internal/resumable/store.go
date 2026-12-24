@@ -61,6 +61,7 @@ type State struct {
 	Published           bool
 	PublishIntentSHA256 string `json:",omitempty"`
 	SHA256              string
+	Completion          CompletionStamp `json:",omitzero"`
 }
 
 type Checksum struct {
@@ -69,11 +70,14 @@ type Checksum struct {
 }
 
 type Store struct {
-	root    uploadFS
-	reserve func(int64) error
-	limits  Limits
-	now     func() time.Time
-	mu      sync.Mutex
+	// A failed stamped metadata save may have renamed before failed fsync.
+	// Never emit a completion proof from this handle until reopened.
+	completionUncertain bool
+	root                uploadFS
+	reserve             func(int64) error
+	limits              Limits
+	now                 func() time.Time
+	mu                  sync.Mutex
 }
 
 // Open creates only the private staging directory (if absent). Root ownership
@@ -214,7 +218,7 @@ func (s *Store) readState(id string, repair bool) (State, error) {
 	if e != nil || len(b) > maxMetadata || json.Unmarshal(b, &st) != nil || st.ID != id ||
 		!validOwner(st.Owner) || !validName(st.Name) || !validDigest(st.ExpectedSHA256) || !validMetadataHeader(st.Metadata) ||
 		st.Length < 0 || st.Length > s.limits.MaxFileBytes || st.Offset < 0 || st.Offset > st.Length ||
-		st.Expires.IsZero() || (!st.Published && st.SHA256 != "") ||
+		st.Expires.IsZero() || !st.Completion.valid(st) || (!st.Published && st.SHA256 != "") ||
 		(st.PublishIntentSHA256 != "" && (st.Offset != st.Length || !validDigest(st.PublishIntentSHA256) || (st.ExpectedSHA256 != "" && st.ExpectedSHA256 != st.PublishIntentSHA256) || (st.Published && st.SHA256 != st.PublishIntentSHA256))) ||
 		(st.Published && (st.Offset != st.Length || st.SHA256 == "" || !validDigest(st.SHA256))) {
 		return State{}, ErrCorrupt
@@ -658,6 +662,13 @@ func (s *Store) Finish(ctx context.Context, owner, id string) (State, error) {
 // guarded backend, an explicit stable grant is mandatory. The caller must
 // hold it through the link, durable receipt, and staging alias reconciliation.
 func (s *Store) finish(ctx context.Context, owner, id string, acquire func(State) (func(), error)) (State, error) {
+	return s.finishWithCompletion(ctx, owner, id, acquire, nil)
+}
+
+func (s *Store) finishWithCompletion(ctx context.Context, owner, id string, acquire func(State) (func(), error), completionScope func(State) (CompletionScope, error)) (State, error) {
+	if completionScope != nil && acquire == nil {
+		return State{}, ErrForbidden
+	}
 	if _, ok := s.root.(interface {
 		LinkVerified(string, string, *os.File) error
 	}); ok && acquire == nil {
@@ -739,6 +750,27 @@ func (s *Store) finish(ctx context.Context, owner, id string, acquire func(State
 	if !s.now().Before(st.Expires) {
 		return State{}, ErrExpired
 	}
+	// Capture the trusted root revision while the actual late publication grant is held.
+	var scope CompletionScope
+	if completionScope != nil {
+		scope, e = completionScope(st)
+		if e != nil {
+			return st, e
+		}
+		if !scope.valid() {
+			return st, ErrForbidden
+		}
+		// Verify the largest possible timestamp encoding fits before linking.
+		candidate := st
+		candidate.Published = true
+		candidate.SHA256 = digest
+		candidate.PublishIntentSHA256 = digest
+		candidate.Completion = CompletionStamp{Scope: scope, CompletedAt: time.Date(9999, 12, 31, 23, 59, 59, 999999999, time.UTC)}
+		b, err := json.Marshal(candidate)
+		if err != nil || len(b) > maxMetadata {
+			return st, ErrInvalid
+		}
+	}
 	// Only an authorized mutation may discard an interrupted private metadata
 	// temp. Recheck that the committed record still matches the hashed state.
 	fresh, err := s.authorized(owner, id)
@@ -781,7 +813,18 @@ func (s *Store) finish(ctx context.Context, owner, id string, acquire func(State
 	}
 	st.Published = true
 	st.SHA256 = digest
+	// This is the first authoritative committed-receipt timestamp, not the
+	// possible earlier link time after crash recovery or an HTTP response.
+	if completionScope != nil {
+		completed := s.now().UTC()
+		if !completed.IsZero() && completed.Before(st.Expires) {
+			st.Completion = CompletionStamp{Scope: scope, CompletedAt: completed}
+		}
+	}
 	if e = s.save(st); e != nil {
+		if st.Completion != (CompletionStamp{}) {
+			s.completionUncertain = true
+		}
 		return State{}, e
 	}
 	if e = s.root.Remove(data(id)); e != nil {
