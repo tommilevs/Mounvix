@@ -330,6 +330,7 @@ private fun previewHealthSkipReason(reason: ScheduleReason?): String = when (rea
     ScheduleReason.SSID_UNVERIFIED -> "Сеть Wi-Fi не подтверждена."
     ScheduleReason.SSID_NOT_ALLOWED -> "Сеть Wi-Fi не разрешена."
     ScheduleReason.ADMISSION_UNAVAILABLE -> "Нет разрешения на проверенный маршрут."
+    ScheduleReason.TIME_WINDOW_BLOCKED -> "Вне разрешённого времени UTC."
     else -> "Точная причина ограничения недоступна."
 }
 
