@@ -314,7 +314,7 @@ func newAppAfterStartupAdmission(cfg Config, cfgPath string) (*App, error) {
 	a = &App{cfg: cfg, cfgPath: cfgPath, store: st, shares: sh, backups: bk, feeds: feedManager, regs: rg, pluginReg: pl, jobStore: jobStore, jobManager: jobManager, runtime: runtime, hookStore: hookStore, notifications: notifications, rcloneAdapter: rcloneAdapter, packageInstaller: packageInstaller, packageInstallExecutor: packageInstaller, ctx: appCtx, cancel: cancel, started: time.Now(), locks: webdav.NewMemLS()}
 	app = a
 	bk.SetReportCallback(func(report backup.Report) {
-		a.publishHook(plugins.HookEvent{EventID: newHookEventID("backup.done"), Kind: "backup.done", Payload: map[string]any{"job_id": report.JobID, "files": report.Files, "bytes": report.Bytes, "skipped": report.Skipped, "error_count": len(report.Errors), "status": "completed"}})
+		a.publishHook(plugins.HookEvent{EventID: newHookEventID("backup.done"), Kind: "backup.done", Payload: map[string]any{"job_id": report.JobID, "files": report.Files, "bytes": report.Bytes, "skipped": report.Skipped, "error_count": len(report.Errors), "status": backupAttemptOutcome(report, nil), "coverage_verified": false}})
 	})
 	jobManager.SetIntentRecorder(func(record plugins.JobRecord) error {
 		action, pluginID := auditedJobOperation(record)

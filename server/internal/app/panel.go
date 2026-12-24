@@ -782,17 +782,18 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <input name="local_path" placeholder="Локальная папка/USB" style="min-width:180px">
 <input name="webdav_url" placeholder="WebDAV URL (необяз.)" style="min-width:200px">
 <input name="webdav_user" placeholder="WebDAV логин" style="width:130px">
-<input name="webdav_pass" placeholder="WebDAV пароль" style="width:130px">
+<input type="password" name="webdav_pass" placeholder="WebDAV пароль" autocomplete="new-password" style="width:130px">
 <input name="interval_hours" placeholder="интервал, ч (0=вручную)" style="width:180px">
 <button>Создать задание</button>
 </form>
 <div class="table-wrap"><table><tr><th>Задание</th><th>Источник</th><th>Цели</th><th>Расписание</th><th>Последний запуск</th><th></th></tr>
 {{range .Jobs}}<tr>
 <td>{{.Name}}</td><td class="muted">{{.Source}}</td>
-<td>{{range .Targets}}{{.Type}}: {{if eq .Type "local"}}{{.Path}}{{else}}{{.URL}}{{end}}<br>{{end}}</td>
+<td>{{range .Targets}}{{.Type}}: {{if eq .Type "local"}}{{.Path}}{{else}}{{.URL}}{{if .URLRedacted}} <span class="muted">(скрыты параметры)</span>{{end}}{{if .PasswordSet}} <span class="muted">(пароль задан)</span>{{end}}{{end}}<br>{{end}}</td>
 <td>{{if .IntervalHours}}каждые {{.IntervalHours}} ч{{else}}вручную{{end}}</td>
 <td>{{if .LastRun.IsZero}}—{{else}}{{fmtTime .LastRun}}{{end}}
-{{with index $.Reports .ID}}<br><span class="muted">файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{len .Errors}}</span>{{end}}</td>
+{{with index $.Reports .ID}}<br><span class="muted">{{if eq .Outcome "incomplete"}}Неполный запуск{{else}}Запуск без зарегистрированных ошибок (покрытие не проверено){{end}}; файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{.ErrorCount}}</span>{{end}}
+{{with index $.RestoreReports .ID}}<br><span class="muted">{{if eq .Outcome "incomplete"}}Неполное восстановление{{else}}Восстановление без зарегистрированных ошибок (покрытие не проверено){{end}}; файлов: {{.Files}}, ошибок: {{.ErrorCount}}</span>{{end}}</td>
 <td>
 <form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="run"><input type="hidden" name="id" value="{{.ID}}"><button>Запустить</button></form>
 <form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{.ID}}"><button>Удалить</button></form>

@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,14 +13,15 @@ import (
 )
 
 type backupView struct {
-	CSRF    string
-	Title   string
-	Lang    string
-	User    *User
-	Cfg     Config
-	Version string
-	Jobs    []*backup.Job
-	Reports map[string]backup.Report
+	CSRF           string
+	Title          string
+	Lang           string
+	User           *User
+	Cfg            Config
+	Version        string
+	Jobs           []backupPublicJob
+	Reports        map[string]backupPublicReport
+	RestoreReports map[string]backupPublicReport
 }
 
 func (a *App) backupAuth(w http.ResponseWriter, r *http.Request) (*User, bool) {
@@ -61,45 +63,45 @@ func (a *App) handleBackupPage(w http.ResponseWriter, r *http.Request) {
 			}
 			name := strings.TrimSpace(r.PostFormValue("name"))
 			interval, _ := strconv.Atoi(r.PostFormValue("interval_hours"))
-			if _, err := a.backups.Create(name, src, targets, interval); err != nil {
-				a.store.Audit(u.Name, "backup_create_failed", err.Error())
+			if job, err := a.backups.Create(name, src, targets, interval); err != nil {
+				a.store.Audit(u.Name, "backup_create_failed", "backup creation failed")
 			} else {
-				a.store.Audit(u.Name, "backup_create", name+" -> "+src)
+				a.store.Audit(u.Name, "backup_create", backupAuditJobID(job.ID))
 			}
 		case "run":
 			id := r.PostFormValue("id")
-			if _, err := a.backups.Run(r.Context(), id); err != nil {
-				a.store.Audit(u.Name, "backup_run_failed", id+": "+err.Error())
-			} else {
-				a.store.Audit(u.Name, "backup_run", id)
-			}
+			rep, err := a.backups.Run(r.Context(), id)
+			a.auditBackupAttempt(u.Name, "run", rep, err)
 		case "restore":
 			id := r.PostFormValue("id")
 			dest := strings.TrimSpace(r.PostFormValue("dest"))
-			if _, err := a.backups.Restore(r.Context(), id, dest); err != nil {
-				a.store.Audit(u.Name, "backup_restore_failed", id+": "+err.Error())
-			} else {
-				a.store.Audit(u.Name, "backup_restore", id+" -> "+dest)
-			}
+			rep, err := a.backups.Restore(r.Context(), id, dest)
+			a.auditBackupAttempt(u.Name, "restore", rep, err)
 		case "delete":
 			if a.backups.Delete(r.PostFormValue("id")) {
-				a.store.Audit(u.Name, "backup_delete", r.PostFormValue("id"))
+				a.store.Audit(u.Name, "backup_delete", backupAuditJobID(r.PostFormValue("id")))
 			}
 		}
 		http.Redirect(w, r, a.routePath("/backup"), http.StatusSeeOther)
 		return
 	}
-	reports := map[string]backup.Report{}
-	for _, j := range a.backups.List() {
+	jobs := publicBackupJobs(a.backups.List())
+	reports := map[string]backupPublicReport{}
+	restoreReports := map[string]backupPublicReport{}
+	for _, j := range jobs {
 		if rep, ok := a.backups.LastReport(j.ID); ok {
-			reports[j.ID] = rep
+			reports[j.ID] = publicBackupReport(rep, nil)
+		}
+		if rep, ok := a.backups.LastReport(j.ID + "-restore"); ok {
+			restoreReports[j.ID] = publicBackupReport(rep, nil)
 		}
 	}
 	cfg := a.configSnapshot()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = a.tmpl.ExecuteTemplate(w, "backup.html", &backupView{
 		Title: "Бэкап", Lang: cfg.Lang, Version: version.Version,
-		User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg, Jobs: a.backups.List(), Reports: reports,
+		User: u, CSRF: a.browserCSRFToken(r), Cfg: cfg, Jobs: jobs, Reports: reports, RestoreReports: restoreReports,
 	})
 }
 
@@ -118,19 +120,31 @@ func (a *App) handleBackupJobsAPI(w http.ResponseWriter, r *http.Request) {
 	if !a.legacyBackupAllowed(w) {
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, map[string]any{"jobs": a.backups.List()})
+		writeJSON(w, map[string]any{"jobs": publicBackupJobs(a.backups.List())})
 	case http.MethodPost:
 		var req backupCreateRequest
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		job, err := a.backups.Create(req.Name, req.Source, req.Targets, req.IntervalHours)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&req); err != nil {
+			http.Error(w, "invalid backup create request", http.StatusBadRequest)
 			return
 		}
-		a.store.Audit(u.Name, "backup_create", job.Name+" -> "+job.Source)
-		writeJSON(w, map[string]any{"job": job})
+		var extra any
+		if err := decoder.Decode(&extra); err != io.EOF {
+			http.Error(w, "invalid backup create request", http.StatusBadRequest)
+			return
+		}
+		job, err := a.backups.Create(req.Name, req.Source, req.Targets, req.IntervalHours)
+		if err != nil {
+			a.store.Audit(u.Name, "backup_create_failed", "backup creation failed")
+			http.Error(w, "backup creation failed", http.StatusBadRequest)
+			return
+		}
+		a.store.Audit(u.Name, "backup_create", backupAuditJobID(job.ID))
+		writeJSON(w, map[string]any{"job": publicBackupJob(job)})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
@@ -159,12 +173,13 @@ func (a *App) handleBackupRunAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	started := time.Now()
 	rep, err := a.backups.Run(r.Context(), id)
+	a.auditBackupAttempt(u.Name, "run", rep, err)
+	w.Header().Set("Cache-Control", "no-store")
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "backup operation failed", http.StatusBadRequest)
 		return
 	}
-	a.store.Audit(u.Name, "backup_run", id)
-	writeJSON(w, map[string]any{"report": rep, "elapsed_ms": time.Since(started).Milliseconds()})
+	writeJSON(w, map[string]any{"report": publicBackupReport(rep, nil), "elapsed_ms": time.Since(started).Milliseconds()})
 }
 
 func (a *App) handleBackupReportAPI(w http.ResponseWriter, r *http.Request) {
@@ -181,5 +196,6 @@ func (a *App) handleBackupReportAPI(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, rep)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, publicBackupReport(rep, nil))
 }
