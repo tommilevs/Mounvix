@@ -75,3 +75,57 @@ verify, normal/uncertain drain and disconnected transport are exercised.
 No physical mounts or production root/authority claim.
 
 Do not run the hosted-only privileged mount fixture locally.
+
+## Synthetic ownership/reconciliation observation model
+
+`fence.py` is an additional pure independent receipt/ownership model, not a
+kernel collector. Its frozen capture includes boot, supervisor and child
+PID+start ticks, private/outer namespace and cgroup device/inode identity,
+expected credentials and listener/lease endpoint, and exactly ordered state
+and content volume mount/device/UUID/root+marker inode, raw node identity and
+path, plus baseline full raw and tree digest receipts. Each synthetic fresh
+observation must establish exact retained owner/volume identities, RO mount
+and superblock/raw device, one known mount/raw node with no aliases or nested
+mounts, optionally an independently resolved exact UUID mapping, complete
+FD/listener/cgroup inventory, no delegation/migration and exact device
+permissions, and nonroot expected child credentials with all capability sets
+zero, no supplementary groups and no-new-privileges. A known extra process
+stops serving and must be reaped; unknown/reused/changed identity remains
+quarantined. Reaped process identities cannot disappear or become live
+again in a later observation.
+
+One exact existing wire fixture can be constructed against the captured
+binding and its typed observation callback. The owner consumes its terminal
+state only as an advisory receipt (no unrelated/late ACK can change the
+fence); revocation stops collecting through the wire callback. Normal,
+failed or uncertain wire state does not establish physical drain.
+
+A separate reconciliation requires complete retained owner/mount identity,
+known empty non-migratable cgroup, every known tracked PID+start identity
+independently reaped, no remaining child/foreign FD holders or listener, and
+exact ordered raw size/hash and full-tree receipt matching baseline. Only
+two consecutive complete fresh matching observations yield an immutable
+`EligibilityReceipt`. It includes the capture, both sample sequences and
+timestamps, exact reaped set and exact final content receipts. Unknown,
+contradictory or changed observations quarantine; known lingering process,
+FD/listener or unreaped identity prevents eligibility until proven drained.
+The receipt expires within the model's conservative 250-ms freshness
+window; a later contradiction invalidates current eligibility. A historical
+receipt alone is not authority. The model **always retains its fence** and
+has no provisioner, collector, release or cleanup method.
+
+The 64-process/8192-observation bounds and 250-ms freshness are deterministic
+fixture policies, not production throughput or collection-duration claims.
+A future independently reviewed collector must prove complete non-migratable
+tracking, exact FD/namespace/device holds and immutable disk authority, and
+compute raw SHA-256 + deterministic full-tree content/metadata digest receipts
+without unbounded live I/O. Any intentionally retained supervisor fence handles
+must be independently identified; the FD inventory excludes only those exact
+handles, not unexpected holders. The guest/host watcher and actual whole-tree
+reap/kill/VM stop-discard fallback remain unimplemented; no release or native
+Perovo/Linux4.9 authority is proved. The input observations/digests here are
+synthetic, never collected from a real process or filesystem.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_fence.py test_supervisor.py
+```

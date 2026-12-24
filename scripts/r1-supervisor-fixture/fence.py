@@ -1,0 +1,414 @@
+"""Pure synthetic ownership/receipt model for a future disposable VM harness.
+
+No kernel reads, mounts, disk access, process control, network or actual release.
+The caller supplies complete independent observations; this cannot create them.
+"""
+from dataclasses import dataclass
+import posixpath
+import time
+
+from supervisor import HEX64, MARKER, UUID, SyntheticLease, binding_digest
+
+MAX_PROCESSES = 64
+MAX_SAMPLES = 8192
+MAX_AGE_NS = 250_000_000
+
+
+def require(wanted):
+    if not wanted:
+        raise ValueError("synthetic fence observation rejected")
+
+
+def number(value, lower=1, upper=(1 << 64) - 1):
+    return type(value) is int and lower <= value <= upper
+
+
+def hex_value(value, pattern):
+    return type(value) is str and pattern.fullmatch(value) is not None
+
+
+def pair(value):
+    return type(value) is tuple and len(value) == 2 and all(number(x, 0, (1 << 32) - 1) for x in value)
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class Process:
+    pid: int
+    start_ticks: int
+
+    def checked(self):
+        require(number(self.pid, 2, (1 << 31) - 1) and number(self.start_ticks))
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Owner:
+    boot_id: str
+    supervisor: Process
+    mount_ns: int
+    net_ns: int
+    pid_ns: int
+    outer_mount_ns: int
+    outer_net_ns: int
+    cgroup_device: tuple
+    cgroup_inode: int
+
+    def checked(self):
+        require(hex_value(self.boot_id, UUID) and self.boot_id != "00000000-0000-0000-0000-000000000000")
+        require(type(self.supervisor) is Process)
+        self.supervisor.checked()
+        require(all(number(n) for n in (self.mount_ns, self.net_ns, self.pid_ns,
+                                        self.outer_mount_ns, self.outer_net_ns, self.cgroup_inode)))
+        require(self.mount_ns != self.outer_mount_ns and self.net_ns != self.outer_net_ns)
+        require(pair(self.cgroup_device) and self.cgroup_device != (0, 0))
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Volume:
+    path: str
+    uuid: str
+    marker: str
+    mount_id: int
+    device: tuple
+    root_inode: int
+    marker_inode: int
+    raw_node_fs: tuple
+    raw_node_inode: int
+    raw_path: str
+
+    def wire(self):
+        return {"mount_point": self.path, "uuid": self.uuid, "marker": self.marker}
+
+    def checked(self):
+        require(hex_value(self.uuid, UUID) and self.uuid != "00000000-0000-0000-0000-000000000000"
+                and hex_value(self.marker, MARKER))
+        require(all(number(n) for n in (self.mount_id, self.root_inode, self.marker_inode, self.raw_node_inode)))
+        require(self.root_inode != self.marker_inode and pair(self.device) and self.device != (0, 0)
+                and pair(self.raw_node_fs) and self.raw_node_fs != (0, 0))
+        require(type(self.raw_path) is str and 5 < len(self.raw_path) <= 4096
+                and self.raw_path.startswith("/dev/") and "\0" not in self.raw_path
+                and posixpath.normpath(self.raw_path) == self.raw_path)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class VolumeView:
+    volume: Volume
+    mount_ro: bool
+    superblock_ro: bool
+    raw_block_ro: bool
+    private_propagation: bool
+    aliases: tuple
+    nested_mounts: tuple
+    raw_aliases: tuple
+    uuid_target: str  # "" means independently verified absent; None is unknown
+
+    def checked(self):
+        require(type(self.volume) is Volume)
+        self.volume.checked()
+        require(self.mount_ro is True and self.superblock_ro is True and self.raw_block_ro is True
+                and self.private_propagation is True)
+        require(type(self.aliases) is tuple and len(self.aliases) == 1
+                and number(self.aliases[0]) and self.aliases == (self.volume.mount_id,)
+                and type(self.nested_mounts) is tuple and self.nested_mounts == ()
+                and type(self.raw_aliases) is tuple and self.raw_aliases == (self.volume.raw_path,)
+                and type(self.uuid_target) is str and self.uuid_target in ("", self.volume.raw_path))
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class ContentReceipt:
+    device: tuple
+    size_bytes: int
+    raw_sha256: str
+    tree_sha256: str
+
+    def checked(self):
+        require(pair(self.device) and self.device != (0, 0) and number(self.size_bytes)
+                and hex_value(self.raw_sha256, HEX64) and hex_value(self.tree_sha256, HEX64))
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Credentials:
+    uid: int
+    gid: int
+    supplementary: tuple
+    caps: tuple  # inheritable, permitted, effective, bounding, ambient
+    no_new_privs: bool
+
+    def checked(self):
+        require(number(self.uid, 1, (1 << 32) - 2) and number(self.gid, 1, (1 << 32) - 2))
+        require(type(self.supplementary) is tuple and self.supplementary == ())
+        require(type(self.caps) is tuple and len(self.caps) == 5
+                and all(type(x) is int and x == 0 for x in self.caps)
+                and self.no_new_privs is True)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Endpoint:
+    listener_inode: int
+    port: int
+    address: str
+    net_ns: int
+    child_lease_inode: int
+
+    def checked(self):
+        require(number(self.listener_inode) and number(self.port, 1, 65535)
+                and type(self.address) is str and self.address in ("127.0.0.1", "::1")
+                and number(self.net_ns) and number(self.child_lease_inode)
+                and self.listener_inode != self.child_lease_inode)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Capture:
+    owner: Owner
+    leader: Process
+    credentials: Credentials
+    endpoint: Endpoint
+    volumes: tuple  # exact ordered state and content
+    content: tuple  # independently captured exact raw + tree receipts
+
+    def checked(self):
+        require(type(self.owner) is Owner and type(self.leader) is Process
+                and type(self.credentials) is Credentials and type(self.endpoint) is Endpoint)
+        self.owner.checked()
+        self.leader.checked()
+        self.credentials.checked()
+        self.endpoint.checked()
+        require(self.owner.supervisor.pid != self.leader.pid and self.endpoint.net_ns == self.owner.net_ns)
+        require(type(self.volumes) is tuple and 2 <= len(self.volumes) <= 33
+                and type(self.content) is tuple and len(self.content) == len(self.volumes))
+        for volume, receipt in zip(self.volumes, self.content):
+            require(type(volume) is Volume and type(receipt) is ContentReceipt)
+            volume.checked()
+            receipt.checked()
+            require(volume.device == receipt.device)
+        for key in ("mount_id", "device", "uuid", "path", "raw_path"):
+            require(len({getattr(v, key) for v in self.volumes}) == len(self.volumes))
+        require(len({(v.raw_node_fs, v.raw_node_inode) for v in self.volumes}) == len(self.volumes))
+        binding_digest(self.volumes[0].wire(), [v.wire() for v in self.volumes[1:]])
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    sequence: int
+    observed_ns: int
+    owner: Owner
+    volumes: tuple
+    complete: bool
+    populated: bool
+    nondelegated: bool
+    migration_blocked: bool
+    device_acl_exact: bool
+    tracked: tuple
+    members: tuple
+    reaped: tuple
+    leader_now: Process | None
+    credentials: Credentials | None
+    endpoint: Endpoint | None
+    fd_holders: tuple  # excludes only supervisor's independently pinned fence handles
+    listener_owners: tuple
+    content: tuple  # empty during use; exact complete baseline receipts after reap
+
+
+@dataclass(frozen=True, slots=True)
+class EligibilityReceipt:
+    """Synthetic evidence, never authority or an instruction to release."""
+    capture: Capture
+    first_sequence: int
+    final_sequence: int
+    first_observed_ns: int
+    observed_ns: int
+    reaped: tuple
+    final_content: tuple
+
+
+def process_set(value):
+    require(type(value) is tuple and len(value) <= MAX_PROCESSES)
+    require(all(type(p) is Process for p in value))
+    for p in value:
+        p.checked()
+    require(len({p.pid for p in value}) == len(value))
+    return frozenset(value)
+
+
+class SyntheticFence:
+    """Observation-only fixture. No process action and no real release method."""
+
+    def __init__(self, *, fixture=False, capture, clock=time.monotonic_ns):
+        require(fixture is True and type(capture) is Capture and callable(clock))
+        self._capture = capture.checked()
+        self._clock = clock
+        self._state = "serving"
+        self._last_now = -1
+        self._last_at = -1
+        self._last_seq = 0
+        self._tracked = frozenset((capture.leader,))
+        self._reaped = frozenset()
+        self._first = None
+        self._receipt = None
+        self._clean_wire = False
+        self._wire = None
+
+    @property
+    def state(self):
+        return self._state
+
+    @property
+    def fence_held(self):
+        return True
+
+    @property
+    def clean_wire(self):
+        return self._clean_wire
+
+    @property
+    def receipt(self):
+        # An old immutable receipt retained elsewhere is not current authority.
+        if self._receipt is not None:
+            try:
+                if self._now() - self._receipt.observed_ns > MAX_AGE_NS:
+                    self._clear_final()
+            except Exception:
+                self._quarantine()
+        return self._receipt
+
+    def _now(self):
+        now = self._clock()
+        require(number(now, 0) and now >= self._last_now)
+        self._last_now = now
+        return now
+
+    def _clear_final(self):
+        self._first = None
+        self._receipt = None
+        if self._state != "quarantined":
+            self._state = "reconciling"
+
+    def _quarantine(self):
+        self._clear_final()
+        self._state = "quarantined"
+
+    def begin_reconcile(self):
+        if self._state != "quarantined":
+            self._clear_final()
+
+    def make_wire(self, *, key, observation):
+        """One exact synthetic wire session; the source itself is not authority."""
+        require(self._state == "serving" and self._wire is None and callable(observation))
+        bound = binding_digest(self._capture.volumes[0].wire(), [v.wire() for v in self._capture.volumes[1:]])
+
+        def observe():
+            # Once the owner has stopped serving, do not collect or consume
+            # another numbered observation through the revoked wire path.
+            if self._state != "serving":
+                return False
+            try:
+                return self.verify_live(observation())
+            except Exception:
+                self._quarantine()
+                return False
+
+        self._wire = SyntheticLease(fixture=True, key=key, binding=bound, observation=observe, clock=self._clock)
+        return self._wire
+
+    def note_wire(self, lease):
+        # Only an advisory wire receipt while serving. Late acknowledgements
+        # can never undo sticky uncertainty or complete a physical drain.
+        if self._state != "serving" or self._wire is None or lease is not self._wire:
+            return False
+        if lease.protocol_state not in ("drained-wire-only", "reconcile-required"):
+            return False
+        self._clean_wire = lease.protocol_state == "drained-wire-only" and lease.clean_receipt is True
+        self.begin_reconcile()
+        return True
+
+    def _common(self, obs):
+        require(type(obs) is Observation and obs.complete is True)
+        now = self._now()
+        require(number(obs.sequence, 1, MAX_SAMPLES) and obs.sequence == self._last_seq + 1
+                and number(obs.observed_ns, 0) and obs.observed_ns > self._last_at
+                and 0 <= now - obs.observed_ns <= MAX_AGE_NS)
+        require(type(obs.owner) is Owner and obs.owner.checked() == self._capture.owner)
+        require(type(obs.volumes) is tuple and len(obs.volumes) == len(self._capture.volumes))
+        for view, expected in zip(obs.volumes, self._capture.volumes):
+            require(type(view) is VolumeView and view.checked().volume == expected)
+        require(obs.nondelegated is True and obs.migration_blocked is True and obs.device_acl_exact is True)
+        tracked, members, reaped = (process_set(x) for x in (obs.tracked, obs.members, obs.reaped))
+        fds, listeners = (process_set(x) for x in (obs.fd_holders, obs.listener_owners))
+        # Never accept a reused numeric PID or a disappearing tracked member.
+        require(self._tracked <= tracked and self._reaped <= reaped
+                and (self._first is None or tracked == self._tracked)
+                and self._capture.owner.supervisor.pid not in {p.pid for p in tracked}
+                and members <= tracked and reaped <= tracked and not members & reaped
+                and fds <= members and listeners <= members and obs.populated is bool(members))
+        if obs.leader_now is not None:
+            require(type(obs.leader_now) is Process and obs.leader_now.checked() == self._capture.leader
+                    and obs.leader_now in members)
+        else:
+            require(self._capture.leader not in members)
+        if obs.credentials is not None:
+            require(type(obs.credentials) is Credentials and obs.credentials.checked() == self._capture.credentials
+                    and obs.leader_now is not None)
+        else:
+            require(obs.leader_now is None)
+        if obs.endpoint is not None:
+            require(type(obs.endpoint) is Endpoint and obs.endpoint.checked() == self._capture.endpoint
+                    and bool(fds) and bool(listeners))
+        else:
+            require(not listeners)
+        require(type(obs.content) is tuple and len(obs.content) <= len(self._capture.content))
+        self._tracked, self._reaped = tracked, reaped
+        self._last_seq, self._last_at = obs.sequence, obs.observed_ns
+        return members, reaped, fds, listeners
+
+    def verify_live(self, obs):
+        if self._state != "serving":
+            return False
+        try:
+            members, reaped, fds, listeners = self._common(obs)
+            expected = frozenset((self._capture.leader,))
+            if self._tracked != expected:
+                # A known extra process is not allowed to continue serving.
+                # It must be tracked and independently reaped before eligibility.
+                self.begin_reconcile()
+                return False
+            require(members == expected and obs.leader_now == self._capture.leader
+                    and obs.credentials == self._capture.credentials and obs.endpoint == self._capture.endpoint
+                    and fds == expected and listeners == expected and not reaped and obs.content == ())
+            return True
+        except Exception:
+            self._quarantine()
+            return False
+
+    def reconcile(self, obs):
+        if self._state not in ("reconciling", "eligible-synthetic"):
+            return None
+        try:
+            members, reaped, fds, listeners = self._common(obs)
+            if members or fds or listeners or obs.endpoint is not None or reaped != self._tracked:
+                require(obs.content == ())
+                # Complete known-but-not-drained observation, not a fresh receipt.
+                self._clear_final()
+                return None
+            require(obs.leader_now is None and obs.credentials is None and obs.populated is False)
+            require(len(obs.content) == len(self._capture.content))
+            for actual, expected in zip(obs.content, self._capture.content):
+                require(type(actual) is ContentReceipt and actual.checked() == expected)
+            if self._first is None or obs.observed_ns - self._first[1] > MAX_AGE_NS:
+                self._first = (obs.sequence, obs.observed_ns)
+                self._receipt = None
+                self._state = "reconciling"
+                return None
+            self._receipt = EligibilityReceipt(self._capture, self._first[0], obs.sequence, self._first[1],
+                                                obs.observed_ns, tuple(sorted(reaped)), obs.content)
+            self._state = "eligible-synthetic"
+            return self.receipt
+        except Exception:
+            self._quarantine()
+            return None
