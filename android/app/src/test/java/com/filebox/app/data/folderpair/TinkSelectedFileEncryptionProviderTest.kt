@@ -252,4 +252,24 @@ class TinkSelectedFileEncryptionProviderTest {
         assertEquals(SelectedEncryptionOutcome.StagedAuthenticatedComplete,p.open(i,enc.inputStream(),opened,InventoryCancellation.NONE))
         assertArrayEquals(data,opened.exposed())
     }
+    @Test fun revocationDuringPlainReadPreventsAnyStage(){
+        val data=ByteArray(200000){it.toByte()};val i=intent(data);val key=fresh()
+        val p=provider(key,i);val enc=seal(p,i,data)
+        var active=true;var revoked=false
+        // Actual Tink 64KiB decrypting stream reads first two ciphertext
+        // segments + lookahead before a full 64KiB plaintext read returns.
+        // Revoke while the source supplies that second lookahead byte.
+        val input=object:java.io.ByteArrayInputStream(enc){
+            override fun read(bytes:ByteArray,offset:Int,len:Int):Int{
+                val n=super.read(bytes,offset,len)
+                if(pos>=131073){active=false;revoked=true}
+                return n
+            }
+        }
+        val destination=Quarantine()
+        assertTrue(provider(key,i){active}.open(i,input,destination,InventoryCancellation.NONE) is SelectedEncryptionOutcome.Failed)
+        assertTrue("fixture must revoke during source read",revoked)
+        assertEquals(0,destination.count)
+        assertNull(destination.exposed());assertTrue(destination.uncertain)
+    }
 }

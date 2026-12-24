@@ -202,6 +202,7 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
                     while(true){
                         requireActive(intent,op,cancellation)
                         val n=plain.read(buffer,0,minOf(buffer.size.toLong(),expected-count+1).toInt())
+                        requireActive(intent,op,cancellation)
                         if(n<0)break // only sequential authenticated EOF accepts
                         if(n==0||n.toLong()>expected-count)throw Stop(SelectedEncryptionFailure.INCOMPLETE)
                         digest.update(buffer,0,n)
