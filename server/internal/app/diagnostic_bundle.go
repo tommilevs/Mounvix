@@ -56,17 +56,12 @@ func (m *hostMetrics) supportHost(now time.Time) diagnosticbundle.Host {
 	m.mu.Lock()
 	bins := m.minutes
 	m.mu.Unlock()
-	var latest hostMetricMinute
+	latest := newestRecordedHostMinute(&bins)
 	last := now.Unix() / 60
-	for _, p := range bins {
-		if p.recorded && p.minute <= last && (!latest.recorded || p.minute > latest.minute) {
-			latest = p
-		}
-	}
 	if !latest.recorded {
 		return diagnosticbundle.Host{State: diagnosticbundle.Waiting}
 	}
-	if last-latest.minute > 1 {
+	if latest.minute > last || last-latest.minute > 1 {
 		return diagnosticbundle.Host{State: diagnosticbundle.Stale}
 	}
 	s := latest.sample
