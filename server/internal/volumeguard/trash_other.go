@@ -2,7 +2,12 @@
 
 package volumeguard
 
-import "os"
+import (
+	"errors"
+	"os"
+)
+
+var ErrTrashStageCleanupUncertain = errors.New("trash stage cleanup uncertain")
 
 type TrashRoot struct{}
 

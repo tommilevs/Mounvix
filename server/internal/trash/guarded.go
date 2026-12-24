@@ -3,29 +3,28 @@ package trash
 import (
 	"context"
 	"errors"
-	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
 
-// ExclusiveLease must prove root-wide writer exclusion for the entire trash
-// lifetime, including interrupted moves/restores. The coordinator must fence
-// DAV, other upload/trash stores and external writers; a per-request mutex
-// cannot provide that guarantee. Caller owns the lease until Close drains.
-type ExclusiveLease interface {
-	VerifyExclusive(volumeguard.Identity) error
-}
 type GuardedOptions struct {
 	Limits       Limits
 	Now          func() time.Time
 	ReserveBytes uint64
-	Lease        ExclusiveLease
+	Lease        volumewriter.FeatureLeaseSource
 	// Current state/config isolation, must reject app/data alias or reconfig.
-	Isolated func(*volumeguard.PinnedRoot) bool
-	// Exact current principal/owner + original/destination ACL; required on
-	// initialization and every request, plus immediately before mutations.
+	// Under a stable mutation grant this check must remain nonblocking or fail
+	// closed; do not recursively acquire the current account/config writer lock.
+	Isolated  func(*volumeguard.PinnedRoot) bool
 	Authorize func(context.Context, Access) error
+	// Mandatory stable exact current owner/ACL grant; hold through intent,
+	// no-replace user rename, directory fsync and durable receipt. No caller
+	// may implement it as a bare earlier ACL check or an untrusted callback.
+	MutationGrant func(context.Context, Access) (func(), error)
 }
 type GuardedStore struct {
 	mu       sync.RWMutex
@@ -33,7 +32,9 @@ type GuardedStore struct {
 	stage    *volumeguard.TrashRoot
 	store    *Store
 	closed   bool
+	closeErr error
 	identity volumeguard.Identity
+	claim    volumewriter.FeatureClaim
 }
 
 var trashOwners = struct {
@@ -56,54 +57,87 @@ func releaseTrash(id volumeguard.Identity) {
 	trashOwners.Unlock()
 }
 
-// OpenGuarded verifies the actual enrolled ext4 UUID, marker and current
-// mount ID, with descriptor-only private staging. It never falls back to
-// os.Root. No HTTP routes or purge implementation are registered.
+func guardedTrashOptionsValid(o GuardedOptions) bool {
+	return o.Lease != nil && o.Isolated != nil && o.Authorize != nil && o.MutationGrant != nil && o.ReserveBytes > 0 && validLimits(o.Limits) && platformSupported()
+}
+
+// OpenGuarded verifies actual enrolled ext4 UUID, marker and current mount
+// ID read-only, before claiming the exact Trash feature lifetime and opening
+// private descriptor-backed staging. Never fallback to ambient os.Root.
+// No route or purge is registered. Caller releases external lease only after
+// successful Close; unknown cleanup permanently retains the fence.
 func OpenGuarded(ctx context.Context, id volumeguard.Identity, o GuardedOptions) (*GuardedStore, error) {
-	if ctx == nil || !platformSupported() || o.Lease == nil || o.Isolated == nil || o.Authorize == nil || o.ReserveBytes == 0 || !validLimits(o.Limits) {
+	if ctx == nil || !guardedTrashOptionsValid(o) || id.Validate() != nil {
 		return nil, ErrInvalid
 	}
-	if ctx.Err() != nil || o.Lease.VerifyExclusive(id) != nil {
+	if ctx.Err() != nil {
 		return nil, ErrUnavailable
 	}
 	p, e := volumeguard.Open(id)
 	if e != nil {
 		return nil, ErrUnavailable
 	}
-	g, e := openGuardedPinned(ctx, p, id, func() error { return p.VerifyTrashAttached(id) }, o)
-	if e != nil {
-		p.Close()
-		return nil, e
-	}
-	return g, nil
+	return openGuardedPinned(ctx, p, id, func() error { return p.VerifyTrashAttached(id) }, o)
 }
-func openGuardedPinned(ctx context.Context, p *volumeguard.PinnedRoot, id volumeguard.Identity, check func() error, o GuardedOptions) (*GuardedStore, error) {
-	if ctx == nil || p == nil || check == nil || o.Lease == nil || o.Isolated == nil || o.Authorize == nil || o.ReserveBytes == 0 || !validLimits(o.Limits) {
+
+// Owns a fresh p (including failure); never a root owned by a live store.
+func openGuardedPinned(ctx context.Context, p *volumeguard.PinnedRoot, id volumeguard.Identity, check func() error, o GuardedOptions) (g *GuardedStore, err error) {
+	if p == nil {
 		return nil, ErrInvalid
 	}
-	verify := func() error {
-		if check() != nil || o.Lease.VerifyExclusive(id) != nil || !o.Isolated(p) {
-			return ErrUnavailable
+	var stage *volumeguard.TrashRoot
+	var claim volumewriter.FeatureClaim
+	localClaim, uncertain := false, false
+	defer func() {
+		if g != nil {
+			return
 		}
-		return nil
+		var cleanup error
+		if stage != nil {
+			cleanup = stage.Close()
+		}
+		cleanup = errors.Join(cleanup, p.Close())
+		if uncertain {
+			cleanup = errors.Join(cleanup, volumewriter.ErrCleanupUncertain)
+		}
+		if claim != nil {
+			cleanup = errors.Join(cleanup, claim.CloseAfterDrain(cleanup))
+		}
+		if cleanup != nil {
+			err = errors.Join(err, volumewriter.ErrCleanupUncertain)
+		} else if localClaim {
+			releaseTrash(id)
+		}
+	}()
+	if ctx == nil || check == nil || !guardedTrashOptionsValid(o) || id.Validate() != nil {
+		return nil, ErrInvalid
 	}
-	if ctx.Err() != nil || verify() != nil || id.Validate() != nil {
+	if ctx.Err() != nil || check() != nil || !o.Isolated(p) {
 		return nil, ErrUnavailable
+	}
+	if e := o.Authorize(ctx, Access{Operation: OpInitialize}); e != nil {
+		return nil, ErrForbidden
 	}
 	if !claimTrash(id) {
 		return nil, ErrBusy
 	}
-	admitted := false
-	defer func() {
-		if !admitted {
-			releaseTrash(id)
-		}
-	}()
-	if e := o.Authorize(ctx, Access{Operation: OpInitialize}); e != nil {
-		return nil, ErrForbidden
+	localClaim = true
+	claim, err = o.Lease.ClaimFeature(id, volumewriter.Trash)
+	if err != nil || claim == nil {
+		return nil, errors.Join(ErrUnavailable, err)
 	}
-	stage, e := volumeguard.OpenTrashRoot(p, verify)
-	if e != nil {
+	verify := func() error {
+		if check() != nil || claim.VerifyFeature(id, volumewriter.Trash) != nil || !o.Isolated(p) {
+			return ErrUnavailable
+		}
+		return nil
+	}
+	if e := verify(); e != nil {
+		return nil, e
+	}
+	stage, err = volumeguard.OpenTrashRoot(p, verify)
+	if err != nil {
+		uncertain = errors.Is(err, volumeguard.ErrTrashStageCleanupUncertain)
 		return nil, ErrUnavailable
 	}
 	reserve := func() error {
@@ -120,22 +154,19 @@ func openGuardedPinned(ctx context.Context, p *volumeguard.PinnedRoot, id volume
 		}
 		return nil
 	}
-	if e = reserve(); e != nil {
-		stage.Close()
+	if e := reserve(); e != nil {
 		return nil, e
 	}
-	s, e := openFS(ctx, stage, Options{Limits: o.Limits, Now: o.Now, Authorize: o.Authorize}, func(c context.Context) error {
+	s, e := openFS(ctx, stage, Options{Limits: o.Limits, Now: o.Now, Authorize: o.Authorize, MutationGrant: o.MutationGrant}, func(c context.Context) error {
 		if c == nil || c.Err() != nil {
 			return ErrUnavailable
 		}
 		return stage.Verify()
 	}, reserve)
 	if e != nil {
-		stage.Close()
 		return nil, e
 	}
-	admitted = true
-	return &GuardedStore{volume: p, stage: stage, store: s, identity: id}, nil
+	return &GuardedStore{volume: p, stage: stage, store: s, identity: id, claim: claim}, nil
 }
 
 func (g *GuardedStore) Move(ctx context.Context, owner, name string) (Record, error) {
@@ -177,10 +208,16 @@ func (g *GuardedStore) Close() error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.closed {
-		return nil
+		return g.closeErr
 	}
 	g.closed = true
-	e := errors.Join(g.stage.Close(), g.volume.Close())
-	releaseTrash(g.identity)
-	return e
+	cleanup := errors.Join(g.stage.Close(), g.volume.Close())
+	drain := g.claim.CloseAfterDrain(cleanup)
+	g.closeErr = errors.Join(cleanup, drain)
+	if g.closeErr != nil {
+		g.closeErr = errors.Join(g.closeErr, volumewriter.ErrCleanupUncertain)
+	} else {
+		releaseTrash(g.identity)
+	}
+	return g.closeErr
 }

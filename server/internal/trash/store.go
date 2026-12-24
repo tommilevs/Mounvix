@@ -73,6 +73,9 @@ type Options struct {
 	VerifyMount func(context.Context, *os.Root) error
 	// Authorize evaluates the exact owner and both original/destination scopes.
 	Authorize func(context.Context, Access) error
+	// MutationGrant establishes stable current owner and exact original/destination ACL.
+	// Required for guarded stores; held from intent through namespace move/receipt.
+	MutationGrant func(context.Context, Access) (func(), error)
 }
 type Phase string
 
@@ -114,6 +117,7 @@ type Store struct {
 	verify                          func(context.Context) error
 	reserve                         func() error
 	opts                            Options
+	activeGrant                     *Access
 	mu                              sync.Mutex
 	rootInfo, markerInfo, stageInfo os.FileInfo
 	dev                             uint64
@@ -237,7 +241,7 @@ func openFS(ctx context.Context, root trashFS, opts Options, verify func(context
 	return &Store{root: root, opts: opts, rootInfo: ri, markerInfo: mi, stageInfo: si, dev: id.Dev, verify: verify, reserve: reserve}, nil
 }
 
-func (s *Store) guard(ctx context.Context, a Access) error {
+func (s *Store) guardStorage(ctx context.Context) error {
 	if ctx == nil || ctx.Err() != nil || s.verify(ctx) != nil {
 		return ErrUnavailable
 	}
@@ -253,10 +257,53 @@ func (s *Store) guard(ctx context.Context, a Access) error {
 	if e != nil || !si.IsDir() || si.Mode().Perm()&0077 != 0 || !os.SameFile(si, s.stageInfo) || !deviceMatches(si, s.dev) {
 		return ErrUnavailable
 	}
-	if e = s.opts.Authorize(ctx, a); e != nil {
+	return nil
+}
+func (s *Store) guard(ctx context.Context, a Access) error {
+	if e := s.guardStorage(ctx); e != nil {
+		return e
+	}
+	if s.activeGrant != nil {
+		if *s.activeGrant != a {
+			return ErrForbidden
+		}
+		return nil
+	}
+	if e := s.opts.Authorize(ctx, a); e != nil {
 		return ErrForbidden
 	}
 	return nil
+}
+
+// All callers hold Store.mu. A nested movePending/restorePending may reuse
+// only the exact same stable grant, avoiding recursive ACL-lock acquisition.
+func (s *Store) ensureGrant(ctx context.Context, a Access) (func(), error) {
+	if s.opts.MutationGrant == nil {
+		return func() {}, nil
+	}
+	if s.activeGrant != nil {
+		if *s.activeGrant != a {
+			return nil, ErrForbidden
+		}
+		return func() {}, nil
+	}
+	if e := s.guard(ctx, a); e != nil {
+		return nil, e
+	}
+	release, e := s.opts.MutationGrant(ctx, a)
+	if e != nil || release == nil {
+		if release != nil {
+			release()
+		}
+		return nil, ErrForbidden
+	}
+	s.activeGrant = &a
+	done := func() { s.activeGrant = nil; release() }
+	if e = s.guardStorage(ctx); e != nil {
+		done()
+		return nil, e
+	}
+	return done, nil
 }
 func (s *Store) lock() error {
 	if !s.mu.TryLock() {
@@ -403,6 +450,15 @@ func (s *Store) owned(owner, id string) (Record, error) {
 	return r, nil
 }
 func (s *Store) save(r Record) error {
+	if s.opts.MutationGrant != nil {
+		op := OpMove
+		if r.Phase == Restoring || r.Phase == Restored {
+			op = OpRestore
+		}
+		if s.activeGrant == nil || *s.activeGrant != recordAccess(op, r) {
+			return ErrForbidden
+		}
+	}
 	if s.reserve != nil {
 		if e := s.reserve(); e != nil {
 			return e
@@ -567,6 +623,11 @@ func (s *Store) Move(ctx context.Context, owner, name string) (Record, error) {
 			return Record{}, e
 		}
 	}
+	release, e := s.ensureGrant(ctx, recordAccess(OpMove, r))
+	if e != nil {
+		return Record{}, e
+	}
+	defer release()
 	if e = s.root.Mkdir(entry(id), 0700); e != nil {
 		return Record{}, ErrUnavailable
 	}
@@ -580,6 +641,9 @@ func (s *Store) Move(ctx context.Context, owner, name string) (Record, error) {
 }
 
 func (s *Store) rename(ctx context.Context, r Record, op Operation, reverse bool) error {
+	if s.opts.MutationGrant != nil && (s.activeGrant == nil || *s.activeGrant != recordAccess(op, r)) {
+		return ErrForbidden
+	}
 	f, e := s.dirFD(".")
 	if e != nil {
 		return e
@@ -647,6 +711,11 @@ func (s *Store) movePending(ctx context.Context, r Record) (Record, error) {
 	if e := s.guard(ctx, recordAccess(OpMove, r)); e != nil {
 		return r, e
 	}
+	release, e := s.ensureGrant(ctx, recordAccess(OpMove, r))
+	if e != nil {
+		return r, e
+	}
+	defer release()
 	dst, hasDst, e := s.actual(payload(r.ID))
 	if e != nil {
 		return r, ErrCorrupt
@@ -748,6 +817,11 @@ func (s *Store) Restore(ctx context.Context, owner, id, target string) (Record, 
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return r, ErrUnavailable
 	}
+	release, e := s.ensureGrant(ctx, recordAccess(OpRestore, intended))
+	if e != nil {
+		return r, e
+	}
+	defer release()
 	if e = s.save(intended); e != nil {
 		return intended, e
 	}
@@ -758,6 +832,11 @@ func (s *Store) restorePending(ctx context.Context, r Record) (Record, error) {
 	if e := s.guard(ctx, recordAccess(OpRestore, r)); e != nil {
 		return r, e
 	}
+	release, e := s.ensureGrant(ctx, recordAccess(OpRestore, r))
+	if e != nil {
+		return r, e
+	}
+	defer release()
 	p, has, e := s.actual(payload(r.ID))
 	if e != nil {
 		return r, ErrCorrupt

@@ -9,6 +9,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const trashStage = ".mounvix-trash"
@@ -17,6 +18,31 @@ const trashStage = ".mounvix-trash"
 // independently and private names are rejected by normal volume traversal.
 // Public file operations are read-only; the trash store uses checked directory
 // FDs and renameat2(RENAME_NOREPLACE) for its only user-file mutation.
+var ErrTrashStageCleanupUncertain = errors.New("trash stage cleanup uncertain")
+
+func trashInitClose(e, cleanup error) error {
+	if cleanup != nil {
+		return errors.Join(e, ErrTrashStageCleanupUncertain)
+	}
+	return e
+}
+func trashPrivateEntryOK(info os.FileInfo, leaf string) bool {
+	if info == nil {
+		return false
+	}
+	if leaf == "payload" {
+		return info.Mode().IsRegular()
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint32(os.Geteuid()) != st.Uid {
+		return false
+	}
+	return info.IsDir() || info.Mode().IsRegular() && st.Nlink == 1
+}
+
 type TrashRoot struct {
 	volume    *PinnedRoot
 	stage     *os.File
@@ -51,26 +77,24 @@ func OpenTrashRoot(p *PinnedRoot, verify func() error) (*TrashRoot, error) {
 		return nil, ErrUnavailable
 	}
 	st, e := p.acceptable(f)
-	if e != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-		f.Close()
-		return nil, ErrUnavailable
+	if e != nil || !st.IsDir() || !trashPrivateEntryOK(st, ".") {
+		return nil, trashInitClose(ErrUnavailable, f.Close())
 	}
 	u := &TrashRoot{p, f, st, verify}
 	if e = u.Verify(); e != nil {
-		u.Close()
-		return nil, e
+		return nil, trashInitClose(e, u.Close())
 	}
 	if created {
 		d, e := reopenDescriptor(p.dir, os.O_RDONLY, 0)
 		if e != nil {
-			u.Close()
-			return nil, e
+			return nil, trashInitClose(e, u.Close())
 		}
 		e = d.Sync()
-		d.Close()
+		if ce := d.Close(); ce != nil {
+			e = errors.Join(e, ErrTrashStageCleanupUncertain)
+		}
 		if e != nil {
-			u.Close()
-			return nil, e
+			return nil, trashInitClose(e, u.Close())
 		}
 	}
 	return u, nil
@@ -91,7 +115,7 @@ func (u *TrashRoot) Verify() error {
 		return ErrUnavailable
 	}
 	st, e := u.volume.acceptable(u.stage)
-	if e != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 || !os.SameFile(st, u.stageInfo) {
+	if e != nil || !st.IsDir() || !trashPrivateEntryOK(st, ".") || !os.SameFile(st, u.stageInfo) {
 		return ErrUnavailable
 	}
 	f, e := openPathAt(u.volume.dir, trashStage)
@@ -176,15 +200,17 @@ func (u *TrashRoot) parent(name string) (*os.File, string, error) {
 	if e != nil {
 		return nil, "", e
 	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if !st.IsDir() || !trashPrivateEntryOK(st, ".") {
 		d.Close()
 		return nil, "", ErrUnavailable
 	}
 	return d, v[2], nil
 }
 func (u *TrashRoot) Lstat(name string) (os.FileInfo, error) {
-	if e := u.Verify(); e != nil {
-		return nil, e
+	if name == MarkerName || name == "." || trashPublicLeaf(name) {
+		if e := u.Verify(); e != nil {
+			return nil, e
+		}
 	}
 	if name == MarkerName {
 		return u.volume.marker.Stat()
@@ -202,7 +228,7 @@ func (u *TrashRoot) Lstat(name string) (os.FileInfo, error) {
 		return nil, e
 	}
 	f.Close()
-	if l != "payload" && st.Mode().Perm()&0077 != 0 {
+	if !trashPrivateEntryOK(st, l) {
 		return nil, ErrUnavailable
 	}
 	return st, nil
@@ -210,14 +236,14 @@ func (u *TrashRoot) Lstat(name string) (os.FileInfo, error) {
 func (u *TrashRoot) Stat(name string) (os.FileInfo, error) { return u.Lstat(name) }
 func (u *TrashRoot) Open(name string) (*os.File, error)    { return u.OpenFile(name, os.O_RDONLY, 0) }
 func (u *TrashRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.File, error) {
-	if e := u.Verify(); e != nil {
-		return nil, e
-	}
 	// R8 passes NOFOLLOW for the original file. The volume guard has already
 	// pinned and verified the source inode; do not apply NOFOLLOW to kernel
 	// /proc/self/fd descriptor symlinks.
 	readOnly := flags&^(unix.O_NOFOLLOW|unix.O_NONBLOCK) == os.O_RDONLY
 	if name == "." || trashPublicLeaf(name) {
+		if e := u.Verify(); e != nil {
+			return nil, e
+		}
 		if !readOnly {
 			return nil, os.ErrPermission
 		}
@@ -234,7 +260,7 @@ func (u *TrashRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.File
 			return nil, e
 		}
 		defer pin.Close()
-		if l != "payload" && info.Mode().Perm()&0077 != 0 {
+		if !trashPrivateEntryOK(info, l) {
 			return nil, ErrUnavailable
 		}
 		f, e := reopenDescriptor(pin, os.O_RDONLY, 0)
@@ -258,7 +284,7 @@ func (u *TrashRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.File
 	}
 	f := os.NewFile(uintptr(fd), l)
 	st, e := u.volume.acceptable(f)
-	if e != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !st.Mode().IsRegular() || !trashPrivateEntryOK(st, l) {
 		f.Close()
 		return nil, ErrUnavailable
 	}
@@ -297,7 +323,7 @@ func (u *TrashRoot) Remove(name string) error {
 		return e
 	}
 	defer f.Close()
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if !st.Mode().IsRegular() || !trashPrivateEntryOK(st, l) {
 		return ErrUnavailable
 	}
 	return unix.Unlinkat(int(p.Fd()), l, 0)
@@ -321,13 +347,13 @@ func (u *TrashRoot) Rename(oldName, newName string) error {
 		return e
 	}
 	defer f.Close()
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+	if !st.Mode().IsRegular() || !trashPrivateEntryOK(st, l) {
 		return ErrUnavailable
 	}
 	q, info, e := u.volume.inspect(p, b[2])
 	if e == nil {
 		q.Close()
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		if !info.Mode().IsRegular() || !trashPrivateEntryOK(info, b[2]) {
 			return ErrUnavailable
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {

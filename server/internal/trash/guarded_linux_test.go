@@ -4,10 +4,13 @@ package trash
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,13 +18,58 @@ import (
 
 const trashMarkerFixture = "0123456789abcdef0123456789abcdef"
 
-type trashLeaseFixture struct{ allow atomic.Bool }
+type trashLeaseFixture struct {
+	allow                      atomic.Bool
+	mu                         sync.Mutex
+	id                         volumeguard.Identity
+	feature                    volumewriter.Feature
+	claimed, active, failClose bool
+}
 
-func (l *trashLeaseFixture) VerifyExclusive(volumeguard.Identity) error {
-	if !l.allow.Load() {
+func (l *trashLeaseFixture) ClaimFeature(id volumeguard.Identity, f volumewriter.Feature) (volumewriter.FeatureClaim, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.allow.Load() || l.id != id || l.feature != f {
+		return nil, volumewriter.ErrUnavailable
+	}
+	if l.claimed {
+		return nil, volumewriter.ErrBusy
+	}
+	l.claimed = true
+	l.active = true
+	return l, nil
+}
+func (l *trashLeaseFixture) VerifyFeature(id volumeguard.Identity, f volumewriter.Feature) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.allow.Load() || !l.active || l.id != id || l.feature != f {
 		return ErrUnavailable
 	}
 	return nil
+}
+func (l *trashLeaseFixture) CloseAfterDrain(e error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.active = false
+	if e != nil || l.failClose {
+		l.failClose = true
+		return volumewriter.ErrCleanupUncertain
+	}
+	return nil
+}
+func freshTrashPin(t *testing.T, d string) *volumeguard.PinnedRoot {
+	t.Helper()
+	f, e := os.Open(d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := volumeguard.PinDirectory(f, trashMarkerFixture)
+	if e != nil {
+		f.Close()
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
 }
 func guardedTrashFixture(t *testing.T) (string, *volumeguard.PinnedRoot, volumeguard.Identity, GuardedOptions, *trashLeaseFixture, *atomic.Bool, *atomic.Bool) {
 	t.Helper()
@@ -40,7 +88,7 @@ func guardedTrashFixture(t *testing.T) (string, *volumeguard.PinnedRoot, volumeg
 	}
 	t.Cleanup(func() { p.Close() })
 	id := volumeguard.Identity{MountPoint: d, UUID: "12345678-1234-1234-1234-123456789abc", Marker: trashMarkerFixture}
-	lease := &trashLeaseFixture{}
+	lease := &trashLeaseFixture{id: id, feature: volumewriter.Trash}
 	lease.allow.Store(true)
 	allow := &atomic.Bool{}
 	allow.Store(true)
@@ -51,6 +99,11 @@ func guardedTrashFixture(t *testing.T) (string, *volumeguard.PinnedRoot, volumeg
 			return ErrForbidden
 		}
 		return nil
+	}, MutationGrant: func(_ context.Context, a Access) (func(), error) {
+		if !allow.Load() || a.Owner == "blocked" || a.Destination == "denied" {
+			return nil, ErrForbidden
+		}
+		return func() {}, nil
 	}}
 	return d, p, id, o, lease, allow, iso
 }
@@ -62,7 +115,8 @@ func TestGuardedTrashExactMoveRestoreACLQuotaAndCollision(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer g.Close()
-	if dup, e := openGuardedPinned(c, p, id, p.VerifyMarker, o); dup != nil || !errors.Is(e, ErrBusy) {
+	p2 := freshTrashPin(t, d)
+	if dup, e := openGuardedPinned(c, p2, id, p2.VerifyMarker, o); dup != nil || !errors.Is(e, ErrBusy) {
 		t.Fatal("second store admitted", e)
 	}
 	if _, e = p.Stat(StageName); !errors.Is(e, os.ErrPermission) {
@@ -220,6 +274,10 @@ func TestGuardedTrashReserveAndPrivateSymlink(t *testing.T) {
 		t.Fatal(e)
 	}
 	o.ReserveBytes = 4096
+	p = freshTrashPin(t, d)
+	lease := &trashLeaseFixture{id: id, feature: volumewriter.Trash}
+	lease.allow.Store(true)
+	o.Lease = lease
 	if g, e := openGuardedPinned(c, p, id, p.VerifyMarker, o); g != nil || !errors.Is(e, ErrUnavailable) {
 		t.Fatal("symlink stage accepted", e)
 	}
@@ -255,12 +313,19 @@ func TestGuardedTrashInterruptedMoveReceiptResume(t *testing.T) {
 	if e = g.stage.Mkdir(entry(rid), 0700); e != nil {
 		t.Fatal(e)
 	}
+	release, e := g.store.ensureGrant(c, recordAccess(OpMove, r))
+	if e != nil {
+		t.Fatal(e)
+	}
 	if e = g.store.save(r); e != nil {
+		release()
 		t.Fatal(e)
 	}
 	if e = g.store.rename(c, r, OpMove, false); e != nil {
+		release()
 		t.Fatal(e)
 	}
+	release()
 	if e = os.WriteFile(original, []byte("new"), 0600); e != nil {
 		t.Fatal(e)
 	}
@@ -280,4 +345,125 @@ func TestGuardedTrashInterruptedMoveReceiptResume(t *testing.T) {
 	if e != nil || string(b) != "payload" {
 		t.Fatal("recovered corrupt", e)
 	}
+}
+
+func TestGuardedTrashStableLateGrantIntentAndReceipt(t *testing.T) {
+	c := context.Background()
+	d, p, id, o, _, _, _ := guardedTrashFixture(t)
+	grantAllowed := false
+	held := false
+	receipts := 0
+	o.Authorize = func(_ context.Context, a Access) error {
+		if held {
+			t.Error("recursive ACL lookup while mutation grant held")
+			return ErrForbidden
+		}
+		return nil
+	}
+	o.MutationGrant = func(_ context.Context, a Access) (func(), error) {
+		if !grantAllowed {
+			return nil, ErrForbidden
+		}
+		if held || a.Owner != "alice" || a.Original != "grant.bin" || a.ID == "" || a.Size != 4 {
+			return nil, ErrForbidden
+		}
+		held = true
+		return func() {
+			raw, e := os.ReadFile(filepath.Join(d, meta(a.ID)))
+			var r Record
+			if e != nil || json.Unmarshal(raw, &r) != nil {
+				t.Error("stable grant released before durable receipt", e)
+			}
+			if a.Operation == OpMove {
+				if r.Phase != Trashed || a.Destination != "" {
+					t.Error("move grant released before trashed receipt")
+				}
+				if _, e = os.Stat(filepath.Join(d, "grant.bin")); !errors.Is(e, os.ErrNotExist) {
+					t.Error("move grant released before namespace mutation")
+				}
+			} else if a.Operation == OpRestore {
+				if r.Phase != Restored || a.Destination != "restored-grant.bin" {
+					t.Error("restore grant released before restored receipt")
+				}
+				if b, e := os.ReadFile(filepath.Join(d, a.Destination)); e != nil || string(b) != "file" {
+					t.Error("restore grant released before namespace mutation")
+				}
+			} else {
+				t.Error("wrong mutation grant")
+			}
+			receipts++
+			held = false
+		}, nil
+	}
+	g, e := openGuardedPinned(c, p, id, p.VerifyMarker, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer g.Close()
+	if e = os.WriteFile(filepath.Join(d, "grant.bin"), []byte("file"), 0644); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = g.Move(c, "alice", "grant.bin"); !errors.Is(e, ErrForbidden) {
+		t.Fatal("late grant denial accepted", e)
+	}
+	if items, e := os.ReadDir(filepath.Join(d, StageName)); e != nil || len(items) != 0 {
+		t.Fatal("denied grant persisted intent")
+	}
+	grantAllowed = true
+	r, e := g.Move(c, "alice", "grant.bin")
+	if e != nil || r.Phase != Trashed || held {
+		t.Fatal(r, e)
+	}
+	grantAllowed = false
+	if _, e = g.Restore(c, "alice", r.ID, "restored-grant.bin"); !errors.Is(e, ErrForbidden) {
+		t.Fatal("late restore denial accepted", e)
+	}
+	if _, e = os.Stat(filepath.Join(d, "restored-grant.bin")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("denied restore changed namespace")
+	}
+	grantAllowed = true
+	rr, e := g.Restore(c, "alice", r.ID, "restored-grant.bin")
+	if e != nil || rr.Phase != Restored || held || receipts != 2 {
+		t.Fatal(rr, e, receipts)
+	}
+}
+func TestGuardedTrashFeatureMismatchNoGrantStickyDrain(t *testing.T) {
+	c := context.Background()
+	d, p, id, o, _, _, _ := guardedTrashFixture(t)
+	o.MutationGrant = nil
+	if g, e := openGuardedPinned(c, p, id, p.VerifyMarker, o); g != nil || !errors.Is(e, ErrInvalid) {
+		t.Fatal("missing mutation grant accepted", e)
+	}
+	p = freshTrashPin(t, d)
+	o.MutationGrant = func(context.Context, Access) (func(), error) { return func() {}, nil }
+	wrong := &trashLeaseFixture{id: id, feature: volumewriter.ResumableUpload}
+	wrong.allow.Store(true)
+	o.Lease = wrong
+	if g, e := openGuardedPinned(c, p, id, p.VerifyMarker, o); g != nil || !errors.Is(e, ErrUnavailable) {
+		t.Fatal("wrong feature accepted", e)
+	}
+	if _, e := os.Stat(filepath.Join(d, StageName)); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("wrong feature created stage")
+	}
+	p = freshTrashPin(t, d)
+	lease := &trashLeaseFixture{id: id, feature: volumewriter.Trash, failClose: true}
+	lease.allow.Store(true)
+	o.Lease = lease
+	g, e := openGuardedPinned(c, p, id, p.VerifyMarker, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = g.Close(); !errors.Is(e, volumewriter.ErrCleanupUncertain) {
+		t.Fatal("uncertain close lost", e)
+	}
+	if e = g.Close(); !errors.Is(e, volumewriter.ErrCleanupUncertain) {
+		t.Fatal("sticky close cleared", e)
+	}
+	if claimTrash(id) {
+		releaseTrash(id)
+		t.Fatal("uncertain drain released local registry")
+	}
+	// Fixture-only cleanup of process map for independent tests; the production
+	// uncertain path never clears this registry.
+	releaseTrash(id)
 }
