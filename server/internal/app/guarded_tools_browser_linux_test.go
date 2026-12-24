@@ -59,7 +59,12 @@ func TestGuardedToolsBrowserFixture(t *testing.T) {
 	testMux := http.NewServeMux()
 	testMux.Handle("/", original)
 	var loginRequests atomic.Int32
-	testMux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) { loginRequests.Add(1); original.ServeHTTP(w, r) })
+	testMux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		loginRequests.Add(1)
+		status := &browserFixtureStatus{ResponseWriter: w, code: 200}
+		original.ServeHTTP(status, r)
+		t.Logf("FIXTURE_LOGIN method=%s status=%d", r.Method, status.code)
+	})
 	defer func() { t.Logf("FIXTURE_LOGIN_REQUESTS=%d", loginRequests.Load()) }()
 	// Test-only byte proof; bounded echo over the disposable relay.
 	testMux.HandleFunc("/__fixture/relay-proof", func(w http.ResponseWriter, r *http.Request) {
@@ -129,3 +134,14 @@ func TestGuardedToolsBrowserFixture(t *testing.T) {
 
 // Compile-time check that the synthetic opener uses the unchanged guard type.
 var _ func(volumeguard.Identity) (*volumeguard.PinnedRoot, error) = (&zipPinnedFixture{}).open
+
+type browserFixtureStatus struct {
+	http.ResponseWriter
+	code int
+}
+
+func (w *browserFixtureStatus) WriteHeader(code int) {
+	w.code = code
+	w.ResponseWriter.WriteHeader(code)
+}
+func (w *browserFixtureStatus) Unwrap() http.ResponseWriter { return w.ResponseWriter }

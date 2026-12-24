@@ -95,7 +95,7 @@ const guardedToolsHTML = `{{define "guardedTools.html"}}{{template "head.html" .
 <p><code>{{route "/api/v1/archive/zip"}}</code></p>
 <label>{{if eq .Lang "ru"}}Выбранные файлы{{else}}Selected files{{end}}<textarea name="paths" rows="4" maxlength="16416" required placeholder="docs/a.txt"></textarea></label>
 <button type="submit">{{if eq .Lang "ru"}}Подготовить JSON{{else}}Prepare JSON{{end}}</button>
-<p data-status role="status" aria-live="polite"></p><pre data-output></pre>
+<p data-status role="status" aria-live="polite"></p><pre data-output tabindex="0" aria-label="{{if eq .Lang "ru"}}Результат JSON (точные значения){{else}}JSON result (exact values){{end}}"></pre>
 </form></section>{{end}}
 {{if .Rename}}<section class="card"><h2>{{if eq .Lang "ru"}}Предпросмотр переименования{{else}}Rename dry-run{{end}}</h2>
 <p>{{if eq .Lang "ru"}}До 64 выбранных файлов или каталогов. Никаких изменений.{{else}}Up to 64 selected files or directories. No changes are made.{{end}}</p>
@@ -105,14 +105,14 @@ const guardedToolsHTML = `{{define "guardedTools.html"}}{{template "head.html" .
 <label>{{if eq .Lang "ru"}}Текст{{else}}Text{{end}}<input name="text" maxlength="64" required></label>
 <label>{{if eq .Lang "ru"}}Замена (только для правила замены){{else}}Replacement (replace only){{end}}<input name="replacement" maxlength="64"></label>
 <button type="submit">{{if eq .Lang "ru"}}Предпросмотр{{else}}Preview{{end}}</button>
-<p data-status role="status" aria-live="polite"></p><pre data-output></pre>
+<p data-status role="status" aria-live="polite"></p><pre data-output tabindex="0" aria-label="{{if eq .Lang "ru"}}Результат JSON (точные значения){{else}}JSON result (exact values){{end}}"></pre>
 </form></section>{{end}}
 {{if .Usage}}<section class="card"><h2>{{if eq .Lang "ru"}}Использование диска{{else}}Logical usage map{{end}}</h2>
 <p>{{if eq .Lang "ru"}}Выбранный подкаталог, не весь диск. Логические байты по путям, не физическое место. Частичный результат не означает нулевой размер.{{else}}Selected subdirectory, not the whole disk. Logical bytes per path, not physical allocation. Partial results do not imply zero size.{{end}}</p>
 <form data-tool="usage" data-endpoint="{{route "/api/v1/usage/map"}}" method="post" action="{{route "/file-tools"}}">
 <label>{{if eq .Lang "ru"}}Подкаталог{{else}}Subdirectory{{end}}<input name="subtree" maxlength="512" required placeholder="documents"></label>
 <button type="submit">{{if eq .Lang "ru"}}Проверить{{else}}Inspect{{end}}</button>
-<p data-status role="status" aria-live="polite"></p><pre data-output></pre>
+<p data-status role="status" aria-live="polite"></p><pre data-output tabindex="0" aria-label="{{if eq .Lang "ru"}}Результат JSON (точные значения){{else}}JSON result (exact values){{end}}"></pre>
 </form></section>{{end}}
 {{if .Search}}<section class="card"><h2>{{if eq .Lang "ru"}}Поиск по метаданным{{else}}Metadata search{{end}}</h2>
 <p>{{if eq .Lang "ru"}}Только непосредственные элементы выбранного подкаталога. Укажите хотя бы один фильтр; даты RFC3339 с часовым поясом.{{else}}Immediate entries only in the selected subdirectory. Specify at least one filter; dates are RFC3339 with a time zone.{{end}}</p>
@@ -126,7 +126,7 @@ const guardedToolsHTML = `{{define "guardedTools.html"}}{{template "head.html" .
 <label>{{if eq .Lang "ru"}}Изменено с (включительно){{else}}Modified from (inclusive){{end}}<input name="modified_after" maxlength="40" placeholder="2026-01-01T00:00:00Z"></label>
 <label>{{if eq .Lang "ru"}}Изменено до (исключая){{else}}Modified before (exclusive){{end}}<input name="modified_before" maxlength="40" placeholder="2026-12-31T00:00:00Z"></label>
 <button type="submit">{{if eq .Lang "ru"}}Найти{{else}}Search{{end}}</button>
-<p data-status role="status" aria-live="polite"></p><pre data-output></pre>
+<p data-status role="status" aria-live="polite"></p><pre data-output tabindex="0" aria-label="{{if eq .Lang "ru"}}Результат JSON (точные значения){{else}}JSON result (exact values){{end}}"></pre>
 </form></section>{{end}}
 </div><script src="{{route "/guarded-tools.js"}}" defer></script>
 {{template "foot.html" .}}{{end}}`

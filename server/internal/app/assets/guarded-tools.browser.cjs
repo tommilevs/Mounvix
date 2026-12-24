@@ -11,7 +11,9 @@ const assert = require("node:assert/strict");
 
 const coordination = process.argv[2];
 const chromePath = process.argv[3];
-const useRelay = process.argv[4] === "--wsl-relay";
+const useRelay = process.argv.includes("--wsl-relay");
+const viewportOnly = process.argv.includes("--viewport-only");
+const adminViewportOnly = process.argv.includes("--admin-viewport-only");
 if (!coordination || !chromePath || process.env.MOUNVIX_BROWSER_FIXTURE !== "1") {
   console.error("Explicit isolated fixture environment and paths required.");
   process.exit(2);
@@ -210,13 +212,44 @@ async function main() {
   if (nav.errorText) throw Error("login navigation: "+String(nav.errorText).slice(0,128));
   await waitEval('!!document.querySelector("input[name=username]")',"login form");
   // Synthetic test user/password declared only by the Go fixture.
-  await cdp.evaluate('(()=>{const u=document.querySelector("input[name=username]");u.value="zip-reader";document.querySelector("input[name=password]").value="fixture-only-password";u.form.requestSubmit();return true})()').catch(()=>{});
+  const syntheticUser = adminViewportOnly ? "admin" : "zip-reader";
+  const syntheticPassword = adminViewportOnly ? "mounvix-test-admin-password" : "fixture-only-password";
+  await cdp.evaluate('(()=>{const u=document.querySelector("input[name=username]");u.value='+JSON.stringify(syntheticUser)+';document.querySelector("input[name=password]").value='+JSON.stringify(syntheticPassword)+';u.form.requestSubmit();return true})()').catch(()=>{});
   await waitEval('location.pathname==="/mounvix/" && !!document.querySelector("meta[name=mounvix-csrf]")',"actual browser login");
+  if(adminViewportOnly) {
+    await cdp.send("Page.navigate",{url:origin+"/mounvix/stats"});
+    await waitEval('location.pathname==="/mounvix/stats" && document.readyState==="complete" && !!document.querySelector("h1")',"stats panel");
+    for(const width of [320,390]) {
+      await cdp.send("Emulation.setDeviceMetricsOverride",{width,height:844,deviceScaleFactor:1,mobile:true});
+      const layout=await cdp.evaluate('(()=>{const main=document.getElementById("main-content");const tables=[...main.querySelectorAll(".table-wrap")];const charts=[...main.querySelectorAll(".telemetry-chart svg")];return {width:innerWidth,scroll:document.documentElement.scrollWidth,mainWidth:main.clientWidth,mainScroll:main.scrollWidth,tables:tables.length,charts:charts.length,contained:tables.concat(charts).every(x=>x.getBoundingClientRect().right<=innerWidth+1&&x.getBoundingClientRect().left>=0)}})()');
+      assert.equal(layout.width,width);
+      console.log("VIEWPORT_STATS_OBSERVED "+JSON.stringify(layout));
+      assert.ok(layout.scroll<=width+1&&layout.mainScroll<=layout.mainWidth+1&&layout.contained&&layout.tables>0&&layout.charts>0,"stats horizontal containment");
+      console.log("VIEWPORT_STATS_PASS width="+width+" tables="+layout.tables+" charts="+layout.charts+" documentScroll="+layout.scroll);
+    }
+    console.log("VIEWPORT_ADMIN_PASS focused stats only");
+    console.log("BLOCKED_NON_FIXTURE_PAGE_REQUESTS="+attemptedPageExternal+" DENY_ONLY_PROXY_REQUESTS="+blockedProxy);
+    return;
+  }
   await cdp.send("Page.navigate",{url:origin+"/mounvix/file-tools"});
   await waitEval('!!document.getElementById("guarded-tools") && document.readyState==="complete"',"tools panel");
   const roots=await cdp.evaluate('Array.from(document.querySelectorAll("#tool-root option"),x=>x.value)');
   assert.deepEqual(roots,["share"]);
   assert.equal(await cdp.evaluate('!!document.querySelector("meta[name=mounvix-csrf]")'),true);
+  if(viewportOnly) {
+    for(const width of [320,390]) {
+      await cdp.send("Emulation.setDeviceMetricsOverride",{width,height:844,deviceScaleFactor:1,mobile:true});
+      const layout=await cdp.evaluate('(()=>{const main=document.getElementById("main-content");const page=document.getElementById("guarded-tools");const pre=page.querySelector("pre[data-output]");const raw=JSON.stringify({name:"x".repeat(4096),bytes:"18446744073709551615"});pre.textContent=raw;pre.focus();const controls=[...page.querySelectorAll("input,select,textarea")];return {width:innerWidth,scroll:document.documentElement.scrollWidth,mainScroll:main.scrollWidth,mainWidth:main.clientWidth,controls:controls.length,labeled:controls.every(x=>x.labels&&x.labels.length>0),contained:controls.every(x=>x.getBoundingClientRect().right<=innerWidth+1&&x.getBoundingClientRect().left>=0),focus:document.activeElement===pre,outputWidth:pre.clientWidth,outputScroll:pre.scrollWidth,outputHeight:pre.clientHeight,outputMax:getComputedStyle(pre).maxHeight,exact:pre.textContent===raw,buttons:[...page.querySelectorAll("button")].every(x=>x.getBoundingClientRect().height>=42)}})()');
+      assert.equal(layout.width,width);
+      assert.ok(layout.scroll<=width+1&&layout.mainScroll<=layout.mainWidth+1,"tools horizontal overflow");
+      assert.ok(layout.controls>0&&layout.labeled&&layout.contained&&layout.buttons,"controls not labeled/contained/touch-sized");
+      assert.ok(layout.focus&&layout.exact&&layout.outputScroll<=layout.outputWidth+1&&layout.outputHeight<=384,"output focus/wrapping/height failed");
+      console.log("VIEWPORT_TOOLS_PASS width="+width+" controls="+layout.controls+" documentScroll="+layout.scroll+" outputHeight="+layout.outputHeight);
+    }
+    console.log("VIEWPORT_PASS focused narrow layout only; no full workflow repeat");
+    console.log("BLOCKED_NON_FIXTURE_PAGE_REQUESTS="+attemptedPageExternal+" DENY_ONLY_PROXY_REQUESTS="+blockedProxy);
+    return;
+  }
   const missing=await cdp.evaluate('fetch("/mounvix/api/v1/rename/preview",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({root:"share",paths:["docs/a.txt"],operation:"prefix",text:"x"})}).then(r=>r.status)');
   assert.equal(missing,403);
   const submit=async(kind,fields)=>{

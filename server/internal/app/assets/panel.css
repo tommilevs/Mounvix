@@ -490,3 +490,24 @@ a, button, select { touch-action: manipulation; }
 .telemetry-legend { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-2); color: var(--muted); font-size: .85rem; }
 .telemetry-requests-label { color: var(--accent); }
 .telemetry-errors-label { color: var(--danger); }
+
+/* Guarded file tools: narrow screens and long exact JSON stay contained. */
+#guarded-tools { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+#guarded-tools > #tool-root { display: block; width: min(100%, 36rem); margin: 5px 0 16px; }
+#guarded-tools form { display: grid; gap: 12px; min-width: 0; }
+#guarded-tools form label { display: grid; gap: 4px; min-width: 0; }
+#guarded-tools form label > input,
+#guarded-tools form label > select,
+#guarded-tools form label > textarea { width: 100%; min-width: 0; margin-top: 0; }
+#guarded-tools form textarea { resize: vertical; }
+#guarded-tools form button,
+#guarded-tools form [data-preview-link] { justify-self: start; max-width: 100%; }
+#guarded-tools form [data-status] { margin: 0; }
+#guarded-tools pre[data-output] {
+  margin: 0;
+  max-height: 24rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+#guarded-tools pre[data-output]:empty { display: none; }
