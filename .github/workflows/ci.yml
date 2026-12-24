@@ -25,6 +25,19 @@ jobs:
         shell: bash
         run: bash scripts/qa-release-main.sh
 
+      - name: Test synthetic supervisor wire protocol
+        working-directory: scripts/r1-supervisor-fixture
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest -v test_supervisor.py
+
+      - name: Test disposable Entware init lifecycle
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 2
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 scripts/test-init-lifecycle.py
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
