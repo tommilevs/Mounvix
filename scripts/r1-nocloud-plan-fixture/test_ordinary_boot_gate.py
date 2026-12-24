@@ -73,7 +73,7 @@ class GateTests(unittest.TestCase):
            "workload_sha256":WORKLOAD_SHA,"host_attestation_sha256":self.e.host_attestation_sha256,
            "root_mount_digest":"c"*64,"block_digest":"d"*64,"guest_optical_serial":"unavailable","empty_loop_count":0,"authority":"unavailable","throughput":"not_measured",
            "steps":list(STEPS),"candidate_pid":100,"candidate_starttick":123,"socket_inode":111,"clk_tck":100,
-           "elapsed_ms":500,"memory_total_kib":2000000,"memory_available_kib":1500000,"online_cpus":2,
+           "elapsed_ms":500,"candidate_lifetime_ms":1000,"memory_total_kib":2000000,"memory_available_kib":1500000,"online_cpus":2,
            "before":{"rss_kib":13000,"hwm_kib":13000,"threads":7,"user_ticks":13,"system_ticks":0},
            "after":{"rss_kib":14900,"hwm_kib":14900,"threads":7,"user_ticks":25,"system_ticks":0}}
         def frame():

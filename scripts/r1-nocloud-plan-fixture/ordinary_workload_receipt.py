@@ -41,7 +41,7 @@ def parse_workload(capture,expectation):
         raise Refused("receipt JSON invalid") from None
     keys={"version","status","exit_code","nonce","dmi_uuid","boot_id","prior_boot_id","instance_id","expectation_sha256",
           "artifact_sha256","artifact_size","workload_sha256","host_attestation_sha256","root_mount_digest","block_digest","guest_optical_serial","empty_loop_count",
-          "authority","throughput","steps","candidate_pid","candidate_starttick","socket_inode","clk_tck","elapsed_ms",
+          "authority","throughput","steps","candidate_pid","candidate_starttick","socket_inode","clk_tck","elapsed_ms","candidate_lifetime_ms",
           "memory_total_kib","memory_available_kib","online_cpus","before","after","receipt_sha256"}
     require(type(f) is dict and set(f)==keys and type(f["version"]) is int and f["version"]==1 and
             f["status"]=="WORKLOAD_ONLY" and type(f["exit_code"]) is int and f["exit_code"]==0 and
@@ -54,7 +54,7 @@ def parse_workload(capture,expectation):
             f["steps"]==list(STEPS),"workload binding/claim mismatch")
     require(integer(f["candidate_pid"],2,1<<22) and integer(f["candidate_starttick"],1,1<<63) and
             integer(f["socket_inode"],1,1<<64) and integer(f["clk_tck"],1,10000) and
-            integer(f["elapsed_ms"],1,24000) and integer(f["memory_total_kib"],1,1<<30) and
+            integer(f["elapsed_ms"],1,24000) and integer(f["candidate_lifetime_ms"],f["elapsed_ms"],27000) and integer(f["memory_total_kib"],1,1<<30) and
             integer(f["memory_available_kib"],0,f["memory_total_kib"]) and integer(f["online_cpus"],1,64),"invalid measurements")
     for x in (f["before"],f["after"]):
         require(type(x) is dict and set(x)=={"rss_kib","hwm_kib","threads","user_ticks","system_ticks"} and
