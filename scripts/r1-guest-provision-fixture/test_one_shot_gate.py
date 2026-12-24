@@ -33,10 +33,10 @@ class Fixture:
         self.journal=FakeJournal()
     def clock(self): return self.now
     def host(self):
-        return g.HostAdmission(expected=self.e,plan_digest=digest(self.plan),vmid=999,
+        return g.HostAdmission(expected=self.e,prior_boot_id=self.e.prior_boot_id,plan_digest=digest(self.plan),vmid=999,
             hypervisor_config_sha="a"*64,hold_id="b"*64,artifact_sha="c"*64,artifact_size=8310944,
             journal_dir_inode=777,observed_ns=self.now,hard_deadline_ns=self.deadline,phase=g.BOOTSTRAP_PHASE,
-            exact_owned_vm=True,host_one_shot_reserved=True,no_nic=True,no_passthrough=True,
+            exact_owned_vm=True,host_one_shot_reserved=True,boot_transition_verified=True,no_nic=True,no_passthrough=True,
             exact_new_synthetic_disks=True,root_seed_excluded=True,pin_generation_retained=True,
             watchdog_current=True,namespace_policy_exact=True,device_acl_exact=True,no_migration=True,
             task_inventory_complete=True)
@@ -129,6 +129,7 @@ class GateTests(unittest.TestCase):
         with self.assertRaises(Refused): gate.permit(f.snapshot(32))
     def test_exact_host_boot_nonce_and_external_reservation_before_journal(self):
         for changed in ({"no_nic":False},{"root_seed_excluded":False},{"host_one_shot_reserved":False},
+                        {"boot_transition_verified":False},{"prior_boot_id":Fixture().e.boot_id},{"phase":"first-bootstrap-complete"},
                         {"phase":"unknown"},{"plan_digest":"f"*64},{"expected":replace(Fixture().e,boot_id="1"*8+"-1111-1111-1111-"+"1"*12)}):
             f=Fixture(); first=f.snapshot(0)
             first=replace(first,host=replace(first.host,**changed))

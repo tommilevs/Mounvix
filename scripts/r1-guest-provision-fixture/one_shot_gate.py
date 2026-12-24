@@ -13,17 +13,18 @@ import sys
 import time
 
 from provision import (Action, Expected, FileDigest, GIB, MAX_AGE_NS, Observation,
-    Plan, Refused, Role, SHA, Step, ZeroProof, admit, canonical, digest,
+    Plan, Refused, Role, SHA, UUID, Step, ZeroProof, admit, canonical, digest,
     exact_hex, number, pair, require)
 
 JOURNAL_DIR = ("var","lib","mounvix-r1-lab")
 JOURNAL_NAME = "provision-attempt-v1"
-BOOTSTRAP_PHASE = "first-bootstrap-complete"
+BOOTSTRAP_PHASE = "dedicated-r1-bootstrap-complete"
 
 
 @dataclass(frozen=True)
 class HostAdmission:
     expected: Expected
+    prior_boot_id: str  # exact independently verified actual first-bootstrap receipt
     plan_digest: str
     vmid: int
     hypervisor_config_sha: str
@@ -36,6 +37,7 @@ class HostAdmission:
     phase: str
     exact_owned_vm: bool
     host_one_shot_reserved: bool  # independent persistent host reservation, not the guest journal
+    boot_transition_verified: bool
     no_nic: bool
     no_passthrough: bool
     exact_new_synthetic_disks: bool
@@ -219,21 +221,24 @@ def _fresh(observed, now):
 
 def _host(host,plan,now,baseline=None):
     require(type(host) is HostAdmission and type(host.expected) is Expected and host.expected==plan.expected
-            and type(host.plan_digest) is str and host.plan_digest==digest(plan))
+            and type(host.plan_digest) is str and host.plan_digest==digest(plan)
+            and exact_hex(host.prior_boot_id,UUID) and host.prior_boot_id==plan.expected.prior_boot_id
+            and host.prior_boot_id!=plan.expected.boot_id
+            and plan.expected.instance_id=="mounvix-r1-plan-"+plan.expected.nonce+"-dedicated-r1")
     _fresh(host.observed_ns,now)
     require(number(host.hard_deadline_ns) and now<host.hard_deadline_ns)
     require(number(host.vmid,100,999999999) and exact_hex(host.hypervisor_config_sha,SHA)
             and exact_hex(host.hold_id,SHA) and exact_hex(host.artifact_sha,SHA)
             and number(host.artifact_size,64,32<<20) and number(host.journal_dir_inode)
             and host.phase==BOOTSTRAP_PHASE and all(x is True for x in
-                (host.exact_owned_vm,host.host_one_shot_reserved,host.no_nic,host.no_passthrough,host.exact_new_synthetic_disks,
+                (host.exact_owned_vm,host.host_one_shot_reserved,host.boot_transition_verified,host.no_nic,host.no_passthrough,host.exact_new_synthetic_disks,
                  host.root_seed_excluded,host.pin_generation_retained,host.watchdog_current,
                 host.namespace_policy_exact,host.device_acl_exact,host.no_migration,host.task_inventory_complete)))
     if baseline is not None:
         # Exact identity/hold/artifact/boot path, only observation timestamp refreshes.
-        require(tuple(getattr(host,k) for k in ("expected","plan_digest","vmid","hypervisor_config_sha","hold_id",
+        require(tuple(getattr(host,k) for k in ("expected","prior_boot_id","plan_digest","vmid","hypervisor_config_sha","hold_id",
             "artifact_sha","artifact_size","journal_dir_inode","hard_deadline_ns","phase"))==
-            tuple(getattr(baseline,k) for k in ("expected","plan_digest","vmid","hypervisor_config_sha","hold_id",
+            tuple(getattr(baseline,k) for k in ("expected","prior_boot_id","plan_digest","vmid","hypervisor_config_sha","hold_id",
             "artifact_sha","artifact_size","journal_dir_inode","hard_deadline_ns","phase")))
 
 
@@ -277,7 +282,9 @@ def _fixed_read(parts,maximum=128):
 def _local_gate(expected):
     """Fixed local read-only gate. Never invoked by fixture tests."""
     require(sys.platform=="linux" and os.uname().machine=="x86_64"
-            and os.getresuid()==os.getresgid()==(0,0,0))
+            and os.getresuid()==os.getresgid()==(0,0,0)
+            and exact_hex(expected.prior_boot_id,UUID) and expected.prior_boot_id!=expected.boot_id
+            and expected.instance_id=="mounvix-r1-plan-"+expected.nonce+"-dedicated-r1")
     def eq(parts,value):
         raw=value.encode("ascii")
         require(_fixed_read(parts) in (raw,raw+b"\n"))

@@ -69,6 +69,7 @@ class Plan:
     nonce: str
     dmi_uuid: str
     boot_id: str
+    prior_boot_id: str
     instance_id: str
     binary_sha: str
     binary_size: int
@@ -99,11 +100,12 @@ def checked_plan(raw, expected_sha, nonce):
         need(nonzero(expected_sha, HEX64) and hashlib.sha256(raw).hexdigest() == expected_sha)
         need(nonzero(nonce, HEX32))
         obj = json.loads(raw.decode("ascii"), object_pairs_hook=unique_object, parse_constant=lambda _: need(False))
-        need(type(obj) is dict and set(obj) == {"version", "case_id", "nonce", "dmi_uuid", "boot_id",
+        need(type(obj) is dict and set(obj) == {"version", "case_id", "nonce", "dmi_uuid", "boot_id", "prior_boot_id",
                                               "instance_id", "binary_sha", "binary_size", "volumes"})
         need(type(obj["version"]) is int and obj["version"] == 1 and obj["case_id"] == CASE)
-        need(obj["nonce"] == nonce and obj["instance_id"] == "mounvix-r1-plan-" + nonce)
-        need(nonzero(obj["dmi_uuid"], UUID) and nonzero(obj["boot_id"], UUID))
+        need(obj["nonce"] == nonce and obj["instance_id"] == "mounvix-r1-plan-" + nonce + "-dedicated-r1")
+        need(nonzero(obj["dmi_uuid"], UUID) and nonzero(obj["boot_id"], UUID)
+             and nonzero(obj["prior_boot_id"], UUID) and obj["boot_id"]!=obj["prior_boot_id"])
         need(nonzero(obj["binary_sha"], HEX64) and type(obj["binary_size"]) is int
              and 64 <= obj["binary_size"] <= BIN_MAX)
         need(type(obj["volumes"]) is list and len(obj["volumes"]) == 2)
@@ -117,7 +119,7 @@ def checked_plan(raw, expected_sha, nonce):
             need(type(v["size"]) is int and 16 << 20 <= v["size"] <= DISK_MAX)
             volumes.append(VolumePlan(v["mount_point"], v["raw_path"], v["uuid"], v["marker"], tuple(v["dev"]), v["size"]))
         need(volumes[0].dev != volumes[1].dev and volumes[0].uuid != volumes[1].uuid and volumes[0].marker != volumes[1].marker)
-        return Plan(nonce, obj["dmi_uuid"], obj["boot_id"], obj["instance_id"],
+        return Plan(nonce, obj["dmi_uuid"], obj["boot_id"], obj["prior_boot_id"], obj["instance_id"],
                     obj["binary_sha"], obj["binary_size"], tuple(volumes), expected_sha)
     except (ValueError, UnicodeError, TypeError, KeyError, RecursionError):
         raise Refused("guest plan refused") from None
@@ -168,12 +170,17 @@ class Preflight:
     raw_child_read_approved: bool  # exact disposable nodes only, never raw write
     observed_ns: int  # independent guest monotonic completion timestamp
     executable: ExecutableProof  # exact independently retained mount, not chmod alone
+    prior_boot_id: str  # independently verified actual prior first-bootstrap boot receipt
+    boot_transition_verified: bool  # exact dedicated boot, not a cached IID
 
 
 def _match_plan(plan, local, proof):
     """Exact static binding only, never freshness or permission by itself."""
     need(type(plan) is Plan and type(local) is LocalIdentity and type(proof) is Preflight)
     need(local.qemu is True and local.lo_only is True and local.root_private_tmpfs is True)
+    need(nonzero(plan.prior_boot_id,UUID) and plan.prior_boot_id!=plan.boot_id
+         and plan.instance_id=="mounvix-r1-plan-"+plan.nonce+"-dedicated-r1"
+         and proof.prior_boot_id==plan.prior_boot_id and proof.boot_transition_verified is True)
     need((local.dmi_uuid, local.boot_id, local.instance_id) == (plan.dmi_uuid, plan.boot_id, plan.instance_id))
     need(type(proof.owner) is Owner and local.owner == proof.owner.checked()
          and proof.owner.boot_id == plan.boot_id)
@@ -592,7 +599,14 @@ class LinuxGuest:
         self.poisoned = False
         # First reject non-root/non-QEMU without any mutation.
         dmi, boot, instance = _guest_strings()
-        need(nonzero(nonce, HEX32))
+        # First-bootstrap IID and reused/unknown boot must refuse before any
+        # run directory, binary, cgroup or child operation. Prior boot is an
+        # independently verified actual host receipt, never inferred locally.
+        need(nonzero(nonce,HEX32) and nonzero(dmi,UUID) and nonzero(boot,UUID)
+             and instance=="mounvix-r1-plan-"+nonce+"-dedicated-r1"
+             and type(proof) is Preflight and proof.boot_transition_verified is True
+             and nonzero(proof.prior_boot_id,UUID) and boot!=proof.prior_boot_id
+             and type(proof.owner) is Owner and proof.owner.checked().boot_id==boot)
         try:
             rootfd = self._own(os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC))
             self.rootfd = rootfd

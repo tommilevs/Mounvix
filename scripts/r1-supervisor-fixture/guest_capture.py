@@ -250,7 +250,10 @@ class CaptureAdapter:
             b,p=self.baseline,self.preflight
             now=self._fresh_hold()
             need((b.plan,b.owner,b.executable,b.views,b.receipts)==(self.plan,self.owner,p.executable,p.volumes,p.content)
-                 and p.owner==self.owner and type(b.hold_id) is str and HEX64.fullmatch(b.hold_id)
+                 and p.owner==self.owner and p.prior_boot_id==self.plan.prior_boot_id
+                 and p.boot_transition_verified is True and self.plan.prior_boot_id!=self.plan.boot_id
+                 and self.plan.instance_id=="mounvix-r1-plan-"+self.plan.nonce+"-dedicated-r1"
+                 and type(b.hold_id) is str and HEX64.fullmatch(b.hold_id)
                  and b.hold_id!="0"*64 and type(b.started_ns) is int and type(b.completed_ns) is int
                  and 0<=b.started_ns<=b.completed_ns<=p.observed_ns<=now)
             _current(p.observed_ns,now)

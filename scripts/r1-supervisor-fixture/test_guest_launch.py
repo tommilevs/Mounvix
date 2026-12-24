@@ -14,6 +14,7 @@ from fence import Capture, ContentReceipt, Credentials, Endpoint, EligibilityRec
 NONCE = "a" * 32
 DMI = "12345678-1234-1234-1234-123456789abc"
 BOOT = "abcdef12-1234-5678-9876-123456789abc"
+PRIOR_BOOT = "a1234567-4321-8765-6789-abcdef123456"
 PARENT = Process(10, 100)
 LEADER = Process(20, 200)
 OWNER = Owner(BOOT, PARENT, 1000, 1001, 1002, 999, 998, (0, 31), 128)
@@ -30,7 +31,7 @@ def plan_object():
                           uuid=f"{index}"*8+"-" + f"{index}"*4+"-" + f"{index}"*4+"-" + f"{index}"*4+"-" + f"{index}"*12,
                           marker=str(index)*32, dev=[252,index], size=32 << 20))
     return dict(version=1, case_id=g.CASE, nonce=NONCE, dmi_uuid=DMI, boot_id=BOOT,
-                instance_id="mounvix-r1-plan-"+NONCE, binary_sha="b"*64,
+                prior_boot_id=PRIOR_BOOT, instance_id="mounvix-r1-plan-"+NONCE+"-dedicated-r1", binary_sha="b"*64,
                 binary_size=8310944, volumes=roots)
 
 
@@ -46,7 +47,7 @@ VIEWS = tuple(VolumeView(v, True, True, True, True, (v.mount_id,), (), (v.raw_pa
 CONTENT = tuple(ContentReceipt(v.dev, v.size, "c"*64, "d"*64) for v in PLAN.volumes)
 LOCAL = g.LocalIdentity(DMI, BOOT, PLAN.instance_id, OWNER, True, True, True)
 EXEC_PROOF = g.ExecutableProof(80,(0,77),123,PLAN.binary_sha,PLAN.binary_size,True)
-PROOF = g.Preflight(OWNER, VIEWS, CONTENT, True, True, True, True, True, True, 1_000_000_000, EXEC_PROOF)
+PROOF = g.Preflight(OWNER, VIEWS, CONTENT, True, True, True, True, True, True, 1_000_000_000, EXEC_PROOF, PRIOR_BOOT, True)
 CAPTURE = Capture(OWNER, LEADER, CREDS, ENDPOINT, VOLUMES, CONTENT)
 
 
@@ -77,7 +78,8 @@ class AdmissionTests(unittest.TestCase):
             g.checked_plan(duplicate, hashlib.sha256(duplicate).hexdigest(), NONCE)
         for key,value in (("case_id","production"),("nonce","0"*32),("dmi_uuid","not-uuid"),
                           ("boot_id","0"*8+"-0000-0000-0000-"+"0"*12),
-                          ("instance_id","other-instance"),("binary_sha","z"*64),
+                          ("instance_id","other-instance"),("instance_id","mounvix-r1-plan-"+NONCE),
+                          ("prior_boot_id",BOOT),("prior_boot_id","0"*8+"-0000-0000-0000-"+"0"*12),("binary_sha","z"*64),
                           ("binary_size",g.BIN_MAX+1),("unknown",True)):
             with self.subTest(key=key):
                 changed = plan_object(); changed[key] = value
@@ -96,7 +98,8 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(g.Refused): g.admit(PLAN,changed,PROOF,now_ns=1_000_000_000)
         for kwargs in ({"empty_cgroup":False},{"nondelegated":False},{"migration_blocked":None},
                        {"device_acl_exact":False},{"host_admission":False},{"raw_child_read_approved":False},
-                       {"executable":None},{"executable":replace(EXEC_PROOF,no_writers=False)},
+                       {"executable":None},{"prior_boot_id":BOOT},{"boot_transition_verified":False},
+                       {"executable":replace(EXEC_PROOF,no_writers=False)},
                        {"executable":replace(EXEC_PROOF,sha256="e"*64)},
                        {"volumes":(replace(VIEWS[0],raw_block_ro=False),VIEWS[1])},
                        {"volumes":(VIEWS[0],replace(VIEWS[1],raw_aliases=("/dev/other",)))},
@@ -167,6 +170,21 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(g.Refused):
                 backend.exec_after_capture(CAPTURE)
             release.assert_not_called()
+
+    def test_exact_dedicated_phase_and_actual_new_boot_before_runtime_paths(self):
+        missing=plan_object(); missing.pop("prior_boot_id")
+        with self.assertRaises(g.Refused): plan_from(missing)
+        self.assertEqual(PLAN.prior_boot_id,PRIOR_BOOT)
+        self.assertEqual(PLAN.instance_id,"mounvix-r1-plan-"+NONCE+"-dedicated-r1")
+        for actual,proof in (((DMI,BOOT,"mounvix-r1-plan-"+NONCE),PROOF),
+                             ((DMI,PRIOR_BOOT,PLAN.instance_id),PROOF),
+                             ((DMI,BOOT,PLAN.instance_id),replace(PROOF,prior_boot_id=BOOT)),
+                             ((DMI,BOOT,PLAN.instance_id),replace(PROOF,boot_transition_verified=False))):
+            with patch.object(g,"_guest_strings",return_value=actual), \
+                 patch.object(g.os,"open") as op,patch.object(g.os,"fork") as fork:
+                with self.assertRaises(g.Refused):
+                    g.LinuxGuest(nonce=NONCE,expected_plan_sha=PLAN.digest,proof=proof)
+                op.assert_not_called(); fork.assert_not_called()
 
     def test_no_actual_guest_predicate_no_mutation(self):
         with patch.object(g,"_guest_strings",side_effect=g.Refused("not guest")), \

@@ -126,3 +126,16 @@ retimestamping, and never releases physical storage or destroys the guest.
 Only fake evidence and the approved nonprivileged local AF_UNIX fixture are
 tested. No actual historical digest producer/keeper/watchdog, live guest
 observation, root/VM/device operation or independent authority is claimed.
+
+## Distinct dedicated phase
+
+Plan JSON requires exact actual host-attested `prior_boot_id` and current
+`boot_id`, both nonzero UUIDs and distinct, and the fixed NoCloud instance
+`mounvix-r1-plan-<nonce>-dedicated-r1`. The first-bootstrap instance
+`mounvix-r1-plan-<nonce>` is never an accepted dedicated phase. Preflight
+and CaptureAdapter require the same prior identity and independently
+verified `boot_transition_verified`. Actual local boot/IID are checked
+before runtime path opening or child launch. An arbitrary prior UUID in
+a JSON object is not proof: the actual host's retained first-bootstrap
+receipt and fresh distinct dedicated boot/NoCloud evidence are mandatory.
+No actual seed, VM, prior boot receipt or live transition is produced here.

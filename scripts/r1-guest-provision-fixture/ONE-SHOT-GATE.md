@@ -7,7 +7,9 @@ or permission to format. There is no actual independent evidence producer;
 HOLD until root reviews and supplies one in the exact owned disposable guest.
 
 Before any permit it requires fresh exact HostAdmission (DMI/boot/NoCloud,
-first bootstrap complete, exact owned VM configuration digest, no NIC or
+exact dedicated-r1 bootstrap complete after a distinct actual new boot,
+independently verified prior_boot_id and boot_transition_verified,
+exact owned VM configuration digest, no NIC or
 passthrough, only the two exact NEW 1GiB synthetic disks, boot+seed excluded,
 artifact SHA/size, retained pin generation, independent host one-shot
 reservation/watchdog/deadline and task/namespace/migration/device policy).
@@ -16,7 +18,11 @@ location is fixed on the verified guest **boot** filesystem:
 `/var/lib/mounvix-r1-lab/provision-attempt-v1`; its parent must already be
 independently verified root:root0700, exact inode/device, no symlink or
 writable ancestor. No directory is created by the gate. A fixed local root
-QEMU/DMI/boot/instance/loopback-only gate precedes journal opening.
+QEMU/DMI/current boot/instance/loopback-only gate precedes journal opening.
+Exact instance is mounvix-r1-plan-<nonce>-dedicated-r1, never the older
+first-bootstrap IID. Prior actual boot identity must be independently
+verified by the host and distinct from current; a JSON field alone is not
+evidence of a real transition.
 
 RootJournal exclusively creates a new 0600 append-only file with O_EXCL,
 O_NOFOLLOW, fsync(file) then fsync(directory), and never opens an existing
