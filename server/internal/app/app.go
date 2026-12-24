@@ -297,7 +297,7 @@ func New(cfg Config, cfgPath string) (*App, error) {
 	a.background.Add(5)
 	go func() { defer a.background.Done(); a.telemetry.runHistory(appCtx, cfg.DataDir, a.started) }()
 	go func() { defer a.background.Done(); a.hostMetrics.run(appCtx, cfg.DataDir) }()
-	go func() { defer a.background.Done(); a.hostMetrics.capacity.run(appCtx) }()
+	go func() { defer a.background.Done(); a.hostMetrics.capacity.run(appCtx, cfg.DataDir) }()
 	go func() { defer a.background.Done(); a.runFeedScheduler(appCtx) }()
 	go func() { defer a.background.Done(); a.runPluginScheduler(appCtx) }()
 	return a, nil
@@ -490,6 +490,7 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/logs", a.requireAdmin(a.handleLogs))
 	a.mux.HandleFunc("/stats", a.requireAdmin(a.handleStats))
 	a.mux.HandleFunc("/api/v1/diagnostics/http", a.handleHTTPDiagnostics)
+	a.mux.HandleFunc("/api/v1/diagnostics/bundle", a.handleDiagnosticBundle)
 	a.mux.HandleFunc("/dav/", a.handleDAV)
 	a.mux.HandleFunc("/media", a.requireAuth(a.handleMediaPage))
 	a.mux.HandleFunc("/api/v1/media/capabilities", a.handleMediaCapabilities)

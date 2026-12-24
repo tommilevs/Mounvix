@@ -3,18 +3,23 @@ package app
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/tommilevs/Mounvix/server/internal/capacityrollup"
+	"github.com/tommilevs/Mounvix/server/internal/iorollup"
 	"github.com/tommilevs/Mounvix/server/internal/syscapacity"
 )
 
 const hostCapacityInterval = 1 * time.Minute
 
 type hostCapacityState struct {
-	mu     sync.Mutex
-	at     time.Time
-	sample syscapacity.Snapshot
+	mu      sync.Mutex
+	at      time.Time
+	sample  syscapacity.Snapshot
+	history atomic.Pointer[capacityrollup.History]
 }
 
 func (h *hostCapacityState) record(at time.Time, s syscapacity.Snapshot) {
@@ -32,8 +37,14 @@ func (h *hostCapacityState) record(at time.Time, s syscapacity.Snapshot) {
 	h.sample = s
 }
 
-func (h *hostCapacityState) run(ctx context.Context) {
-	h.runSampler(ctx, hostCapacityInterval, syscapacity.Read)
+func (h *hostCapacityState) run(ctx context.Context, dataDir string) {
+	history := capacityrollup.Open(filepath.Join(dataDir, "host-capacity-rollup.json"), time.Now())
+	h.history.Store(history)
+	defer func() { _ = history.Persist(time.Now(), true) }()
+	h.runSamplerObserved(ctx, hostCapacityInterval, syscapacity.Read, func(at time.Time, sample syscapacity.Snapshot) {
+		history.Record(at, iorollup.CurrentBootID(), sample)
+		_ = history.Persist(at, false)
+	})
 }
 
 // One worker at a time, beginning after the initial interval. Local statfs
@@ -42,6 +53,10 @@ func (h *hostCapacityState) run(ctx context.Context) {
 // The buffered channel permits an in-flight worker to finish after cancellation
 // without writing application state or blocking forever.
 func (h *hostCapacityState) runSampler(ctx context.Context, interval time.Duration, collect func(context.Context) syscapacity.Snapshot) {
+	h.runSamplerObserved(ctx, interval, collect, nil)
+}
+
+func (h *hostCapacityState) runSamplerObserved(ctx context.Context, interval time.Duration, collect func(context.Context) syscapacity.Snapshot, observe func(time.Time, syscapacity.Snapshot)) {
 	if interval <= 0 || collect == nil {
 		return
 	}
@@ -62,7 +77,11 @@ func (h *hostCapacityState) runSampler(ctx context.Context, interval time.Durati
 			if ctx.Err() != nil {
 				return
 			}
-			h.record(time.Now(), sample)
+			at := time.Now()
+			h.record(at, sample)
+			if observe != nil {
+				observe(at, sample)
+			}
 		}
 	}
 }

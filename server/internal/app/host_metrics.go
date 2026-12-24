@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/tommilevs/Mounvix/server/internal/iorollup"
 	"github.com/tommilevs/Mounvix/server/internal/sysio"
 	"github.com/tommilevs/Mounvix/server/internal/sysmetrics"
 )
@@ -29,6 +31,7 @@ type hostMetrics struct {
 	rollups  hostRollups
 	io       hostIOHistory
 	capacity hostCapacityState
+	ioLong   atomic.Pointer[iorollup.History]
 }
 
 func hostMinuteIndex(minute int64) int {
@@ -76,6 +79,9 @@ func (m *hostMetrics) run(ctx context.Context, dataDir string) {
 	path := filepath.Join(dataDir, "host-metrics-rollup.json")
 	m.rollups.load(path, time.Now())
 	defer func() { m.rollups.persist(path, time.Now(), true) }()
+	history := iorollup.Open(filepath.Join(dataDir, "host-io-rollup.json"), time.Now())
+	m.ioLong.Store(history)
+	defer func() { _ = history.Persist(time.Now(), true) }()
 	ticker := time.NewTicker(hostSampleInterval)
 	defer ticker.Stop()
 	for {
@@ -95,11 +101,17 @@ func (m *hostMetrics) run(ctx context.Context, dataDir string) {
 		if ctx.Err() != nil {
 			return
 		}
-		ioSnapshot := sysio.ReadIO("/proc", "/sys")
-		if ctx.Err() != nil {
+		sample, ok := readHostIOSample(ctx,
+			func() sysio.IOSnapshot { return sysio.ReadIO("/proc", "/sys") },
+			iorollup.NetworkIDs, iorollup.CurrentBootID, time.Now)
+		if !ok {
 			return
 		}
-		m.io.record(time.Now(), ioSnapshot)
+		// Both views consume the same counter observation. Long history also
+		// requires verified observed interface identity, never just a name.
+		m.io.record(sample.at, sample.snapshot)
+		history.Record(sample.at, sample.boot, sample.snapshot, sample.networkIDs)
+		_ = history.Persist(sample.at, false)
 		select {
 		case <-ctx.Done():
 			return
