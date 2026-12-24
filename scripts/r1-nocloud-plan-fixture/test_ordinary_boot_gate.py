@@ -28,6 +28,24 @@ class GateTests(unittest.TestCase):
         self.assertEqual(facts.boot_id,BOOT)
         self.assertGreaterEqual(self.f.calls.count("block_names"),2)
 
+    def test_missing_optical_serial_is_explicit_not_authority(self):
+        self.f.block["sr0"].pop("device/serial")
+        self.assertEqual(inspect_metadata(self.e,self.f).guest_optical_serial,"unavailable")
+    def test_empty_loop_only(self):
+        def loop(f):
+            f.entries.append("loop0")
+            f.block["loop0"]={"dev":"7:0\n","size":"0\n","ro":"0\n"}
+            f.links["loop0"]="../../devices/virtual/block/loop0"
+            f.hold["loop0"]=()
+        loop(self.f)
+        self.assertEqual(inspect_metadata(self.e,self.f).empty_loop_devices,(("loop0",(7,0)),))
+        for mutate in (
+            lambda f:f.block["loop0"].update(size="1\n"),
+            lambda f:f.block["loop0"].update({"loop/backing_file":"/x\n"}),
+            lambda f:f.hold.update(loop0=("dm-0",)),
+            lambda f:setattr(f,"mounts",f.mounts+"38 36 7:0 / /x ro - ext4 /dev/loop0 ro\n")):
+            self.setUp();loop(self.f);mutate(self.f)
+            with self.assertRaises((Refused,InventoryRefused)):inspect_metadata(self.e,self.f)
     def test_identity_precedes_metadata(self):
         self.f.identity_values["boot_id"]=self.e.plan.prior_boot_id+"\n"
         with self.assertRaises((Refused,InventoryRefused)):inspect_metadata(self.e,self.f)
@@ -35,9 +53,9 @@ class GateTests(unittest.TestCase):
 
     def test_fail_closed_topology(self):
         for mutate in (
-            lambda f:f.entries.append("loop0"),
+            lambda f:f.entries.append("nvme0n1"),
             lambda f:f.block["sda"].update({"device/serial":"wrong\n"}),
-            lambda f:f.block["sr0"].pop("device/serial"),
+            lambda f:f.block["sr0"].update({"device/serial":"wrong\n"}),
             lambda f:f.block["sr0"].update(ro="0\n"),
             lambda f:setattr(f,"mounts",f.mounts.replace("rw,relatime","rw,noexec")),
             lambda f:setattr(f,"mounts",f.mounts+"38 36 8:16 / /elsewhere rw - ext4 /dev/sdb rw\n"),
@@ -53,7 +71,7 @@ class GateTests(unittest.TestCase):
            "boot_id":BOOT,"prior_boot_id":p.prior_boot_id,"instance_id":p.instance_id,
            "expectation_sha256":expected_digest(self.e),"artifact_sha256":ARTIFACT_SHA,"artifact_size":ARTIFACT_SIZE,
            "workload_sha256":WORKLOAD_SHA,"host_attestation_sha256":self.e.host_attestation_sha256,
-           "root_mount_digest":"c"*64,"block_digest":"d"*64,"authority":"unavailable","throughput":"not_measured",
+           "root_mount_digest":"c"*64,"block_digest":"d"*64,"guest_optical_serial":"unavailable","empty_loop_count":0,"authority":"unavailable","throughput":"not_measured",
            "steps":list(STEPS),"candidate_pid":100,"candidate_starttick":123,"socket_inode":111,"clk_tck":100,
            "elapsed_ms":500,"memory_total_kib":2000000,"memory_available_kib":1500000,"online_cpus":2,
            "before":{"rss_kib":13000,"hwm_kib":13000,"threads":7,"user_ticks":13,"system_ticks":0},

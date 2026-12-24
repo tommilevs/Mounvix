@@ -40,7 +40,7 @@ def parse_workload(capture,expectation):
     except (UnicodeError,json.JSONDecodeError):
         raise Refused("receipt JSON invalid") from None
     keys={"version","status","exit_code","nonce","dmi_uuid","boot_id","prior_boot_id","instance_id","expectation_sha256",
-          "artifact_sha256","artifact_size","workload_sha256","host_attestation_sha256","root_mount_digest","block_digest",
+          "artifact_sha256","artifact_size","workload_sha256","host_attestation_sha256","root_mount_digest","block_digest","guest_optical_serial","empty_loop_count",
           "authority","throughput","steps","candidate_pid","candidate_starttick","socket_inode","clk_tck","elapsed_ms",
           "memory_total_kib","memory_available_kib","online_cpus","before","after","receipt_sha256"}
     require(type(f) is dict and set(f)==keys and type(f["version"]) is int and f["version"]==1 and
@@ -50,7 +50,7 @@ def parse_workload(capture,expectation):
             f["expectation_sha256"]==digest and f["artifact_sha256"]==ARTIFACT_SHA and
             type(f["artifact_size"]) is int and f["artifact_size"]==ARTIFACT_SIZE and f["workload_sha256"]==WORKLOAD_SHA and
             f["host_attestation_sha256"]==expectation.host_attestation_sha256 and exact(f["root_mount_digest"],SHA) and
-            exact(f["block_digest"],SHA) and f["authority"]=="unavailable" and f["throughput"]=="not_measured" and
+            exact(f["block_digest"],SHA) and f["guest_optical_serial"] in ("observed_exact","unavailable") and integer(f["empty_loop_count"],0,12) and f["authority"]=="unavailable" and f["throughput"]=="not_measured" and
             f["steps"]==list(STEPS),"workload binding/claim mismatch")
     require(integer(f["candidate_pid"],2,1<<22) and integer(f["candidate_starttick"],1,1<<63) and
             integer(f["socket_inode"],1,1<<64) and integer(f["clk_tck"],1,10000) and

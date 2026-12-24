@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import os
 import stat
 import hashlib
+import re
 from bootstrap import canonical, exact, require, SHA
 from ordinary import OrdinaryPlan,GIB
 from ordinary_inline import GuestIdentity,identity_gate
@@ -33,6 +34,8 @@ class RootFacts:
     root_mount_digest:str
     block_digest:str
     host_attestation_sha256:str
+    guest_optical_serial:str
+    empty_loop_devices:tuple=()
 
 def _identity(expected,reader):
     obs=GuestIdentity(inv.line_text(reader.identity("dmi_uuid")).lower(),
@@ -42,24 +45,80 @@ def _identity(expected,reader):
                       reader.interfaces(),inv.decimal(reader.loopback_type(),772,772))
     return identity_gate(expected.plan,obs)
 
+def _read_optical(reader,name):
+    # Non-target optical metadata only. Serial may be absent on Linux guest;
+    # never use label/size alone as physical authorization. Exact host seed
+    # attestation is independently required by the host controller.
+    target,parent,part=inv.route_target(name,reader.block_link(name))
+    require(parent is None and part is None and
+            reader.block_field(name,"partition",optional=True) is None,"optical partition")
+    d=inv.device(reader.block_field(name,"dev"))
+    size=inv.decimal(reader.block_field(name,"size"),1,1<<55)*512
+    ro=inv.decimal(reader.block_field(name,"ro"),0,1)==1
+    holders=inv.names(reader.holders(name),inv.MAX_HOLDERS,inv.re.compile(r"[A-Za-z0-9_.-]{1,64}"))
+    present=[]
+    for field in ("serial","device/serial"):
+        raw=reader.block_field(name,field,optional=True)
+        if raw is not None:present.append(inv.line_text(raw,64))
+    require(not present or (all(inv.serial(x) for x in present) and len(set(present))==1),
+            "ambiguous optical serial")
+    return inv.Block(name,d,None,None,size,ro,present[0] if present else None,holders,target)
+
+LOOP=re.compile(r"loop(?:0|[1-9][0-9]{0,2})",re.ASCII)
+
+def _empty_loop(reader,name):
+    require(type(name) is str and LOOP.fullmatch(name),"invalid virtual loop")
+    raw=reader.block_link(name)
+    require(type(raw) is str and inv.posixpath.normpath(inv.posixpath.join("/sys/class/block",raw))
+            =="/sys/devices/virtual/block/"+name,"unknown loop topology")
+    d=inv.device(reader.block_field(name,"dev"))
+    require(d[0]==7 and inv.decimal(reader.block_field(name,"size"),0,0)==0 and
+            reader.block_field(name,"partition",optional=True) is None and
+            reader.block_field(name,"loop/backing_file",optional=True) is None and
+            reader.holders(name)==(),"configured or unknown loop device")
+    inv.decimal(reader.block_field(name,"ro"),0,1)
+    return name,d
+
+class OrdinaryMetadataReader(inv._LinuxMetadataReader):
+    # Explicit bounded exception for kernel's unused empty virtual loop entries;
+    # all unknown names and configured/backed/mounted loops still refuse.
+    def block_link(self,name):
+        if type(name) is str and LOOP.fullmatch(name):
+            return self._link("/sys/class/block/"+name)
+        return super().block_link(name)
+    def block_field(self,name,field,optional=False):
+        if type(name) is str and LOOP.fullmatch(name):
+            require(field in ("dev","size","ro","partition","loop/backing_file"),"unknown loop metadata")
+            return self._text("/sys/class/block/"+name+"/"+field,128,optional)
+        return super().block_field(name,field,optional)
+    def holders(self,name):
+        if type(name) is str and LOOP.fullmatch(name):
+            return self._list("/sys/class/block/"+name+"/holders",inv.MAX_HOLDERS)
+        return super().holders(name)
+
 def _metadata(expected,reader):
     # Fail before touching block metadata on unknown identity.
     boot_id=_identity(expected,reader)
     entries=reader.block_names()
     require(type(entries) is tuple and 0<len(entries)<=inv.MAX_BLOCKS and
-            len(set(entries))==len(entries) and all(inv.block_name(n) for n in entries),"unknown block inventory")
-    blocks=tuple(inv.read_block(reader,n) for n in entries)
-    require(len({b.device for b in blocks})==len(blocks) and
+            len(set(entries))==len(entries) and all(inv.block_name(n) or (type(n) is str and LOOP.fullmatch(n)) for n in entries),"unknown block inventory")
+    loops=tuple(_empty_loop(reader,n) for n in entries if LOOP.fullmatch(n))
+    blocks=tuple(_read_optical(reader,n) if n.startswith("sr") else inv.read_block(reader,n)
+                 for n in entries if not LOOP.fullmatch(n))
+    require(len({b.device for b in blocks}|{d for _,d in loops})==len(blocks)+len(loops) and
             len({b.target for b in blocks})==len(blocks),"duplicate block identity")
     whole=[b for b in blocks if b.parent is None]
-    byserial={b.serial:b for b in whole}
+    media=[b for b in whole if b.name.startswith("sr")]
+    byserial={b.serial:b for b in whole if not b.name.startswith("sr")}
     prefix=expected.plan.nonce[:12]
-    wanted={"mvr1b-"+prefix:8*GIB,"mvr1s-"+prefix:GIB,
-            "mvr1c-"+prefix:GIB,"mvr1i-"+prefix:expected.optical_bytes}
-    require(len(whole)==4 and set(byserial)==set(wanted) and
+    wanted={"mvr1b-"+prefix:8*GIB,"mvr1s-"+prefix:GIB,"mvr1c-"+prefix:GIB}
+    require(len(whole)==4 and len(media)==1 and set(byserial)==set(wanted) and
             all(byserial[s].size==size for s,size in wanted.items()),"unexpected disk set")
     boot=byserial["mvr1b-"+prefix]; state=byserial["mvr1s-"+prefix]
-    content=byserial["mvr1c-"+prefix]; optical=byserial["mvr1i-"+prefix]
+    content=byserial["mvr1c-"+prefix]; optical=media[0]
+    require(optical.size==expected.optical_bytes and optical.serial in (None,"mvr1i-"+prefix),
+            "unexpected optical metadata")
+    optical_serial="unavailable" if optical.serial is None else "observed_exact"
     require(not boot.name.startswith("sr") and not boot.ro and not boot.holders,"invalid boot disk")
     require(optical.name.startswith("sr") and optical.ro and not optical.holders,"invalid optical identity")
     require(all(not b.name.startswith("sr") and not b.ro and not b.holders for b in (state,content)),
@@ -82,16 +141,16 @@ def _metadata(expected,reader):
     require(len(rootline)==1,"unknown root mount record")
     f=rootline[0];sep=f.index("-")
     require("noexec" not in set(f[5].split(","))|set(f[sep+3].split(",")),"root noexec")
-    forbidden={state.device,content.device,optical.device}
+    forbidden={state.device,content.device,optical.device,*[d for _,d in loops]}
     d=expected.plan.directory
     require(all(m.device not in forbidden and (m.point=="/" or not
                 (d==m.point or d.startswith(m.point+"/") or m.point.startswith(d+"/"))) for m in mounts),
             "fixture/optical mounted or unexpected temporary mount")
-    bd=hashlib.sha256(canonical([{"name":b.name,"dev":b.device,"parent":b.parent,"partition":b.partition,
+    bd=hashlib.sha256(canonical({"blocks":[{"name":b.name,"dev":b.device,"parent":b.parent,"partition":b.partition,
                             "size":b.size,"ro":b.ro,"serial":b.serial,"holders":b.holders,"target":b.target}
-                          for b in blocks])).hexdigest()
+                          for b in blocks],"empty_loops":loops})).hexdigest()
     return RootFacts(boot_id,boot.device,root.device,root.mount_id,
-                     hashlib.sha256(raw.encode("utf-8")).hexdigest(),bd,expected.host_attestation_sha256)
+                     hashlib.sha256(raw.encode("utf-8")).hexdigest(),bd,expected.host_attestation_sha256,optical_serial,loops)
 
 def inspect_metadata(expected,reader):
     require(type(expected) is BootExpectation,"invalid expected guest")
@@ -122,7 +181,7 @@ class RootPin:
     def __enter__(self):
         # Actual live metadata read-only, before any filesystem modifications.
         require(os.geteuid()==0 and os.getegid()==0,"not admitted guest root")
-        reader=inv._LinuxMetadataReader()
+        reader=OrdinaryMetadataReader()
         try:
             self.facts=inspect_metadata(self.expectation,reader)
             flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
