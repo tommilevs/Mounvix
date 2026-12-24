@@ -77,7 +77,8 @@ REMOTE_NEW_SHA="$(rssh "sha256sum '$REMOTE_NEW' | awk '{ print \$1 }'")"
 REMOTE_OLD_SHA="$(rssh "sha256sum '$REMOTE_OLD' | awk '{ print \$1 }'")"
 [[ "$REMOTE_NEW_SHA" == "$NEW_SHA" && "$REMOTE_OLD_SHA" == "$OLD_SHA" ]] || { echo 'remote package checksum mismatch; no installation attempted' >&2; exit 2; }
 rssh "cp -p '$REMOTE_OLD' '$BACKUP_DIR/rollback.ipk'; printf '%s\\n' '$OLD_SHA' > '$BACKUP_DIR/rollback.sha256'"
-rssh "umask 077; cd '$MOUNVIX_DATA_DIR' && tar -czf '$BACKUP_DIR/data-dir.tar.gz' . && gzip -t '$BACKUP_DIR/data-dir.tar.gz'"
+# The owner-deferred bootstrap secret is deliberately excluded: it must not be read or copied.
+rssh "umask 077; cd '$MOUNVIX_DATA_DIR' && tar --exclude=./admin-bootstrap-password -czf '$BACKUP_DIR/data-dir.tar.gz' . && gzip -t '$BACKUP_DIR/data-dir.tar.gz'"
 DATA_BACKUP_SHA="$(rssh "sha256sum '$BACKUP_DIR/data-dir.tar.gz' | awk '{ print \$1 }'")"
 rssh "umask 077; sha256sum '$BACKUP_DIR/data-dir.tar.gz' > '$BACKUP_DIR/data-dir.tar.gz.sha256'"
 

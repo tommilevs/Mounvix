@@ -45,6 +45,7 @@ require scripts/deploy-router.sh 'ROLLBACK_IPK' 'router deployment must require 
 require scripts/deploy-router.sh 'sha256sum' 'router deployment must verify the artifact and preserve config integrity'
 require scripts/deploy-router.sh 'data-dir[.]tar[.]gz' 'router deployment must retain a DataDir recovery archive'
 require scripts/deploy-router.sh 'gzip -t' 'router deployment must verify the DataDir archive'
+require scripts/deploy-router.sh 'tar[[:space:]].*--exclude=\./admin-bootstrap-password' 'router recovery archive must not copy the owner-deferred bootstrap password'
 require scripts/deploy-router.sh 'not restored automatically' 'router binary rollback must not silently restore DataDir'
 reject scripts/deploy-lxc.sh 'base64 -d[[:space:]]*>[[:space:]]*/etc/mounvix/config\.json' 'LXC deployment must not replace an existing configuration'
 reject scripts/deploy-lxc.sh '[[:space:]](>|>>)[[:space:]]*/etc/mounvix/config\.json' 'LXC deployment must not redirect into an existing configuration'
@@ -74,6 +75,49 @@ if tar -tzf "$QA_TMP/data-dir.tar.gz" | grep -Eq '(^|/)admin-bootstrap-password$
 fi
 if ! tar -xOzf "$QA_TMP/data-dir.tar.gz" ./sentinel.txt | grep -Fxq 'preserve-me'; then
   echo 'FAIL: ordinary DataDir files were not preserved by the exclusion' >&2
+  failures=$((failures + 1))
+fi
+
+# Execute the actual router archive command against a local synthetic DataDir.
+# This deliberately substitutes rssh with a local shell: no network or device.
+ROUTER_ARCHIVE_COMMAND="$(grep -F 'rssh "umask 077; cd ' "$ROOT/scripts/deploy-router.sh")"
+if [[ "$(printf '%s\n' "$ROUTER_ARCHIVE_COMMAND" | wc -l)" != 1 || -z "$ROUTER_ARCHIVE_COMMAND" ]]; then
+  echo 'FAIL: expected one router DataDir archive command' >&2
+  failures=$((failures + 1))
+elif ! (
+  MOUNVIX_DATA_DIR="$QA_TMP/data"
+  BACKUP_DIR="$QA_TMP/router-backup"
+  mkdir -p "$BACKUP_DIR"
+  printf 'synthetic-bootstrap-fixture\n' > "$MOUNVIX_DATA_DIR/admin-bootstrap-password"
+  rssh() { bash -c "$1"; }
+  eval "$ROUTER_ARCHIVE_COMMAND" &&
+    gzip -t "$BACKUP_DIR/data-dir.tar.gz" &&
+    tar -tzf "$BACKUP_DIR/data-dir.tar.gz" > "$BACKUP_DIR/archive-list" &&
+    ! grep -Eq '(^|/)admin-bootstrap-password$' "$BACKUP_DIR/archive-list" &&
+    [[ "$(tar -xOzf "$BACKUP_DIR/data-dir.tar.gz" ./sentinel.txt)" == preserve-me ]]
+); then
+  echo 'FAIL: actual router archive command did not exclude bootstrap while preserving ordinary files' >&2
+  failures=$((failures + 1))
+fi
+
+
+# A router tar without the required exclusion option must fail the archive
+# command, not continue to gzip verification or silently make a full backup.
+if ! (
+  MOUNVIX_DATA_DIR="$QA_TMP/data"
+  BACKUP_DIR="$QA_TMP/unsupported-router-backup"
+  mkdir -p "$BACKUP_DIR"
+  tar() { return 64; }
+  gzip() { : > "$BACKUP_DIR/gzip-invoked"; return 0; }
+  export -f tar gzip
+  export BACKUP_DIR
+  rssh() { bash -c "$1"; }
+  if eval "$ROUTER_ARCHIVE_COMMAND"; then
+    exit 1
+  fi
+  [[ ! -e "$BACKUP_DIR/data-dir.tar.gz" && ! -e "$BACKUP_DIR/gzip-invoked" ]]
+); then
+  echo 'FAIL: router archive command did not fail closed on tar refusal' >&2
   failures=$((failures + 1))
 fi
 
