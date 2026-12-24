@@ -338,6 +338,7 @@ type appTrashBackend interface {
 	Close() error
 }
 type appGuardedTrashRoute struct {
+	requests    sync.Mutex
 	mu          sync.RWMutex
 	policy      *appTrashPolicy
 	backend     appTrashBackend
@@ -405,9 +406,8 @@ func trashRouteError(w http.ResponseWriter, e error) {
 	case errors.Is(e, trash.ErrQuota):
 		code, msg = 507, "trash limit exceeded"
 	}
-	if code == 503 {
-		w.Header().Set("Retry-After", "30")
-	}
+	// Only the explicit pre-admission gate may advertise a retry. Once a
+	// request reaches callbacks or the backend, its outcome may be uncertain.
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }
@@ -482,7 +482,18 @@ func (h *appGuardedTrashRoute) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	h.mu.RLock()
+	// Admit at most one request before lifecycle locking, auth, body read or
+	// backend work. Only this known unadmitted request may receive a retry hint.
+	if !h.requests.TryLock() {
+		w.Header().Set("Retry-After", "1")
+		trashRouteError(w, trash.ErrBusy)
+		return
+	}
+	defer h.requests.Unlock()
+	if !h.mu.TryRLock() {
+		trashRouteError(w, trash.ErrUnavailable)
+		return
+	}
 	defer h.mu.RUnlock()
 	if h.closed || (h.production && !h.policy.app.trashOnlyLifecycle()) {
 		trashRouteError(w, trash.ErrUnavailable)
