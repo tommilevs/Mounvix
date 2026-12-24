@@ -49,6 +49,7 @@ type serverTelemetry struct {
 	active  uint64
 	total   telemetryCounts
 	minutes [telemetryMinutes]telemetryMinute
+	history httpHistory
 }
 
 func (m *serverTelemetry) begin() {
