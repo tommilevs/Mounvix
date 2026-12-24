@@ -70,6 +70,27 @@ class DrainPhaseTests(unittest.TestCase):
         self.assertTrue(f.fence.note_wire(lease))
         self.assertFalse(f.fence.clean_wire)
 
+    def test_late_packet_after_recorded_ack_invalidates_current_wire_receipt(self):
+        f = Fixture()
+        lease = f.wire()
+        ack(lease.respond(packet()), "acquire", 1)
+        self.assertTrue(f.fence.begin_graceful_stop(f.sample()))
+        ack(lease.respond(packet("drain", 2)), "drain", 2)
+        self.assertTrue(f.fence.note_wire(lease))
+        self.assertTrue(f.fence.clean_wire)
+        self.assertIsNone(lease.respond(packet("drain", 2)))
+        self.assertFalse(lease.clean_receipt)
+        self.assertFalse(f.fence.clean_wire)
+        self.assertFalse(f.fence.note_wire(lease))
+        self.assertTrue(f.fence.fence_held)
+        self.assertIsNone(f.fence.receipt)
+        # Reconciliation evidence is independently permitted even when the
+        # wire receipt is no longer clean; it still cannot release the fence.
+        self.assertIsNone(f.fence.reconcile(f.sample(final=True)))
+        self.assertIsNotNone(f.fence.reconcile(f.sample(final=True)))
+        self.assertFalse(f.fence.clean_wire)
+        self.assertTrue(f.fence.fence_held)
+
     def test_slow_shutdown_verify_ticker_denied_and_late_drain_uncertain(self):
         for kind in ("acquire", "verify"):
             with self.subTest(kind=kind):

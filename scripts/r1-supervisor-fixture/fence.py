@@ -268,6 +268,11 @@ class SyntheticFence:
 
     @property
     def clean_wire(self):
+        # A recorded advisory ACK cannot outlive subsequent uncertainty on
+        # its exact bound wire. Physical reconciliation is independent.
+        if self._clean_wire and (self._wire is None or self._wire.protocol_state != "drained-wire-only"
+                                 or self._wire.clean_receipt is not True):
+            self._clean_wire = False
         return self._clean_wire
 
     @property
