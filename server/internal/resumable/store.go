@@ -68,10 +68,11 @@ type Checksum struct {
 }
 
 type Store struct {
-	root   *os.Root
-	limits Limits
-	now    func() time.Time
-	mu     sync.Mutex
+	root    uploadFS
+	reserve func(int64) error
+	limits  Limits
+	now     func() time.Time
+	mu      sync.Mutex
 }
 
 // Open creates only the private staging directory (if absent). Root ownership
@@ -79,6 +80,23 @@ type Store struct {
 // external writer isolation and process exclusivity before using this store.
 // No background worker or unbounded scan is started.
 func Open(root *os.Root, limits Limits, now func() time.Time) (*Store, error) {
+	if root == nil {
+		return nil, ErrInvalid
+	}
+	return openFS(root, limits, now, nil)
+}
+
+type uploadFS interface {
+	Mkdir(string, os.FileMode) error
+	Lstat(string) (os.FileInfo, error)
+	Open(string) (*os.File, error)
+	OpenFile(string, int, os.FileMode) (*os.File, error)
+	Remove(string) error
+	Rename(string, string) error
+	Link(string, string) error
+}
+
+func openFS(root uploadFS, limits Limits, now func() time.Time, reserve func(int64) error) (*Store, error) {
 	if root == nil || limits.MaxUploads <= 0 || limits.MaxUploads > 4096 ||
 		limits.MaxOwnerUploads <= 0 || limits.MaxOwnerUploads > limits.MaxUploads ||
 		limits.MaxFileBytes < 0 || limits.MaxChunkBytes <= 0 || limits.MaxChunkBytes > 8<<20 ||
@@ -101,7 +119,7 @@ func Open(root *os.Root, limits Limits, now func() time.Time) (*Store, error) {
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
 		return nil, ErrCorrupt
 	}
-	s := &Store{root: root, limits: limits, now: now}
+	s := &Store{root: root, limits: limits, now: now, reserve: reserve}
 	if _, err = s.states(); err != nil {
 		return nil, err
 	}
@@ -119,7 +137,7 @@ func validOwner(s string) bool {
 	return len(s) > 0 && len(s) <= 128 && !strings.ContainsAny(s, "\x00\r\n")
 }
 func validName(s string) bool {
-	return len(s) > 0 && len(s) <= 255 && s != "." && s != ".." && s != StageName && s != ".mounvix-volume-id" &&
+	return len(s) > 0 && len(s) <= 255 && s != "." && s != ".." && !strings.HasPrefix(s, ".mounvix-") &&
 		!strings.ContainsAny(s, "/\\:\x00\r\n") && path.Base(s) == s
 }
 func validDigest(s string) bool {
@@ -132,7 +150,7 @@ func validDigest(s string) bool {
 func dir(id string) string  { return path.Join(StageName, id) }
 func meta(id string) string { return path.Join(dir(id), "meta.json") }
 func data(id string) string { return path.Join(dir(id), "data") }
-func syncDir(root *os.Root, name string) error {
+func syncDir(root uploadFS, name string) error {
 	f, e := root.Open(name)
 	if e != nil {
 		return e
@@ -428,6 +446,11 @@ func (s *Store) create(owner, name string, length int64, expectedSHA256, metadat
 			return State{}, ErrCollision
 		}
 	}
+	if s.reserve != nil {
+		if e = s.reserve(length); e != nil {
+			return State{}, e
+		}
+	}
 	var raw [16]byte
 	if _, e = rand.Read(raw[:]); e != nil {
 		return State{}, e
@@ -562,6 +585,11 @@ func (s *Store) Append(owner, id string, offset, length int64, r io.Reader, chec
 	if !s.now().Before(st.Expires) {
 		return State{}, ErrExpired
 	}
+	if s.reserve != nil {
+		if e = s.reserve(length); e != nil {
+			return st, e
+		}
+	}
 	f, e := s.openRegular(data(id), os.O_RDWR)
 	if e != nil {
 		return st, e
@@ -650,7 +678,14 @@ func (s *Store) Finish(ctx context.Context, owner, id string) (State, error) {
 	if e = ctx.Err(); e != nil {
 		return st, e
 	}
-	if e = s.root.Link(data(id), st.Name); e != nil {
+	if guarded, ok := s.root.(interface {
+		LinkVerified(string, string, *os.File) error
+	}); ok {
+		e = guarded.LinkVerified(data(id), st.Name, f)
+	} else {
+		e = s.root.Link(data(id), st.Name)
+	}
+	if e != nil {
 		if !errors.Is(e, os.ErrExist) {
 			return st, e
 		}

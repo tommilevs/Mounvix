@@ -11,6 +11,7 @@ import (
 )
 
 const MarkerName = ".mounvix-volume-id"
+const UploadStageName = ".mounvix-upload-staging"
 
 var ErrUnavailable = errors.New("configured storage volume unavailable")
 var uuidPattern = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")

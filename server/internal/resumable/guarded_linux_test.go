@@ -1,0 +1,207 @@
+//go:build linux
+
+package resumable
+
+import (
+	"errors"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const markerFixture = "0123456789abcdef0123456789abcdef"
+
+func guardedFixture(t *testing.T) (string, *volumeguard.PinnedRoot, GuardedOptions, *atomic.Bool, *atomic.Bool) {
+	t.Helper()
+	d := t.TempDir()
+	if e := os.WriteFile(filepath.Join(d, volumeguard.MarkerName), []byte(markerFixture), 0600); e != nil {
+		t.Fatal(e)
+	}
+	f, e := os.Open(d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := volumeguard.PinDirectory(f, markerFixture)
+	if e != nil {
+		f.Close()
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { p.Close() })
+	allowed := &atomic.Bool{}
+	allowed.Store(true)
+	isolated := &atomic.Bool{}
+	isolated.Store(true)
+	o := GuardedOptions{Limits: Limits{MaxUploads: 6, MaxOwnerUploads: 4, MaxFileBytes: 64, MaxChunkBytes: 4, MaxReservedBytes: 64, MaxOwnerReservedBytes: 32, TTL: time.Hour}, ReserveBytes: 4096, Isolated: func(*volumeguard.PinnedRoot) bool { return isolated.Load() }, HTTP: HTTPOptions{BasePath: "/files", BodyTimeout: time.Second, PublishTimeout: time.Second, Owner: func(r *http.Request) (string, error) {
+		v := r.Header.Get("X-Test-Owner")
+		if v == "" {
+			return "", ErrUnauthenticated
+		}
+		return v, nil
+	}, Authorize: func(_ *http.Request, a Access) error {
+		if !allowed.Load() || a.Name == "denied" {
+			return ErrForbidden
+		}
+		return nil
+	}}}
+	return d, p, o, allowed, isolated
+}
+func TestGuardedHTTPPinnedStageRootAndACL(t *testing.T) {
+	d, p, o, allowed, isolated := guardedFixture(t)
+	h, e := openGuardedPinned(p, p.VerifyMarker, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer h.Close()
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	loc := createHTTP(t, srv, "alice", "ok.bin", "6").h.Get("Location")
+	if _, e = p.Stat(StageName); !errors.Is(e, os.ErrPermission) {
+		t.Fatalf("public stage stat %v", e)
+	}
+	if _, e = p.OpenFile(StageName, os.O_RDONLY, 0); !errors.Is(e, os.ErrPermission) {
+		t.Fatalf("public stage open %v", e)
+	}
+	if e = p.Rename(StageName, "stolen"); !errors.Is(e, os.ErrPermission) {
+		t.Fatalf("public stage rename %v", e)
+	}
+	expect(t, patchHTTP(t, srv, loc, "alice", "0", "abc", nil), 204)
+	expect(t, req(t, srv, "HEAD", loc, "bob", "", nil), 404)
+	allowed.Store(false)
+	expect(t, patchHTTP(t, srv, loc, "alice", "3", "def", nil), 403)
+	allowed.Store(true)
+	isolated.Store(false)
+	denied := patchHTTP(t, srv, loc, "alice", "3", "def", nil)
+	if denied.code < 400 {
+		t.Fatal("isolation revoked but patch accepted")
+	}
+	isolated.Store(true)
+	r := req(t, srv, "HEAD", loc, "alice", "", nil)
+	expect(t, r, 200)
+	if r.h.Get("Upload-Offset") != "3" {
+		t.Fatal("denied patch advanced")
+	}
+	expect(t, patchHTTP(t, srv, loc, "alice", "3", "def", nil), 204)
+	b, e := os.ReadFile(filepath.Join(d, "ok.bin"))
+	if e != nil || string(b) != "abcdef" {
+		t.Fatal("readback", e)
+	}
+	expect(t, req(t, srv, "HEAD", loc, "alice", "", nil), 200)
+	// Existing different inode/leaf may never be overwritten by publication.
+	loc = createHTTP(t, srv, "alice", "race.bin", "3").h.Get("Location")
+	if e = os.WriteFile(filepath.Join(d, "race.bin"), []byte("existing"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	expect(t, patchHTTP(t, srv, loc, "alice", "0", "xyz", nil), 409)
+	b, e = os.ReadFile(filepath.Join(d, "race.bin"))
+	if e != nil || string(b) != "existing" {
+		t.Fatal("collision modified file")
+	}
+}
+func TestGuardedRejectsReplacedMarkerStageAndAmbientMount(t *testing.T) {
+	d, p, o, _, _ := guardedFixture(t)
+	id := volumeguard.Identity{MountPoint: d, UUID: "12345678-1234-1234-1234-123456789abc", Marker: markerFixture}
+	if h, e := OpenGuarded(id, o); h != nil || !errors.Is(e, ErrUnavailable) {
+		t.Fatal("ambient directory accepted", e)
+	}
+	h, e := openGuardedPinned(p, p.VerifyMarker, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer h.Close()
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	loc := createHTTP(t, srv, "alice", "a.bin", "4").h.Get("Location")
+	if e = os.Rename(filepath.Join(d, StageName), filepath.Join(d, "old-stage")); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Mkdir(filepath.Join(d, StageName), 0700); e != nil {
+		t.Fatal(e)
+	}
+	if r := patchHTTP(t, srv, loc, "alice", "0", "evil", nil); r.code < 400 {
+		t.Fatal("replaced stage accepted")
+	}
+	if ents, e := os.ReadDir(filepath.Join(d, StageName)); e != nil || len(ents) != 0 {
+		t.Fatal("replacement modified", e)
+	}
+	if e = os.Remove(filepath.Join(d, StageName)); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(filepath.Join(d, "old-stage"), filepath.Join(d, StageName)); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(filepath.Join(d, volumeguard.MarkerName), filepath.Join(d, "old-marker")); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(d, volumeguard.MarkerName), []byte(markerFixture), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if r := patchHTTP(t, srv, loc, "alice", "0", "evil", nil); r.code < 400 {
+		t.Fatal("marker replacement accepted")
+	}
+	if _, e = os.Stat(filepath.Join(d, "a.bin")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("destination unexpectedly exists")
+	}
+}
+func TestGuardedReserveAndStageSymlinkFailClosed(t *testing.T) {
+	d, p, o, _, _ := guardedFixture(t)
+	o.ReserveBytes = ^uint64(0)
+	if h, e := openGuardedPinned(p, p.VerifyMarker, o); h != nil || !errors.Is(e, ErrQuota) {
+		t.Fatal("reserve accepted", e)
+	}
+	if e := os.Remove(filepath.Join(d, StageName)); e != nil {
+		t.Fatal(e)
+	}
+	outside := t.TempDir()
+	if e := os.Symlink(outside, filepath.Join(d, StageName)); e != nil {
+		t.Fatal(e)
+	}
+	o.ReserveBytes = 4096
+	if h, e := openGuardedPinned(p, p.VerifyMarker, o); h != nil || !errors.Is(e, ErrUnavailable) {
+		t.Fatal("symlink accepted", e)
+	}
+	if b, e := os.ReadDir(outside); e != nil || len(b) != 0 {
+		t.Fatal("outside changed", e)
+	}
+}
+func TestGuardedPublishedOnlyExactHashedDescriptor(t *testing.T) {
+	d, p, o, _, _ := guardedFixture(t)
+	stage, e := volumeguard.OpenUploadRoot(p, p.VerifyMarker)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer stage.Close()
+	s, e := openFS(stage, o.Limits, nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	st, e := s.Create("alice", "final.bin", 3, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Append("alice", st.ID, 0, 3, strings.NewReader("abc"), nil); e != nil {
+		t.Fatal(e)
+	}
+	original, e := stage.Open(data(st.ID))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer original.Close()
+	if e = os.Rename(filepath.Join(d, data(st.ID)), filepath.Join(d, "old-data")); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(filepath.Join(d, data(st.ID)), []byte("xyz"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = stage.LinkVerified(data(st.ID), "final.bin", original); e == nil {
+		t.Fatal("substituted inode linked")
+	}
+	if _, e = os.Stat(filepath.Join(d, "final.bin")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("destination modified")
+	}
+}
