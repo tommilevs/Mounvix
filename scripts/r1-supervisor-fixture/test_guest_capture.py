@@ -158,9 +158,11 @@ class Tests(unittest.TestCase):
         life=LaunchLifecycle(Backend(),clock=lambda:self.now)
         with self.assertRaises(Refused):
             GuestController(life=life,plan=PLAN,owner=OWNER,collect_capture=lambda *_: CAPTURE,
-                            collect=lambda *_:None,watchdog=lambda:self.watch,clock=lambda:self.now)
+                            collect=lambda *_:None,watchdog=lambda:self.watch,hold_witness=lambda *_:None,
+                            collect_historical=lambda *_:None,historical_watchdog=lambda *_:None,clock=lambda:self.now)
         c=GuestController(life=life,plan=PLAN,owner=OWNER,collect_capture=a,
-                         collect=lambda *_:None,watchdog=lambda:self.watch,clock=lambda:self.now)
+                         collect=lambda *_:None,watchdog=lambda:self.watch,hold_witness=lambda *_:None,
+                            collect_historical=lambda *_:None,historical_watchdog=lambda *_:None,clock=lambda:self.now)
         self.policy=replace(self.policy,raw_alias_inventory_complete=False)
         self.assertFalse(c.start())
         self.assertEqual(self.reads,0)

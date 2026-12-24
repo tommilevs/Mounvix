@@ -969,6 +969,25 @@ class LaunchLifecycle:
             self.quarantine()
             return False
 
+    def advisory_historical_reconciliation(self,receipt,proof,generation,witness):
+        # Actual-lab controller only; no legacy obs.content fallback.
+        # The shared receipt helper below remains for pure fixtures.
+        if self.state!="reconciling":
+            return False
+        try:
+            from fence import HeldGeneration, HoldWitness, HistoricalContentProof
+            need(type(generation) is HeldGeneration and type(proof) is HistoricalContentProof
+                 and type(witness) is HoldWitness and type(receipt) is EligibilityReceipt
+                 and generation.checked(self.capture)==generation
+                 and proof.checked(self.capture,generation)==proof
+                 and witness.checked(self.capture,generation,self.now())==witness
+                 and receipt.historical==proof and receipt.hold_witness==witness
+                 and receipt.final_content==proof.receipts)
+            return self.advisory_reconciliation(receipt)
+        except Exception:
+            self.quarantine()
+            return False
+
     def advisory_reconciliation(self, receipt):
         if self.state != "reconciling":
             return False

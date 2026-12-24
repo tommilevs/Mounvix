@@ -5,10 +5,11 @@ import os
 import array
 import unittest
 
-from fence import Observation, Process
+from fence import (Observation, Process, HoldWitness, HeldTopology, DigestVolumeWindow,
+                   HistoricalContentProof, MAX_AGE_NS)
 from guest_capture import CaptureAdapter, CapturePolicy, HeldBaseline, PostExecSample
 from test_guest_capture import HOLD, blocked_for, postexec_for
-from guest_controller import GuestController, WatchdogWindow
+from guest_controller import GuestController, WatchdogWindow, HistoricalWatchdogWindow
 from guest_launch import LaunchLifecycle
 from supervisor import binding_digest, envelope, TTL_MS
 from test_guest_launch import CAPTURE as BASE_CAPTURE, CONTENT, ENDPOINT, EXEC_PROOF, KEY, OWNER, PLAN, PROOF, VIEWS
@@ -71,6 +72,11 @@ class Tests(unittest.TestCase):
         self.life=LaunchLifecycle(self.backend,clock=lambda:self.now)
         self.wrong_watchdog=False
         self.bad_obs=False
+        self.hold_case=None; self.wrong_historical=False; self.legacy_content=False
+        self.history_bad=False; self.history_expire=False
+        self.history_calls=[]; self.history_proof=None
+        self.phase_started=None; self.phase_admission=None
+        self.history_budget=120_000_000_000
         self.requests=[]
         baseline=HeldBaseline(PLAN,OWNER,HOLD,EXEC_PROOF,VIEWS,CONTENT,100,200)
         self.adapter=CaptureAdapter(plan=PLAN,owner=OWNER,preflight=PROOF,baseline=baseline,
@@ -78,11 +84,46 @@ class Tests(unittest.TestCase):
             watchdog=self.watchdog,read_blocked=lambda *_: blocked_for(LEADER,self.now),clock=lambda:self.now)
         self.controller=GuestController(life=self.life,plan=PLAN,owner=OWNER,
             collect_capture=self.adapter, collect=self.collect,
-            watchdog=self.watchdog,clock=lambda:self.now)
+            watchdog=self.watchdog,hold_witness=self.hold_witness,collect_historical=self.collect_historical,
+            historical_watchdog=self.historical_watchdog,clock=lambda:self.now)
         self.backend.controller=self.controller
     def watchdog(self):
         return WatchdogWindow(PLAN.nonce,PLAN.digest,PLAN.dmi_uuid,OWNER,
                               self.stop+int(self.wrong_watchdog),self.now)
+    def hold_witness(self,generation):
+        # Explicit fake independent witness; no real keeper/watchdog or guest.
+        self.now+=1
+        if self.hold_case=="missing": return None
+        w=HoldWitness(generation,self.now,self.now+MAX_AGE_NS,generation.baseline_started_ns,True,True,True,True)
+        if self.hold_case=="changed": w=replace(w,generation=replace(generation,hold_id="f"*64))
+        if self.hold_case=="expired": w=replace(w,observed_ns=self.now-MAX_AGE_NS-1,valid_until_ns=self.now-1)
+        if self.hold_case=="writer": w=replace(w,no_writers=False)
+        return w
+    def historical_watchdog(self,generation,capture,topology):
+        self.now+=1
+        if topology is not None and self.phase_started is None:
+            self.phase_started=self.now; self.phase_admission=topology
+        return HistoricalWatchdogWindow(generation,PLAN.nonce,PLAN.digest,PLAN.dmi_uuid,OWNER,self.stop,
+            self.stop+self.history_budget+int(self.wrong_historical),self.history_budget,self.now,
+            self.phase_started,None if topology is None else topology.observation.sequence,
+            None if topology is None else topology.observation.observed_ns,True,topology is not None)
+    def collect_historical(self,capture,generation,first,tracked,reaped):
+        self.history_calls.append(first)
+        # 40s historical digest duration deliberately exceeds wire/drain
+        # deadline, still within separately predeclared historical budget.
+        start=self.now+1
+        times=(start,start+20_000_000_000,start+20_000_000_001,start+40_000_000_000)
+        top=[]
+        for i,t in enumerate(times):
+            o=Observation(first+i,t,OWNER,VIEWS,True,False,True,True,True,tracked,(),reaped,None,None,None,(),(),(),None,())
+            w=HoldWitness(generation,t,t+MAX_AGE_NS,generation.baseline_started_ns,True,True,True,True)
+            top.append(HeldTopology(o,w,t))
+        receipts=CONTENT if not self.history_bad else (replace(CONTENT[0],raw_sha256="e"*64),CONTENT[1])
+        self.history_proof=HistoricalContentProof(capture,generation,start,times[-1],(
+            DigestVolumeWindow(top[0],top[1],receipts[0]),DigestVolumeWindow(top[2],top[3],receipts[1])))
+        self.now=times[-1]+1
+        if self.history_expire: self.now=self.phase_started+self.history_budget+1
+        return self.history_proof
     def collect(self,seq,phase,tracked,reaped):
         self.requests.append((seq,phase))
         self.now+=1
@@ -93,7 +134,7 @@ class Tests(unittest.TestCase):
             None if final else CREDS,ENDPOINT if live else None,
             () if final else tracked, tracked if live else (),
             () if final else tracked,None if final else ENDPOINT.child_lease_inode,
-            CONTENT if final else ())
+            CONTENT if final and self.legacy_content else ())
         if self.bad_obs:
             obs=replace(obs,tracked=tracked+(Process(21,201),))
         return PostExecSample(obs,None) if final else postexec_for(LEADER,obs,self.now,phase)
@@ -124,7 +165,8 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 GuestController(life=self.life,plan=PLAN,owner=OWNER,
                     collect_capture=self.adapter,collect=self.collect,
-                    watchdog=lambda: self.fail("watchdog before plan bind"),clock=lambda:self.now)
+                    watchdog=lambda: self.fail("watchdog before plan bind"),hold_witness=self.hold_witness,
+                    collect_historical=self.collect_historical,historical_watchdog=self.historical_watchdog,clock=lambda:self.now)
             self.assertEqual(self.backend.events,[])
 
     def test_zero_record_cannot_hide_queued_post_ack_packet(self):
@@ -155,6 +197,90 @@ class Tests(unittest.TestCase):
         finally:
             os.close(r); os.close(w)
 
+    def ready_reconcile(self):
+        self.start_active()
+        self.assertTrue(self.controller.begin_graceful_stop())
+        self.exchange("drain",2)
+        self.backend.dead=True; self.child.close()
+        self.assertTrue(self.controller.step())
+        self.assertEqual(self.controller.state,"reconciling")
+
+    def test_baseline_replacement_no_launch(self):
+        # Even an equal replacement is not the original retained baseline object.
+        self.adapter.baseline=replace(self.adapter.baseline)
+        self.assertFalse(self.controller.start())
+        self.assertEqual(self.backend.events,[])
+        self.assert_hold()
+
+    def test_missing_predeclared_historical_watchdog_no_launch(self):
+        self.controller.historical_watchdog=lambda *_:None
+        self.assertFalse(self.controller.start())
+        self.assertEqual(self.backend.events,[])
+        self.assert_hold()
+
+    def test_missing_held_witness_no_launch(self):
+        self.hold_case="missing"
+        self.assertFalse(self.controller.start())
+        self.assertEqual(self.backend.events,[])
+        self.assert_hold()
+
+    def test_changed_held_generation_before_acquire_holds(self):
+        self.assertTrue(self.start())
+        self.hold_case="changed"
+        self.child.send(message("acquire",1))
+        self.assertFalse(self.controller.step())
+        self.assert_hold()
+
+    def test_quiescent_topology_before_historical_watchdog_or_digest(self):
+        self.ready_reconcile()
+        self.bad_obs=True
+        self.assertFalse(self.controller.historical_step())
+        self.assertIsNone(self.phase_started)
+        self.assertEqual(self.history_calls,[])
+        self.assert_hold()
+
+    def test_historical_missing_or_legacy_relabel_never_eligible(self):
+        self.ready_reconcile()
+        self.assertFalse(self.controller.reconcile_step())
+        self.assert_hold()
+
+    def test_legacy_content_after_historical_refused(self):
+        self.ready_reconcile()
+        self.assertTrue(self.controller.historical_step())
+        self.legacy_content=True
+        self.assertFalse(self.controller.reconcile_step())
+        self.assert_hold()
+
+    def test_bad_historical_digest_refused(self):
+        self.ready_reconcile()
+        self.history_bad=True
+        self.assertFalse(self.controller.historical_step())
+        self.assert_hold()
+
+    def test_historical_watchdog_deadline_or_declaration_drift_holds(self):
+        self.ready_reconcile()
+        self.wrong_historical=True
+        self.assertFalse(self.controller.historical_step())
+        self.assertEqual(self.history_calls,[])
+        self.assert_hold()
+
+    def test_historical_phase_expiry_never_refreshes_wire(self):
+        self.ready_reconcile()
+        wire_deadline=self.life.deadline
+        self.history_expire=True
+        self.assertFalse(self.controller.historical_step())
+        self.assertEqual(self.life.deadline,wire_deadline)
+        self.assertEqual(self.controller.hard_deadline,self.stop)
+        self.assert_hold()
+
+    def test_expired_current_hold_between_final_topology_samples(self):
+        self.ready_reconcile()
+        self.assertTrue(self.controller.historical_step())
+        self.assertTrue(self.controller.reconcile_step())
+        self.hold_case="expired"
+        self.assertFalse(self.controller.reconcile_step())
+        self.assert_hold()
+
     def test_watchdog_missing_no_launch(self):
         self.controller.watchdog=lambda: None
         self.assertFalse(self.controller.start())
@@ -173,12 +299,27 @@ class Tests(unittest.TestCase):
         self.backend.dead=True; self.child.close()
         self.assertTrue(c.step())
         self.assertEqual(c.state,"reconciling")
+        wire_deadline=self.life.deadline
+        self.assertTrue(c.historical_step())
+        self.assertGreater(self.now,wire_deadline)
+        self.assertEqual(self.life.deadline,wire_deadline)
+        self.assertEqual(c.hard_deadline,self.stop)
+        self.assertFalse(c.step())
+        self.assertEqual(self.history_calls,[5])
         self.assertTrue(c.reconcile_step())
         self.assertEqual(c.state,"reconciling")
         self.assertTrue(c.reconcile_step())
         self.assertEqual(c.state,"reconciled-advisory")
         self.assertTrue(c.fence_held)
-        self.assertEqual(self.requests,[(1,"live"),(2,"live"),(3,"drain"),(4,"reconcile"),(5,"reconcile")])
+        self.assertEqual(self.requests,[(1,"live"),(2,"live"),(3,"drain"),(4,"reconcile"),(9,"reconcile"),(10,"reconcile")])
+        receipt=c.current_advisory()
+        self.assertIsNotNone(receipt)
+        self.assertEqual(receipt.historical,self.history_proof)
+        self.assertEqual(receipt.historical.completed_ns,self.history_proof.completed_ns)
+        self.assertGreater(receipt.observed_ns,self.history_proof.completed_ns)
+        self.now+=MAX_AGE_NS+1
+        self.assertIsNone(c.current_advisory())
+        self.assert_hold()
     def test_early_drain_never_signals(self):
         self.start_active()
         self.child.send(message("drain",2))

@@ -89,3 +89,40 @@ No actual raw prelaunch reader/provider, independent task/namespace/migration/
 device policy, baseline receipt generator, or host watchdog is implemented by
 this adapter. None may be fabricated from the fixture booleans. Missing or
 unsupported actual evidence means HOLD, retain the exact owned lab VM/disks.
+
+## Historical held-generation reconciliation (mandatory actual-lab path)
+
+GuestController derives one immutable HeldGeneration from the original
+HeldBaseline (exact owner, volumes and receipts, original digest start/end,
+same external hold identifier). It requires independent HoldWitness before
+fork and before GO, then current witnesses for every live/drain sample.
+No current witness is manufactured by the controller. A changed/expired
+baseline, owner, generation, keeper, writer exclusion or watchdog is HOLD.
+
+The actual-lab SyntheticFence is constructed explicitly in historical mode.
+There is no legacy obs.content fallback. A distinct independent overall
+watchdog policy must be predeclared before fork: the original wire/run/drain
+window stays unchanged, and a separately bounded historical budget <=180s
+is fixed with an overall stop time. No wire renewal is permitted after ACK/
+peer closure. Only after exact known whole-tree reap, empty cgroup and one
+fresh independent quiescent topology (no FD/listener/lease/member, current
+held witness) may the external historical watchdog attest activation, bound
+to that exact observation sequence/time. Its fixed phase start/deadline and
+overall deadline cannot be extended. The wire/run 55s and drain 12s authority
+are NOT extended; the separate fence clock is enabled only with terminal
+drained lease and closed peer. Host keeper/overall watchdog is external and
+not implemented by this source.
+
+The explicitly supplied historical content producer returns one original
+HistoricalContentProof, four contiguous before/after topology windows for
+the two volumes under the same retained hold. Their digest/observation times
+are never refreshed. It runs only in the independently bounded historical
+phase; missing, expired or changed proof means HOLD. The fence consumes the
+original window sequences, then requires two later fresh topology samples
+with obs.content empty and independently current HoldWitness for each.
+The historical eligibility receipt remains advisory, expires without
+retimestamping, and never releases physical storage or destroys the guest.
+
+Only fake evidence and the approved nonprivileged local AF_UNIX fixture are
+tested. No actual historical digest producer/keeper/watchdog, live guest
+observation, root/VM/device operation or independent authority is claimed.
