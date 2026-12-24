@@ -528,6 +528,7 @@ func (a *App) routes() {
 	a.mux.HandleFunc("/api/v1/thumbs/select", a.handleVideoPreviewSelection)
 	a.mux.HandleFunc("/api/v1/thumbs", a.handleThumb)
 	a.mux.HandleFunc("/api/v1/file", a.handleFileStream)
+	a.mux.HandleFunc("/api/v1/preview/text", a.handleTextPreview)
 	a.mux.HandleFunc("/shares", a.requireAuth(a.handleSharesPage))
 	a.mux.HandleFunc("/api/v1/shares", a.handleSharesAPI)
 	a.mux.HandleFunc("/api/v1/shares/", a.handleShareRevokeAPI)
