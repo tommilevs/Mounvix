@@ -28,6 +28,26 @@ DEC=re.compile(rb"0|[1-9][0-9]{0,19}\Z")
 PERMS=re.compile(rb"[r-][w-][x-][ps]\Z")
 
 
+class _MountChecks:
+    """Pure parser memo within one complete validation, never a live cache.
+
+    Every raw mountinfo sample is still read and compared. Only exact immutable
+    bytes already successfully parsed in this call skip redundant parsing.
+    No digest collision, cross-observation state or unknown-value fallback.
+    """
+    def __init__(self):
+        self._seen=set()
+        self._size=0
+
+    def check(self,raw):
+        require(type(raw) is bytes and 0<len(raw)<=MAX_MOUNTINFO)
+        if raw not in self._seen:
+            require(len(self._seen)<MAX_TASKS and self._size+len(raw)<=MAX_BYTES)
+            parse_mountinfo(raw)
+            self._seen.add(raw)
+            self._size+=len(raw)
+
+
 @dataclass(frozen=True,slots=True)
 class MappedFile:
     device: tuple
@@ -94,6 +114,9 @@ class TaskContext:
     mappings: tuple
 
     def checked(self,leader,task):
+        return self._checked(leader,task,_MountChecks())
+
+    def _checked(self,leader,task,mount_checks):
         require(type(self.status) is Status and self.status.pid==task.pid and self.status.tgid==leader.pid
                 and number(self.parent_pid,0,(1<<31)-1)
                 and type(self.namespaces) is tuple and len(self.namespaces)==4 and all(number(x) for x in self.namespaces)
@@ -101,7 +124,7 @@ class TaskContext:
                 and type(self.cgroup) is str and self.cgroup.startswith("/")
                 and type(self.mounts) is bytes and len(self.mounts)<=MAX_MOUNTINFO
                 and type(self.mappings) is tuple and len(self.mappings)<=MAX_MAPS)
-        parse_mountinfo(self.mounts)
+        mount_checks.check(self.mounts)
         for m in self.mappings:
             require(type(m) is MappedFile and pair(m.device) and number(m.inode,0)
                     and (m.inode!=0 or m.device!=(0,0))
@@ -117,6 +140,9 @@ class TaskRow:
     context: TaskContext | None
 
     def checked(self,full):
+        return self._checked(full,_MountChecks())
+
+    def _checked(self,full,mount_checks):
         require(type(self.leader) is type(self.task) is PidStamp
                 and all(number(x.pid,1,(1<<31)-1) and number(x.start_ticks) for x in (self.leader,self.task))
                 and type(self.fds) is tuple and len(self.fds)<=MAX_FDS
@@ -124,7 +150,7 @@ class TaskRow:
                 and tuple(f.number for f in self.fds)==tuple(sorted({f.number for f in self.fds})))
         if full:
             require(type(self.context) is TaskContext)
-            self.context.checked(self.leader,self.task)
+            self.context._checked(self.leader,self.task,mount_checks)
         else:
             require(self.context is None)
         return self
@@ -137,6 +163,9 @@ class TaskInventory:
     full: bool
 
     def checked(self,owner,child):
+        return self._checked(owner,child,_MountChecks())
+
+    def _checked(self,owner,child,mount_checks):
         require(type(owner) is Owner and owner.checked() and (child is None or type(child) is Process and child.checked())
                 and type(self.full) is bool and type(self.pids) is tuple and 0<len(self.pids)<=MAX_PIDS
                 and all(number(p,1,(1<<31)-1) for p in self.pids)
@@ -149,7 +178,7 @@ class TaskInventory:
                         and type(r.context.mounts) is bytes for r in self.rows)
                     and sum(len(r.context.mappings) for r in self.rows)<=MAX_TOTAL_MAPPINGS
                     and sum(len(r.context.mounts) for r in self.rows)<=MAX_BYTES)
-        require(all(r.checked(self.full) for r in self.rows))
+        require(all(r._checked(self.full,mount_checks) for r in self.rows))
         by={}
         tids=set()
         for r in self.rows:
@@ -179,11 +208,14 @@ class MetadataCensus:
     after: TaskInventory | None
 
     def checked(self):
+        return self._checked(_MountChecks())
+
+    def _checked(self,mount_checks):
         require(type(self.before) is TaskInventory and number(self.started_ns,0) and number(self.completed_ns,0)
                 and 0<=self.completed_ns-self.started_ns<=MAX_AGE_NS)
-        self.before.checked(self.owner,self.child)
+        self.before._checked(self.owner,self.child,mount_checks)
         if self.before.full:
-            require(type(self.after) is TaskInventory and self.after.checked(self.owner,self.child)==self.before)
+            require(type(self.after) is TaskInventory and self.after._checked(self.owner,self.child,mount_checks)==self.before)
         else:
             require(self.after is None)
         return self
@@ -226,7 +258,7 @@ class PrimitiveCensusIO:
     def stat(self,fd,name,b): return self.r._fd_stat(fd,name,b)
 
 
-def _scan(io,proc,owner,child,b,full):
+def _scan(io,proc,owner,child,b,full,mount_checks):
     pids=io.pids(proc,b)
     require(1 in pids and owner.supervisor.pid in pids and (child is None or child.pid in pids))
     rows=[]
@@ -253,7 +285,7 @@ def _scan(io,proc,owner,child,b,full):
         c=TaskContext(status,parent,ids,parse_id_map(read(t,"uid_map",8192)),parse_id_map(read(t,"gid_map",8192)),
             parse_cgroup_membership(read(t,"cgroup",4096)),read(t,"mountinfo",MAX_MOUNTINFO),
             parse_file_maps(read(t,"maps",MAX_MOUNTINFO)))
-        return c.checked(leader,ts)
+        return c._checked(leader,ts,mount_checks)
     for pid in pids:
         with io.sub(proc,str(pid),b) as leaderfd:
             leader=stamp(leaderfd)
@@ -301,7 +333,7 @@ def _scan(io,proc,owner,child,b,full):
                 require(numeric_names(io.names(task,MAX_TASKS,b),MAX_TASKS,1)==tids)
             require(stamp(leaderfd)==leader)
     require(io.pids(proc,b)==pids)
-    return TaskInventory(pids,tuple(rows),full).checked(owner,child)
+    return TaskInventory(pids,tuple(rows),full)._checked(owner,child,mount_checks)
 
 
 def _confirm_task_stamps(io,proc,first,b):
@@ -328,15 +360,16 @@ def scan_task_fds(io,owner,child,b,*,full):
     require(type(owner) is Owner and owner.checked() and type(full) is bool
             and (child is None or type(child) is Process and child.checked()))
     started=b.check()
+    mount_checks=_MountChecks()
     with io.proc(b) as proc:
-        first=_scan(io,proc,owner,child,b,full)
+        first=_scan(io,proc,owner,child,b,full,mount_checks)
         if full:
-            second=_scan(io,proc,owner,child,b,True)
+            second=_scan(io,proc,owner,child,b,True,mount_checks)
             require(second==first)
         else:
             _confirm_task_stamps(io,proc,first,b)
             second=None
-    return MetadataCensus(owner,child,started,b.check(),first,second).checked()
+    return MetadataCensus(owner,child,started,b.check(),first,second)._checked(mount_checks)
 
 
 def special_owners(census,keys):

@@ -16,7 +16,9 @@ a listdir-created transient FD; in full mode the owned fdinfo directory is
 opened before FD enumeration. Two complete immutable censuses must agree;
 unreadable kernel tasks, namespaces, mappings, FDInfo, churn or unknown state
 is HOLD, never omitted. Bounds 256 PIDs, 512 TIDs, 256FD/TID, 4096 total FDs,
-16MiB per scan and bounded mapping rows. Actual 250ms feasibility unverified.
+16MiB per scan and bounded mapping rows. See CENSUS_SCALE.md: actual fake
+128 PID/256 TID/1,993 FD pure scan already exceeds strict 250ms before
+real syscalls; actual guest feasibility unverified and current gate HOLD.
 
 PrelaunchCensusCollector requires a fresh PrelaunchCensusAuthority from the
 independently verified external keeper/auth lease *before* fixed guest
