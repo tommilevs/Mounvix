@@ -35,10 +35,28 @@ internal data class PreviewEnvironment(
 ) {
     init { require(validScheduleTime(observedAtMs)) }
 }
+/** Explicit weekly UTC admission window for previews. Monday bit 0 through
+ * Sunday bit 6. One same-day minute interval [start,end); no overnight or
+ * implicit local-zone/DST interpretation. This is not an alarm schedule.
+ */
+internal data class PreviewUtcWindow(val daysMask: Int, val startMinute: Int, val endMinuteExclusive: Int) {
+    init {
+        require(daysMask in 1..127 && startMinute in 0..1439 && endMinuteExclusive in (startMinute+1)..1440)
+    }
+    fun allows(nowMs: Long): Boolean {
+        if (!validScheduleTime(nowMs)) return false
+        // Epoch day zero (1970-01-01 UTC) was Thursday, Monday-based index 3.
+        val day = ((nowMs / 86_400_000L + 3) % 7).toInt()
+        val minute = ((nowMs % 86_400_000L) / 60_000L).toInt()
+        return (daysMask and (1 shl day)) != 0 && minute in startMinute until endMinuteExclusive
+    }
+}
+
 internal enum class PreviewTrigger { CHANGE_HINT, SCHEDULED_FALLBACK }
 internal enum class ScheduleReason {
     NOT_DUE, DISABLED, CANCELLED, POLICY_CHANGED, CLOCK_STALE, RUN_ACTIVE, RECOVERY_REQUIRED,
-    ENVIRONMENT_STALE, WIFI_REQUIRED, CHARGING_REQUIRED, SSID_UNVERIFIED, SSID_NOT_ALLOWED, ADMISSION_UNAVAILABLE
+    ENVIRONMENT_STALE, WIFI_REQUIRED, CHARGING_REQUIRED, SSID_UNVERIFIED, SSID_NOT_ALLOWED, ADMISSION_UNAVAILABLE,
+    TIME_WINDOW_BLOCKED
 }
 internal sealed interface PreviewScheduleDecision {
     /** Advisory eligibility only, not a network/write/scheduler permission. */
@@ -61,7 +79,8 @@ internal class FolderPairPreviewSchedulePolicy(
     val minAttemptGapMs: Long = 60_000,
     val maxHintAgeMs: Long = 24L*60*60*1000,
     val maxEnvironmentAgeMs: Long = 30_000,
-    val maxRunMs: Long = 10L*60*1000
+    val maxRunMs: Long = 10L*60*1000,
+    val utcWindow: PreviewUtcWindow? = null
 ) {
     val allowedSsids: Set<SsidFingerprint> = allowedSsids.toSet()
     init {
@@ -94,6 +113,11 @@ internal class FolderPairPreviewSchedulePolicy(
             val f = rules.filter
             for (set in listOf(f.includeExtensions, f.excludeExtensions, f.includeMasks, f.excludeMasks)) strings(set)
             listOf(f.minBytes, f.maxBytes, f.minAgeMs, f.maxAgeMs).forEach { d.writeLong(it ?: -1L) }
+            // No-window policy fingerprint remains byte-for-byte legacy.
+            utcWindow?.let {
+                d.writeUTF("Mounvix-preview-utc-window-v1")
+                d.writeInt(it.daysMask); d.writeInt(it.startMinute); d.writeInt(it.endMinuteExclusive)
+            }
         }
         return scheduleSha(out.toByteArray())
     }
@@ -118,6 +142,7 @@ internal class FolderPairPreviewSchedulePolicy(
         val dueAt = maxOf(triggerAt, state.lastAttemptAtMs?.let { scheduleAdd(it, minAttemptGapMs) } ?: 0L)
         if (nowMs < dueAt) return PreviewScheduleDecision.Wait(ScheduleReason.NOT_DUE, dueAt)
         fun wait(reason: ScheduleReason) = PreviewScheduleDecision.Wait(reason, null, trigger)
+        if (utcWindow?.allows(nowMs) == false) return wait(ScheduleReason.TIME_WINDOW_BLOCKED)
         if (environment == null || environment.observedAtMs > nowMs || nowMs - environment.observedAtMs > maxEnvironmentAgeMs)
             return wait(ScheduleReason.ENVIRONMENT_STALE)
         if ((requireWifi || allowedSsids.isNotEmpty()) && environment.wifi != ObservedTruth.YES)
@@ -171,7 +196,8 @@ internal data class PreviewHistoryEntry(
         require(rowsObserved in 0..SCHEDULE_ROWS_LIMIT)
         if (outcome == PreviewHistoryOutcome.SKIPPED) {
             require(runId == null && skipReason in setOf(ScheduleReason.ENVIRONMENT_STALE, ScheduleReason.WIFI_REQUIRED,
-                ScheduleReason.CHARGING_REQUIRED, ScheduleReason.SSID_UNVERIFIED, ScheduleReason.SSID_NOT_ALLOWED, ScheduleReason.ADMISSION_UNAVAILABLE))
+                ScheduleReason.CHARGING_REQUIRED, ScheduleReason.SSID_UNVERIFIED, ScheduleReason.SSID_NOT_ALLOWED,
+                ScheduleReason.ADMISSION_UNAVAILABLE, ScheduleReason.TIME_WINDOW_BLOCKED))
             require(startedAtMs == endedAtMs && rowsObserved == 0)
         } else {
             require(runId != null && UUID.fromString(runId).toString() == runId && skipReason == null)

@@ -24,6 +24,58 @@ class FolderPairPreviewScheduleTest {
         SideEvidence(id.leftRootId,EvidenceQuality.VERIFIED,PathObservation.Present(PairEntryKind.FILE,FileVersion(size,modified))),
         SideEvidence(id.rightRootId,EvidenceQuality.VERIFIED,PathObservation.Missing))
 
+    @Test fun optionalUtcSameDayWindowBlocksOnlyDueOutsideAndNeverAdvancesAttempt() {
+        // Epoch day 10 is Sunday (Monday bit 0, Sunday bit 6).
+        val window = PreviewUtcWindow(1 shl 6, 20, 21)
+        val p = FolderPairPreviewSchedulePolicy(id,PairDirection.BIDIRECTIONAL,rules,
+            enabled=true,requireCharging=true,allowedSsids=setOf(ssid),fallbackIntervalMs=900_000,
+            utcWindow=window)
+        val s=initial(p)
+        val due=start+900_000
+        val opening=start+20*60_000
+        val closing=start+21*60_000
+        assertEquals(PreviewScheduleDecision.Wait(ScheduleReason.NOT_DUE,due),p.evaluate(s,env(start),start))
+        assertEquals(PreviewScheduleDecision.Wait(ScheduleReason.TIME_WINDOW_BLOCKED,null,PreviewTrigger.SCHEDULED_FALLBACK),
+            p.evaluate(s,null,due))
+        assertEquals(ScheduleReason.TIME_WINDOW_BLOCKED,
+            (p.evaluate(s,env(opening-1),opening-1) as PreviewScheduleDecision.Wait).reason)
+        assertTrue(p.evaluate(s,env(opening),opening) is PreviewScheduleDecision.Eligible)
+        assertTrue(p.evaluate(s,env(closing-1),closing-1) is PreviewScheduleDecision.Eligible)
+        assertEquals(ScheduleReason.TIME_WINDOW_BLOCKED,
+            (p.evaluate(s,env(closing),closing) as PreviewScheduleDecision.Wait).reason)
+        val wrongDay=opening+86_400_000
+        assertEquals(ScheduleReason.TIME_WINDOW_BLOCKED,
+            (p.evaluate(s,env(wrongDay),wrongDay) as PreviewScheduleDecision.Wait).reason)
+        assertEquals(ScheduleReason.ENVIRONMENT_STALE,(p.evaluate(s,null,opening) as PreviewScheduleDecision.Wait).reason)
+        assertEquals(ScheduleReason.WIFI_REQUIRED,
+            (p.evaluate(s,env(opening).copy(wifi=ObservedTruth.UNKNOWN),opening) as PreviewScheduleDecision.Wait).reason)
+        assertEquals(PreviewScheduleDecision.Blocked(ScheduleReason.CANCELLED),p.evaluate(s,env(opening),opening,InventoryCancellation{true}))
+        val skipped=PreviewScheduleLifecycle.recordSkip(p,s,null,due)!!
+        assertEquals(ScheduleReason.TIME_WINDOW_BLOCKED,skipped.history.single().skipReason)
+        assertNull(skipped.lastAttemptAtMs);assertNull(skipped.lastCompletedPreviewAtMs);assertNull(skipped.active)
+        assertEquals(skipped,PreviewScheduleLifecycle.recordSkip(p,skipped,null,due+1))
+        assertTrue(PreviewScheduleLifecycle.begin(p,skipped,env(due),due) is PreviewScheduleStart.Denied)
+    }
+
+    @Test fun utcWindowBoundsAndLegacyDefaultFingerprintStayStable() {
+        for (invalid in listOf(Triple(0,0,1440),Triple(128,0,1440),Triple(1,-1,60),
+            Triple(1,1440,1440),Triple(1,90,90),Triple(1,90,30),Triple(1,10,1441))) {
+            assertThrows(IllegalArgumentException::class.java){PreviewUtcWindow(invalid.first,invalid.second,invalid.third)}
+        }
+        // Thursday epoch day 0; a full-day window ends at 00:00 UTC next day.
+        val thursday=PreviewUtcWindow(1 shl 3,0,1440)
+        assertTrue(thursday.allows(0));assertTrue(thursday.allows(86_399_999))
+        assertFalse(thursday.allows(86_400_000));assertFalse(thursday.allows(-1))
+        val legacy=FolderPairPreviewSchedulePolicy(id,PairDirection.BIDIRECTIONAL,FolderPairRuleSettings.create(id),enabled=true)
+        val same=FolderPairPreviewSchedulePolicy(id,PairDirection.BIDIRECTIONAL,FolderPairRuleSettings.create(id),enabled=true,utcWindow=null)
+        assertEquals("3e3033f65d866372ede6650db95c280cb76135d1a6027a8a587db8dc9c70425b",legacy.fingerprint)
+        assertEquals(legacy.fingerprint,same.fingerprint)
+        val with=FolderPairPreviewSchedulePolicy(id,PairDirection.BIDIRECTIONAL,FolderPairRuleSettings.create(id),enabled=true,utcWindow=thursday)
+        assertNotEquals(legacy.fingerprint,with.fingerprint)
+        assertEquals(PreviewScheduleDecision.Blocked(ScheduleReason.POLICY_CHANGED),
+            with.evaluate(initial(legacy),env(start),start))
+    }
+
     @Test fun scheduleNeedsFreshVerifiedWifiChargingAndExactSsid() {
         val p=policy();val s=initial(p);val due=start+900_000
         assertEquals(PreviewScheduleDecision.Wait(ScheduleReason.NOT_DUE,due),p.evaluate(s,env(start),start))

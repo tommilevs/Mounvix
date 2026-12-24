@@ -20,7 +20,8 @@ internal data class PreviewWorkPolicySpec(
     val minAttemptGapMs: Long,
     val maxHintAgeMs: Long,
     val maxEnvironmentAgeMs: Long,
-    val maxRunMs: Long
+    val maxRunMs: Long,
+    val utcWindow: PreviewUtcWindow? = null
 ) {
     fun policy(): FolderPairPreviewSchedulePolicy {
         fun kib(n: Long?) = n?.let { require(it % 1024 == 0L); it/1024 }
@@ -34,14 +35,14 @@ internal data class PreviewWorkPolicySpec(
             minAgeDays=days(filter.minAgeMs),maxAgeDays=days(filter.maxAgeMs),grouping=grouping)
         require(rules.filter == filter)
         return FolderPairPreviewSchedulePolicy(identity,direction,rules,true,requireWifi,requireCharging,ssids,
-            debounceMs,fallbackIntervalMs,minAttemptGapMs,maxHintAgeMs,maxEnvironmentAgeMs,maxRunMs)
+            debounceMs,fallbackIntervalMs,minAttemptGapMs,maxHintAgeMs,maxEnvironmentAgeMs,maxRunMs,utcWindow)
     }
     companion object {
         fun from(p: FolderPairPreviewSchedulePolicy): PreviewWorkPolicySpec {
             require(p.enabled)
             return PreviewWorkPolicySpec(p.identity,p.direction,p.rules.filter.snapshot(),p.rules.grouping,
                 p.requireWifi,p.requireCharging,p.allowedSsids.toSet(),p.debounceMs,p.fallbackIntervalMs,
-                p.minAttemptGapMs,p.maxHintAgeMs,p.maxEnvironmentAgeMs,p.maxRunMs).also { require(it.policy().fingerprint==p.fingerprint) }
+                p.minAttemptGapMs,p.maxHintAgeMs,p.maxEnvironmentAgeMs,p.maxRunMs,p.utcWindow).also { require(it.policy().fingerprint==p.fingerprint) }
         }
     }
 }

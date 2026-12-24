@@ -81,7 +81,9 @@ internal class PreviewWorkRegistrationStore(private val directory:File,private v
             val payload=data.copyOfRange(0,data.size-32)
             if(!MessageDigest.isEqual(sha(payload),data.copyOfRange(data.size-32,data.size)))return PreviewRegistrationRead.Unavailable
             val reg=DataInputStream(ByteArrayInputStream(payload)).use { d ->
-                if(d.readInt()!=MAGIC||d.readInt()!=VERSION)return PreviewRegistrationRead.Unavailable
+                if(d.readInt()!=MAGIC)return PreviewRegistrationRead.Unavailable
+                val version=d.readInt()
+                if(version!=VERSION_LEGACY&&version!=VERSION_UTC_WINDOW)return PreviewRegistrationRead.Unavailable
                 fun bool()=when(d.readUnsignedByte()){0->false;1->true;else->throw IllegalArgumentException("bad flag")}
                 fun nullableLong()=d.readLong().let{if(it==-1L)null else it}
                 fun strings(max:Int):Set<String>{
@@ -98,8 +100,12 @@ internal class PreviewWorkRegistrationStore(private val directory:File,private v
                 val hintAge=d.readLong();val envAge=d.readLong();val run=d.readLong()
                 val filter=PairFilter(strings(32),strings(32),strings(16),strings(16),
                     nullableLong(),nullableLong(),nullableLong(),nullableLong())
+                // v1 is exactly the original no-window record; v2 requires all
+                // three bounded window fields and does not permit a missing window.
+                val utcWindow=if(version==VERSION_UTC_WINDOW)
+                    PreviewUtcWindow(d.readInt(),d.readInt(),d.readInt()) else null
                 if(d.read()!=-1)return PreviewRegistrationRead.Unavailable
-                val spec=PreviewWorkPolicySpec(id,direction,filter,grouping,wifi,charging,ssids,debounce,fallback,gap,hintAge,envAge,run)
+                val spec=PreviewWorkPolicySpec(id,direction,filter,grouping,wifi,charging,ssids,debounce,fallback,gap,hintAge,envAge,run,utcWindow)
                 PreviewWorkRegistration(key,digest,spec,token,active,revision,created)
             }
             if(reg.spec.identity.pairId!=pairId)PreviewRegistrationRead.Unavailable else PreviewRegistrationRead.Saved(reg)
@@ -109,18 +115,19 @@ internal class PreviewWorkRegistrationStore(private val directory:File,private v
     private fun encode(r:PreviewWorkRegistration):ByteArray {
         val out=ByteArrayOutputStream()
         DataOutputStream(out).use { d ->
-            d.writeInt(MAGIC);d.writeInt(VERSION)
+            val s=r.spec
+            d.writeInt(MAGIC);d.writeInt(if(s.utcWindow==null)VERSION_LEGACY else VERSION_UTC_WINDOW)
             listOf(r.profileKey,r.enrollmentDigest,r.registrationId).forEach(d::writeUTF)
             fun bool(value:Boolean)=d.writeByte(if(value)1 else 0)
             fun strings(values:Set<String>){d.writeInt(values.size);values.sorted().forEach(d::writeUTF)}
             bool(r.active);d.writeLong(r.revision);d.writeLong(r.createdAtMs)
-            val s=r.spec
             listOf(s.identity.pairId,s.identity.leftRootId,s.identity.rightRootId,s.direction.name,s.grouping.name).forEach(d::writeUTF)
             bool(s.requireWifi);bool(s.requireCharging);strings(s.ssids.map{it.sha256}.toSet())
             listOf(s.debounceMs,s.fallbackIntervalMs,s.minAttemptGapMs,s.maxHintAgeMs,s.maxEnvironmentAgeMs,s.maxRunMs).forEach(d::writeLong)
             val f=s.filter
             listOf(f.includeExtensions,f.excludeExtensions,f.includeMasks,f.excludeMasks).forEach(::strings)
             listOf(f.minBytes,f.maxBytes,f.minAgeMs,f.maxAgeMs).forEach{d.writeLong(it?:-1)}
+            s.utcWindow?.let { d.writeInt(it.daysMask);d.writeInt(it.startMinute);d.writeInt(it.endMinuteExclusive) }
         }
         val payload=out.toByteArray()
         val data=payload+sha(payload)
@@ -131,7 +138,8 @@ internal class PreviewWorkRegistrationStore(private val directory:File,private v
     companion object {
         private val lock=Any()
         private const val MAGIC=0x4D465057 // MFPW
-        private const val VERSION=1
+        private const val VERSION_LEGACY=1
+        private const val VERSION_UTC_WINDOW=2
         private const val MAX_BYTES=16*1024
         private fun sha(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes)
     }

@@ -5,6 +5,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
+import java.nio.ByteBuffer
 import java.util.Base64
 
 class FolderPairPreviewWorkContractTest {
@@ -48,6 +50,74 @@ class FolderPairPreviewWorkContractTest {
                 grant:(LiveFolderPairConfig)->Boolean={true},environment:()->PreviewEnvironment?={env(at)},
                 cancellation:InventoryCancellation=InventoryCancellation.NONE)=
             FolderPairPreviewWorkRunner(registry,journal).run(reg.input,currentProfile,currentConfig,grant,environment,{at},cancellation)
+    }
+
+    @Test fun utcWindowCodecUsesV2OnlyForExplicitOptInAndPreservesLegacyV1Bytes(){
+        val id=PairIdentity("d8b7b63d-54bb-44f8-9981-349bb3ad43ae","left-root","right-root")
+        fun registration(window:PreviewUtcWindow?) : PreviewWorkRegistration {
+            val p=FolderPairPreviewSchedulePolicy(id,PairDirection.BIDIRECTIONAL,
+                FolderPairRuleSettings.create(id),enabled=true,utcWindow=window)
+            return PreviewWorkRegistration("a".repeat(64),"b".repeat(64),PreviewWorkPolicySpec.from(p),
+                "ab0399f1-0fb1-45ab-8d24-0f4390ce2789",true,0,now)
+        }
+        fun hash(bytes:ByteArray)=MessageDigest.getInstance("SHA-256").digest(bytes)
+        fun hex(bytes:ByteArray)=bytes.joinToString(""){ "%02x".format(it.toInt()and 255) }
+        val legacy=registration(null)
+        val oldDir=temp.newFolder()
+        val oldStore=PreviewWorkRegistrationStore(oldDir)
+        assertTrue(oldStore.save(legacy,PreviewRegistrationRead.Missing))
+        val old=oldDir.listFiles()!!.single{it.name.endsWith(".registration")}.readBytes()
+        assertEquals(411,old.size)
+        assertEquals("c571b97cbd4b45cf7f482b2fa11a766c6d9cac46c578064b37e558f1c9e3e2cc",hex(hash(old)))
+        assertEquals(1,ByteBuffer.wrap(old).getInt(4))
+        assertEquals(PreviewRegistrationRead.Saved(legacy),PreviewWorkRegistrationStore(oldDir).load(id.pairId))
+        val window=PreviewUtcWindow(1 shl 3,20,21)
+        val current=registration(window)
+        assertNotEquals(legacy.spec.policy().fingerprint,current.spec.policy().fingerprint)
+        val dir=temp.newFolder()
+        val store=PreviewWorkRegistrationStore(dir)
+        assertTrue(store.save(current,PreviewRegistrationRead.Missing))
+        val file=dir.listFiles()!!.single{it.name.endsWith(".registration")}
+        val bytes=file.readBytes()
+        assertEquals(2,ByteBuffer.wrap(bytes).getInt(4))
+        assertEquals(PreviewRegistrationRead.Saved(current),PreviewWorkRegistrationStore(dir).load(id.pairId))
+        assertEquals(window,(store.load(id.pairId) as PreviewRegistrationRead.Saved).registration.spec.policy().utcWindow)
+        // Rechecksummed malformed window and unknown version must fail the codec,
+        // not merely fail a checksum. No repair/overwrite of unavailable records.
+        for (offset in listOf(4, bytes.size-32-12, bytes.size-32-4)) {
+            val payload=bytes.copyOfRange(0,bytes.size-32)
+            ByteBuffer.wrap(payload).putInt(offset,if(offset==4)99 else 0)
+            val bad=payload+hash(payload)
+            file.writeBytes(bad)
+            assertEquals(PreviewRegistrationRead.Unavailable,store.load(id.pairId))
+            assertFalse(store.save(current,PreviewRegistrationRead.Unavailable))
+            assertArrayEquals(bad,file.readBytes())
+        }
+    }
+
+    @Test fun utcWindowWorkerRecordsBlockedSkipNeverAttemptsAndDoesNotAutoMigrate(){
+        val f=Fixture();val c=config()
+        // Epoch day zero is Thursday; fallback 15 min, window 20-21 min.
+        val window=PreviewUtcWindow(1 shl 3,20,21)
+        val p=FolderPairPreviewSchedulePolicy(c.identity,c.direction,FolderPairRuleSettings.create(c.identity),
+            enabled=true,fallbackIntervalMs=900_000,utcWindow=window)
+        assertEquals(WorkRegistrationOutcome.REGISTERED,f.register(c,p))
+        val reg=f.reg(c)
+        assertEquals(WorkRegistrationOutcome.DENIED,f.register(c,FolderPairPreviewSchedulePolicy(c.identity,c.direction,
+            FolderPairRuleSettings.create(c.identity),enabled=true,fallbackIntervalMs=900_000)))
+        assertEquals(1,f.port.upserts)
+        val due=now+900_000
+        assertEquals(PreviewWorkResult(PreviewWorkStatus.CONSTRAINT_BLOCKED,ScheduleReason.TIME_WINDOW_BLOCKED),f.run(reg,c,due))
+        val blocked=(f.journal.load(p) as ScheduleLoad.Saved).state
+        assertEquals(ScheduleReason.TIME_WINDOW_BLOCKED,blocked.history.single().skipReason)
+        assertNull(blocked.lastAttemptAtMs);assertNull(blocked.active);assertNull(blocked.lastCompletedPreviewAtMs)
+        assertEquals(PreviewWorkResult(PreviewWorkStatus.CONSTRAINT_BLOCKED,ScheduleReason.TIME_WINDOW_BLOCKED),f.run(reg,c,due+1))
+        assertEquals(blocked,(f.journal.load(p) as ScheduleLoad.Saved).state)
+        val opening=20*60_000L
+        assertEquals(PreviewWorkResult(PreviewWorkStatus.ADMISSION_UNAVAILABLE,ScheduleReason.ADMISSION_UNAVAILABLE),f.run(reg,c,opening))
+        val after=(f.journal.load(p) as ScheduleLoad.Saved).state
+        assertEquals(listOf(ScheduleReason.TIME_WINDOW_BLOCKED,ScheduleReason.ADMISSION_UNAVAILABLE),after.history.map{it.skipReason})
+        assertNull(after.lastAttemptAtMs);assertNull(after.active);assertNull(after.lastCompletedPreviewAtMs)
     }
 
     @Test fun groupingNamesPersistExactlyWithoutImplicitMigrationOrScheduling(){
