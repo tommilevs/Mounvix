@@ -29,7 +29,13 @@ jobs:
         working-directory: scripts/r1-supervisor-fixture
         env:
           PYTHONDONTWRITEBYTECODE: '1'
-        run: python3 -m unittest -v test_fence.py test_supervisor.py
+        run: python3 -m unittest -v test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py
+
+      - name: Test inert guest provisioning and inventory
+        working-directory: scripts/r1-guest-provision-fixture
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: python3 -m unittest -v test_provision.py test_inventory.py
 
       - name: Test synthetic release reconciliation
         env:
