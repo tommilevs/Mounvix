@@ -129,3 +129,86 @@ synthetic, never collected from a real process or filesystem.
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_fence.py test_supervisor.py
 ```
+
+## Linux observation adapter (supplied bytes, not a host collector)
+
+`linux_observation.py` provides bounded struct/byte parsers to bridge a
+future independently fenced disposable Linux guest collector to the synthetic
+`Capture`/`Observation` model. It deliberately does not open `/proc`, device
+nodes, cgroups or any filesystem, call ioctl, create a VM/process, use a real
+network, signal or release anything.
+
+- `parse_mountinfo` enforces exact bounded mount records, escape decoding,
+  private propagation, independent mount/device identity, no duplicate IDs.
+  `volume_views` derives ordered exact volume identities from supplied
+  mountinfo, root/marker/node stat receipts, raw 128-byte ext4 primary
+  superblock at offset 1024 (magic and UUID), raw marker bytes, the
+  independently obtained BLKROGET result and the complete private block-node
+  inventory. It refuses RW mount/superblock/device, nested/alias mounts,
+  changed or duplicate raw paths/device identity, incorrect UUID mapping,
+  unknown inventory, non-RO raw node permissions or incorrect dedicated state
+  root ownership. A UUID mapping string of "" means independently verified
+  absent, not a failed read; if present its actual resolved stat must match
+  the exact node. No raw device path is ever accessed here.
+- `parse_proc_stat` reads field22 after the final comm delimiter, returns
+  `PidStamp(pid,start_ticks)`; `parse_status` returns the exact four UID/GID
+  values, groups, five capability masks and NNP. `Status.credentials()`
+  checks the existing nonroot/cap0 contract. Namespace links accept only
+  the exact mnt/net/pid/user inode shape; ID maps are bounded nonoverlapping
+  ranges. Relevant child/supervisor must use the initial full ID map and
+  same approved user/PID namespace. `parse_cgroup_procs`,
+  `parse_cgroup_events` (populated, frozen tuple), and
+  `parse_cgroup_membership` require exact v2 shapes. Frozen is not reaped.
+- `parse_fdinfo` checks unique required pos/flags/mnt_id/ino fields, and
+  `tcp_listeners` parses Linux amd64 little-endian TCP4/TCP6 listener rows;
+  `unix_socket_types` parses the Unix socket table for the exact expected
+  connected SOCK_SEQPACKET child inode. These do not replace the child wire's
+  actual peer UID/PID authentication.
+- `assemble_observation(capture, SnapshotBundle)` consumes independently
+  acquired before/after process inventory, PID stat/status/ns/user-map/
+  cgroup and per-FD target/info/stat receipts, retained mount/volume/raw
+  node inventory, exact cgroup2 domain stat/procs/events and known empty
+  child-cgroup tree, and TCP/Unix listener/socket tables. A complete guest
+  process inventory is required; all supplied PIDs and FD numbers agree
+  before/after. Only exact immutable supervisor root/marker/raw-node pin
+  handles supplied as `PinFD` can be excluded. FD metadata/aliases/owners
+  and expected physical endpoint are derived; missing or changed records
+  reject, and a known extra holder is presented to the existing fence to
+  deny use. Never substitute absent rows for failed reads. Actual no-
+  delegation/no-migration and exact device access policy, complete namespace
+  and device/FD scanning, tracked/reaped process evidence, and ownership of
+  the indicated mountinfo and socket tables are independent collector
+  prerequisites, not facts created by this parser. The root launcher's
+  disposable guest identity/nonce and outer watchdog remain separate.
+
+These parsers bound each file plus aggregate 256 processes, 256 FDs/process,
+4096 FDs total, 16 MiB aggregate process/FD bytes, 256 KiB mountinfo and
+512 socket table rows. Oversized, unknown, truncated, changing or incomplete
+snapshots fail closed. Complete scans may be infeasible within 250ms on an
+actual guest (transient PIDs/FDs, kernel threads or unreadable namespace
+links); this is a blocker for real authority, not a reason to silently omit
+processes or inflate a safe timing claim. Measure actual fresh collection
+latency under the existing fixed fence; a separately reviewed collector
+must prove any safe exclusions rather than assume them.
+
+`ContentReceipt` inputs are separately collected while the independently
+immutable RO fence remains held, not hashed during each lease RPC here:
+full exact device size/raw SHA-256, canonical complete tree content +
+metadata receipt SHA-256 (algorithm and scope must be defined and verified
+by actual collector). Capture baseline and post-reap comparison on the exact
+same retained presentations; timestamp a fresh proof only after its complete
+collection, never reuse stale identity observations because a digest took
+long. This module does not compute actual disk/tree hashes or change disks,
+does not establish trusted completeness, and cannot authorize physical
+release. On unknown or mismatch retain/quarantine the exact disposable VM
+and its disks for independent reconciliation; no automatic deletion.
+
+The existing synthetic serving callback currently requires a listening
+endpoint. Real Go graceful Shutdown closes the listener before drain ACK;
+explicit independently initiated draining observation (no new acquire/
+renew) is a separate lifecycle contract. Do not bypass the serving gate or
+claim a clean drain when listener disappeared unexpectedly.
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_linux_observation.py test_fence.py test_supervisor.py
+```
