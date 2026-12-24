@@ -339,3 +339,46 @@ external retained fencing/watchdog and per-task completeness remain mandatory.
 No actual guest collector test was performed, nor is D-state explicitly
 rejected by the stat parser. Multiple bounded reads may exceed the fixed
 250ms budget on actual guest; that is an honest HOLD, never a relaxed bound.
+
+### Historical digest eligibility (explicit held mode)
+
+The retained root supervisor must derive HeldGeneration from exact prior
+HeldBaseline (hold ID, Owner, ordered Volumes and ContentReceipt, original
+baseline start/completion times). HoldWitness is independently supplied
+current proof: exact generation, observed and valid-until timestamps within
+250ms, continuous hold since baseline start, explicit continuous exclusive
+RO / no writer / keeper current / watchdog current evidence. These are
+required assertions from a trusted external source, not generated from a
+PID listing, ACK, file path or boolean default. No actual producer exists
+in this fixture, and a sampled topology cannot prove continuity by itself.
+
+Configure SyntheticFence(fixture=True,capture=...,hold_generation=...)
+explicitly. Legacy synthetic mode is retained only for old unit fixtures;
+it is not a fallback for actual supervisor. ReceiptAdmission now requires
+a HoldWitness instead of a bare hold ID. collect_receipts returns immutable
+HistoricalContentProof with Capture, generation, original bounded slow
+start/end, ordered per-volume DigestVolumeWindow with original before/after
+HeldTopology (Observation + witness + checked timestamp) and exact digest.
+A historical mismatch is evidence, not acceptance. RuntimeProof.content and
+Observation.content are empty during this phase and its final topology
+samples. No relabeling historical content as current observation.
+
+After quiescence collect the four consecutive topology observations around
+the two slow digests without separately feeding them to the fence. Call
+admit_historical_content once with the proof and a fresh independent current
+HoldWitness. It checks exact same capture, baseline digest equality, all
+known members tracked/reaped, absence of FD/listener/lease ownership, strict
+consecutive sequence and original timestamps; old observations are consumed
+as history, never passed to the live freshness gate. Thereafter reconcile
+two subsequent content-empty topology observations within the existing
+250ms window, each with a fresh current same-generation HoldWitness.
+Missing/contradictory/expired current witness or replayed evidence
+quarantines the model; an expired first topology sample requires two new
+fresh samples. Topology alone without a digest yields HOLD. EligibilityReceipt retains
+historical proof and current witness separately, and expires with current
+proof. A stale historical proof cannot create current eligibility. The
+model's fence_held remains true in every state, and it has no release,
+unmount or destructive operation. Actual keeper/watchdog/continuous
+exclusive mount+block authority and baseline capture are still unproven;
+a real controller must explicitly supply the new mode and witness, not
+fabricate proof or bypass actual runtime gate.

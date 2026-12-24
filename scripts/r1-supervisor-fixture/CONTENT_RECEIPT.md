@@ -30,7 +30,7 @@ baseline admission implementation is still required. Never fabricate baseline
 hashes, a hold generation or an independent observation.
 
 Each slow window is bounded to 180 seconds, 1MiB raw reads at exact offsets,
-EOF at 1GiB; both complete SHA256s returned only after fresh, consecutive
+EOF at 1GiB; completed historical proof returned only after fresh, consecutive
 per-volume pre/post admissions, same externally retained hold generation,
 same independently reaped set and empty members/FDs/listener/lease. No
 full disk hash in the 250ms live observation. Gate samples cannot prove the
@@ -54,8 +54,9 @@ identity, complete directory enumeration and stat/xattr recheck. All
 unknowns fail closed. The separate 250ms live collector checks both markers mode0400, no LF, and
 pins the exact expected marker inode before opening content.
 
-Returned ContentReceipt values are historical content evidence only. They
-must be compared with independent baseline and supplied with subsequent
-fresh final topology observations to SyntheticFence. They never establish
-current freshness themselves, never clear sticky wire uncertainty, and never
-authorize unmount, release, write, redeploy or cleanup.
+Returned HistoricalContentProof retains the original timestamps and digest
+ContentReceipt values. Explicit held-mode SyntheticFence must compare with
+the exact independent baseline and consume proof separately before two new
+content-empty topology samples with current independent HoldWitness. No
+historical content may be relabeled as fresh, clear sticky wire uncertainty,
+or authorize unmount, release, write, redeploy or cleanup.

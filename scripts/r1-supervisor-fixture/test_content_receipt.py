@@ -7,6 +7,7 @@ from content_receipt import (DigestBudget, Entry, EntryPlan, VolumePlan, Receipt
                              ReceiptAdmission, collect_receipts, canonical_tree, RAW_SIZE,
                              hash_raw)
 from test_guest_observation_reader import SPEC as ORIGINAL_SPEC, proof, adapted
+from fence import HeldGeneration, HoldWitness, MAX_AGE_NS
 from guest_content_readonly import verify_entry_meta
 from linux_observation import StatMeta
 import stat
@@ -17,6 +18,7 @@ from test_guest_observation_reader import FakeReader
 ZERO = b"\0" * (1 << 20)
 def sha(data): return hashlib.sha256(data).hexdigest()
 NOW=100_000_000_000
+GEN=HeldGeneration("a"*64,SPEC.capture.owner,SPEC.capture.volumes,SPEC.capture.content,NOW-2000,NOW-1000)
 class Clock:
     def __init__(self): self.now=NOW
     def __call__(self): return self.now
@@ -92,11 +94,17 @@ class Tests(unittest.TestCase):
             seq+=1; c.now+=1
             q=proof(b,c.now)
             obs=SnapshotCollector(spec=SPEC,reader=FakeReader(b),clock=c).collect(seq,q)
-            return ReceiptAdmission(q,obs,"a"*64)
+            return ReceiptAdmission(q,obs,HoldWitness(GEN,c.now,c.now+MAX_AGE_NS,GEN.baseline_started_ns,True,True,True,True))
         # Pure final sample; fake raw reads are memory-only.
         reader=Reader(Raw())
         result=collect_receipts(p,reader,admitted,clock=c)
-        self.assertEqual(len(result),2)
+        self.assertEqual(len(result.receipts),2)
+        self.assertEqual(len(result.windows),2)
+        self.assertEqual(result.started_ns,NOW)
+        self.assertEqual(result.capture,SPEC.capture)
+        self.assertEqual(result.generation,GEN)
+        self.assertEqual(tuple(s.observation.sequence for w in result.windows for s in (w.before,w.after)),(1,2,3,4))
+        result=result.receipts
         self.assertEqual(reader.calls,2)
         self.assertEqual(result[0].size_bytes,RAW_SIZE)
         self.assertEqual(result[0].raw_sha256,result[1].raw_sha256)
@@ -104,5 +112,5 @@ class Tests(unittest.TestCase):
         seq=0
         def changed():
             a=admitted()
-            return replace(a,hold_id="b"*64) if seq>1 else a
+            return replace(a,witness=replace(a.witness,generation=replace(GEN,hold_id="b"*64))) if seq>1 else a
         with self.assertRaises(ValueError): collect_receipts(p,Reader(Raw()),changed,clock=c)

@@ -4,13 +4,15 @@ import hashlib
 import json
 import time
 
-from fence import ContentReceipt, Observation, Volume, VolumeView, process_set, require, number, MAX_AGE_NS
+from fence import (ContentReceipt, Observation, Volume, VolumeView, process_set, require, number,
+                   MAX_AGE_NS, MAX_DIGEST_NS, HeldGeneration, HoldWitness, HeldTopology,
+                   DigestVolumeWindow, HistoricalContentProof)
 from guest_observation_reader import GuestReadSpec, RuntimeProof, Budget
 from supervisor import HEX64
 
 RAW_SIZE = 1 << 30
 CHUNK = 1 << 20
-MAX_DURATION_NS = 180_000_000_000
+MAX_DURATION_NS = MAX_DIGEST_NS
 MAX_FILE = 1 << 20
 MARKER = ".mounvix-volume-id"
 
@@ -163,18 +165,20 @@ def hash_raw(reader,budget):
 class ReceiptAdmission:
     """Supplied independent retained-fence evidence, not minted by this module.
 
-    hold_id is external stable generation; this code cannot enforce continuous
-    host authority between samples. Full independent admission required.
+    Witness is independent stable-generation evidence; this code cannot enforce
+    continuous host authority between samples. Full independent admission required.
     """
     proof: RuntimeProof
     observation: Observation
-    hold_id: str
+    witness: HoldWitness
 
     def checked(self,spec,clock):
         require(type(self.proof) is RuntimeProof and type(self.observation) is Observation
-                and hex64(self.hold_id) and self.hold_id!="0"*64)
+                and type(self.witness) is HoldWitness and type(self.witness.generation) is HeldGeneration)
+        self.witness.generation.checked(spec.capture)
         self.proof.checked(spec,Budget(clock))
         now=clock()
+        HeldTopology(self.observation,self.witness,now).checked(spec.capture,self.witness.generation)
         o=self.observation
         require(type(now) is int and type(o.observed_ns) is int and 0<=now-o.observed_ns<=MAX_AGE_NS
                 and number(o.sequence,1,8192) and o.owner==spec.capture.owner
@@ -192,7 +196,7 @@ class ReceiptAdmission:
 
 
 def collect_receipts(plan,reader,fresh_admission,*,clock=time.monotonic_ns):
-    """Return digests only after every volume and fresh after-gate pass.
+    """Return timestamped historical digest proof after every complete gate.
 
     Final/quiescent only. Baseline capture before a child exists needs a
     separate independent admission contract. No automatic retry or release.
@@ -207,22 +211,31 @@ def collect_receipts(plan,reader,fresh_admission,*,clock=time.monotonic_ns):
         current=fresh_admission()
         require(type(current) is ReceiptAdmission)
         current.checked(plan.spec,clock)
-        budget.check()
+        sampled=HeldTopology(current.observation,current.witness,budget.check())
+        generation=current.witness.generation
+        sampled.checked(plan.spec.capture,generation)
         if last is not None:
-            require(current.hold_id==last.hold_id and current.observation.sequence>last.observation.sequence
-                    and current.observation.observed_ns>=last.observation.observed_ns
-                    and current.observation.tracked==last.observation.tracked
-                    and current.observation.reaped==last.observation.reaped)
-        last=current
-        return current
-    results=[]
+            require(generation==last.witness.generation
+                    and sampled.observation.sequence==last.observation.sequence+1
+                    and sampled.observation.observed_ns>last.observation.observed_ns
+                    and sampled.observation.observed_ns>=last.checked_ns
+                    and sampled.witness.observed_ns>last.witness.observed_ns
+                    and process_set(sampled.observation.tracked)==process_set(last.observation.tracked))
+        last=sampled
+        return current,sampled
+    windows=[]
     for volume in plan.volumes:
-        before=fresh()
+        before,before_topology=fresh()
         with reader.volume(volume,before,budget) as opened:
             opened.check()
             raw=hash_raw(opened,budget)
             tree=canonical_tree(volume,opened.tree(volume,budget))
             opened.check()
-        fresh()
-        results.append(ContentReceipt(volume.volume.device,RAW_SIZE,raw,tree).checked())
-    return tuple(results)
+        _,after_topology=fresh()
+        receipt=ContentReceipt(volume.volume.device,RAW_SIZE,raw,tree).checked()
+        windows.append(DigestVolumeWindow(before_topology,after_topology,receipt))
+    generation=windows[0].before.witness.generation
+    result=HistoricalContentProof(plan.spec.capture,generation,budget._start,budget.check(),tuple(windows))
+    # A mismatch is historical evidence, NEVER eligibility. The fence
+    # requires exact baseline receipt equality before consuming this proof.
+    return result.checked(plan.spec.capture,generation)

@@ -228,6 +228,8 @@ class EligibilityReceipt:
     observed_ns: int
     reaped: tuple
     final_content: tuple
+    historical: object | None = None
+    hold_witness: object | None = None
 
 
 def process_set(value):
@@ -239,12 +241,140 @@ def process_set(value):
     return frozenset(value)
 
 
+MAX_DIGEST_NS = 180_000_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class HeldGeneration:
+    """Identity of an independently continuously retained baseline fence."""
+    hold_id: str
+    owner: Owner
+    volumes: tuple
+    baseline_content: tuple
+    baseline_started_ns: int
+    baseline_completed_ns: int
+
+    def checked(self,capture):
+        require(type(capture) is Capture and capture.checked()==capture
+                and hex_value(self.hold_id,HEX64) and self.hold_id!="0"*64
+                and type(self.owner) is Owner and self.owner.checked()==capture.owner
+                and type(self.volumes) is tuple and all(type(v) is Volume for v in self.volumes)
+                and self.volumes==capture.volumes
+                and type(self.baseline_content) is tuple and all(type(r) is ContentReceipt for r in self.baseline_content)
+                and self.baseline_content==capture.content
+                and number(self.baseline_started_ns,0) and number(self.baseline_completed_ns,0)
+                and 0<self.baseline_completed_ns-self.baseline_started_ns<=MAX_DIGEST_NS)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class HoldWitness:
+    """Current independent external evidence, never manufactured by this model."""
+    generation: HeldGeneration
+    observed_ns: int
+    valid_until_ns: int
+    continuous_since_ns: int
+    exclusive_ro_retained: bool
+    no_writers: bool
+    keeper_current: bool
+    watchdog_current: bool
+
+    def checked(self,capture,generation,now):
+        require(type(self.generation) is HeldGeneration and self.generation.checked(capture)==generation
+                and number(now,0) and number(self.observed_ns,0) and number(self.valid_until_ns,0)
+                and generation.baseline_completed_ns<=self.observed_ns<=now<=self.valid_until_ns
+                and 0<=self.valid_until_ns-self.observed_ns<=MAX_AGE_NS
+                and type(self.continuous_since_ns) is int
+                and self.continuous_since_ns==generation.baseline_started_ns
+                and all(x is True for x in (self.exclusive_ro_retained,self.no_writers,
+                                              self.keeper_current,self.watchdog_current)))
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class HeldTopology:
+    """Original quiescent topology observation and witness at its actual check."""
+    observation: Observation
+    witness: HoldWitness
+    checked_ns: int
+
+    def checked(self,capture,generation):
+        require(type(self.witness) is HoldWitness and type(self.observation) is Observation
+                and number(self.checked_ns,0))
+        self.witness.checked(capture,generation,self.checked_ns)
+        o=self.observation
+        require(number(o.sequence,1,MAX_SAMPLES) and number(o.observed_ns,0)
+                and 0<=self.checked_ns-o.observed_ns<=MAX_AGE_NS
+                and type(o.owner) is Owner and o.owner.checked()==capture.owner
+                and o.complete is True and o.populated is False and o.nondelegated is True
+                and o.migration_blocked is True and o.device_acl_exact is True
+                and o.content==o.members==o.fd_holders==o.listener_owners==o.lease_owners==()
+                and o.leader_now is o.credentials is o.endpoint is o.lease_inode is None)
+        tracked=process_set(o.tracked)
+        require(tracked==process_set(o.reaped) and capture.leader in tracked
+                and capture.owner.supervisor.pid not in {p.pid for p in tracked}
+                and type(o.volumes) is tuple and len(o.volumes)==len(capture.volumes))
+        for view,volume in zip(o.volumes,capture.volumes):
+            require(type(view) is VolumeView and view.checked().volume==volume)
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class DigestVolumeWindow:
+    before: HeldTopology
+    after: HeldTopology
+    receipt: ContentReceipt
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalContentProof:
+    """Completed slow digests with original topology times, not current freshness."""
+    capture: Capture
+    generation: HeldGeneration
+    started_ns: int
+    completed_ns: int
+    windows: tuple
+
+    @property
+    def receipts(self):
+        return tuple(w.receipt for w in self.windows)
+
+    def checked(self,capture,generation):
+        require(type(self.capture) is Capture and self.capture.checked()==capture
+                and type(self.generation) is HeldGeneration and self.generation.checked(capture)==generation
+                and number(self.started_ns,0) and number(self.completed_ns,0)
+                and generation.baseline_completed_ns<=self.started_ns<=self.completed_ns
+                and self.completed_ns-self.started_ns<=MAX_DIGEST_NS
+                and type(self.windows) is tuple and len(self.windows)==len(capture.volumes))
+        last=None
+        for w,v,baseline in zip(self.windows,capture.volumes,capture.content):
+            require(type(w) is DigestVolumeWindow and type(w.receipt) is ContentReceipt
+                    and w.receipt.checked().device==v.device and w.receipt.size_bytes==baseline.size_bytes)
+            for s in (w.before,w.after):
+                require(type(s) is HeldTopology)
+                s.checked(capture,generation)
+                o=s.observation
+                require(self.started_ns<=o.observed_ns<=s.checked_ns<=self.completed_ns)
+                if last is not None:
+                    require(o.sequence==last.observation.sequence+1
+                            and o.observed_ns>last.observation.observed_ns
+                            and o.observed_ns>=last.checked_ns
+                            and s.witness.observed_ns>last.witness.observed_ns
+                            and process_set(o.tracked)==process_set(last.observation.tracked))
+                last=s
+        return self
+
+
 class SyntheticFence:
     """Observation-only fixture. No process action and no real release method."""
 
-    def __init__(self, *, fixture=False, capture, clock=time.monotonic_ns):
+    def __init__(self, *, fixture=False, capture, clock=time.monotonic_ns, hold_generation=None):
         require(fixture is True and type(capture) is Capture and callable(clock))
         self._capture = capture.checked()
+        require(hold_generation is None or (type(hold_generation) is HeldGeneration and hold_generation.checked(capture)))
+        self._hold_generation=hold_generation
+        self._hold_witness=None
+        self._historical=None
         self._clock = clock
         self._state = "serving"
         self._last_now = -1
@@ -280,7 +410,11 @@ class SyntheticFence:
         # An old immutable receipt retained elsewhere is not current authority.
         if self._receipt is not None:
             try:
-                if self._now() - self._receipt.observed_ns > MAX_AGE_NS:
+                now=self._now()
+                if self._hold_generation is not None:
+                    require(type(self._hold_witness) is HoldWitness)
+                    self._hold_witness.checked(self._capture,self._hold_generation,now)
+                if now - self._receipt.observed_ns > MAX_AGE_NS:
                     self._clear_final()
             except Exception:
                 self._quarantine()
@@ -301,6 +435,8 @@ class SyntheticFence:
 
     def _quarantine(self):
         self._clear_final()
+        self._historical=None
+        self._hold_witness=None
         self._state = "quarantined"
 
     def begin_reconcile(self):
@@ -452,27 +588,91 @@ class SyntheticFence:
             self._quarantine()
             return False
 
-    def reconcile(self, obs):
+    def _checked_hold(self,witness,now):
+        require(self._hold_generation is not None and type(witness) is HoldWitness)
+        witness.checked(self._capture,self._hold_generation,now)
+        require(self._hold_witness is None or witness.observed_ns>self._hold_witness.observed_ns)
+        return witness
+
+    def admit_historical_content(self,proof,current_witness):
+        """One completed slow digest, no rehash/relabel in a fresh sample."""
+        if self._hold_generation is None:
+            return False
+        if self._state!="reconciling" or self._historical is not None:
+            self._quarantine()
+            return False
+        try:
+            now=self._now()
+            current=self._checked_hold(current_witness,now)
+            require(type(proof) is HistoricalContentProof)
+            proof.checked(self._capture,self._hold_generation)
+            first,last=proof.windows[0].before,proof.windows[-1].after
+            require(proof.completed_ns<=current.observed_ns<=now
+                    and current.observed_ns>last.witness.observed_ns
+                    and proof.started_ns>=self._last_at
+                    and first.observation.sequence==self._last_seq+1
+                    and first.observation.observed_ns>self._last_at
+                    and proof.receipts==self._capture.content)
+            tracked=process_set(last.observation.tracked)
+            require(self._tracked<=tracked and self._reaped<=tracked)
+            current.checked(self._capture,self._hold_generation,self._now())
+            # Consume exact consecutive historical sequence without calling
+            # _common: old observations must NEVER acquire current timestamps.
+            self._tracked=self._reaped=tracked
+            self._last_seq=last.observation.sequence
+            self._last_at=last.observation.observed_ns
+            self._historical=proof
+            self._hold_witness=current
+            self._clear_final()
+            return True
+        except Exception:
+            self._quarantine()
+            return False
+
+    def reconcile(self, obs, *, witness=None):
         if self._state not in ("reconciling", "eligible-synthetic"):
             return None
         try:
+            if self._hold_generation is not None:
+                current=self._checked_hold(witness,self._now())
+                require(type(obs) is Observation and obs.content==())
+                if self._historical is not None:
+                    require(obs.observed_ns>self._historical.completed_ns
+                            and process_set(obs.tracked)==self._tracked)
+            else:
+                require(witness is None)
+                current=None
             members, reaped, fds, listeners, leases = self._common(obs)
+            if current is not None:
+                # The sample and independent hold proof must both still be
+                # current after validation. No stale proof may enter eligibility.
+                current.checked(self._capture,self._hold_generation,self._now())
+                self._hold_witness=current
             if members or fds or listeners or leases or obs.endpoint is not None or reaped != self._tracked:
-                require(obs.content == ())
+                require(obs.content == () and self._historical is None)
                 # Complete known-but-not-drained observation, not a fresh receipt.
                 self._clear_final()
                 return None
             require(obs.leader_now is None and obs.credentials is None and obs.populated is False)
-            require(len(obs.content) == len(self._capture.content))
-            for actual, expected in zip(obs.content, self._capture.content):
-                require(type(actual) is ContentReceipt and actual.checked() == expected)
+            if self._hold_generation is not None:
+                if self._historical is None:
+                    # Fresh topology alone cannot relabel absent historical content.
+                    self._clear_final()
+                    return None
+                final_content=self._historical.receipts
+            else:
+                require(len(obs.content) == len(self._capture.content))
+                for actual, expected in zip(obs.content, self._capture.content):
+                    require(type(actual) is ContentReceipt and actual.checked() == expected)
+                final_content=obs.content
             if self._first is None or obs.observed_ns - self._first[1] > MAX_AGE_NS:
                 self._first = (obs.sequence, obs.observed_ns)
                 self._receipt = None
                 self._state = "reconciling"
                 return None
             self._receipt = EligibilityReceipt(self._capture, self._first[0], obs.sequence, self._first[1],
-                                                obs.observed_ns, tuple(sorted(reaped)), obs.content)
+                                                obs.observed_ns, tuple(sorted(reaped)), final_content,
+                                                self._historical,current)
             self._state = "eligible-synthetic"
             return self.receipt
         except Exception:
