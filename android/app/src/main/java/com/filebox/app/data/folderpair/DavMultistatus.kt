@@ -34,8 +34,9 @@ internal fun parseDavMultistatus(
         for ((key, value) in features) factory.setFeature(key, value)
         val reader = factory.newSAXParser().xmlReader
         for ((key, value) in features) if (reader.getFeature(key) != value) throw DavUnavailable()
-        reader.setProperty(XMLConstants.ACCESS_EXTERNAL_DTD, "")
-        reader.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+        // Android SDK lacks the Java SE constant fields; preserve exact JAXP property URIs and fail closed.
+        reader.setProperty("http://javax.xml.XMLConstants/property/accessExternalDTD", "")
+        reader.setProperty("http://javax.xml.XMLConstants/property/accessExternalSchema", "")
         reader.entityResolver = object : EntityResolver2 {
             override fun getExternalSubset(name: String?, baseURI: String?): InputSource? =
                 throw SAXException("external XML forbidden")
