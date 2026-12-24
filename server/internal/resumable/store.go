@@ -827,6 +827,12 @@ func (s *Store) finishWithCompletion(ctx context.Context, owner, id string, acqu
 	if e = ctx.Err(); e != nil {
 		return st, e
 	}
+	// The durable intent's admission and sync can cross the transfer TTL.
+	// Keep an expired intent private; never attempt a new public link after
+	// the last expiry check fails. The check is not atomic with the syscall.
+	if !s.now().Before(st.Expires) {
+		return State{}, ErrExpired
+	}
 	if guarded, ok := s.root.(interface {
 		LinkVerified(string, string, *os.File) error
 	}); ok {
