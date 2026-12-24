@@ -108,6 +108,23 @@ class FakeReader:
 
 
 class GuestReaderTests(unittest.TestCase):
+    def test_exact_marker_pin_before_data_and_no_newline(self):
+        from guest_linux_readonly import check_marker_metadata, check_marker_bytes
+        import stat
+        b=adapted()
+        for v,s in zip(SPEC.capture.volumes,b.volumes):
+            root=replace(s.root,mode=stat.S_IFDIR|(0o700 if v is SPEC.capture.volumes[0] else 0o500))
+            marker=replace(s.marker,mode=stat.S_IFREG|0o400,uid=20001,gid=20001,nlink=1)
+            check_marker_metadata(SPEC,v,root,marker)
+            check_marker_bytes(v,v.marker.encode("ascii"))
+            for bad in (replace(marker,mode=stat.S_IFREG|0o600),replace(marker,inode=marker.inode+1),
+                        replace(marker,mode=stat.S_IFLNK|0o400),replace(marker,nlink=2),replace(marker,uid=0)):
+                with self.assertRaises(ValueError): check_marker_metadata(SPEC,v,root,bad)
+            with self.assertRaises(ValueError): check_marker_metadata(SPEC,v,replace(root,inode=root.inode+1),marker)
+            for raw in (v.marker.encode("ascii")+b"\n",b"x",b""):
+                with self.assertRaises(ValueError): check_marker_bytes(v,raw)
+
+
     def test_exact_capture_and_guest_gate_values(self):
         self.assertEqual(SPEC.checked(),SPEC)
         for bad in (replace(SPEC,nonce="0"*32),replace(SPEC,dmi_uuid="wrong"),

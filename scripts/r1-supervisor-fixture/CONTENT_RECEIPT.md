@@ -51,8 +51,8 @@ special inode, extra file, xattr/ACL or unreadable item. Directory root nlink
 O_RDONLY content FD, own kernel fd link, raw BLKROGET and BLKGETSIZE64,
 ext4 UUID, root/marker/device/inode/mount ID, nofollow ancestors, before/after
 identity, complete directory enumeration and stat/xattr recheck. All
-unknowns fail closed. The separate 250ms collector currently requires its
-marker-mode correction before this adapter can accept provisioned files.
+unknowns fail closed. The separate 250ms live collector checks both markers mode0400, no LF, and
+pins the exact expected marker inode before opening content.
 
 Returned ContentReceipt values are historical content evidence only. They
 must be compared with independent baseline and supplied with subsequent

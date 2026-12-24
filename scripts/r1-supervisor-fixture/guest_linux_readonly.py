@@ -17,7 +17,7 @@ from fence import require, number
 from guest_observation_reader import Budget, GuestReadSpec, RuntimeProof, CgroupRead, VolumeRead, SocketRead
 from linux_observation import (
     BlockNode, FDRecord, MAX_FDS, MAX_PROC, PinFD, ProcSnapshot, StatMeta, VolumeSnapshot,
-    MAX_MOUNTINFO, MAX_SMALL, parse_proc_stat, parse_ns_link, parse_mountinfo,
+    MAX_MOUNTINFO, MAX_SMALL, parse_proc_stat, parse_ns_link, parse_mountinfo, parse_fdinfo,
 )
 
 BLKROGET = 0x125e  # Linux block ioctl _IO(0x12,94), read-only query
@@ -112,6 +112,26 @@ def precheck_volume_mounts(spec,raw_mountinfo):
                 and b"ro" in exact[0].super_options and sum(m.device==volume.device for m in mounts)==1
                 and not any(m.point.startswith(volume.path+"/") for m in mounts)
                 and private_dev[0].device==volume.raw_node_fs)
+
+
+def check_marker_metadata(spec, volume, rootmeta, marker):
+    """Pure exact pin check; mandatory before opening marker bytes."""
+    require(type(spec) is GuestReadSpec and any(volume is v for v in spec.capture.volumes)
+            and type(rootmeta) is StatMeta and type(marker) is StatMeta)
+    rootmeta.checked()
+    marker.checked()
+    uid, gid = spec.capture.credentials.uid, spec.capture.credentials.gid
+    want_root = 0o700 if volume is spec.capture.volumes[0] else 0o500
+    require(stat.S_ISDIR(rootmeta.mode) and rootmeta.dev == volume.device
+            and rootmeta.inode == volume.root_inode and rootmeta.uid == uid and rootmeta.gid == gid
+            and stat.S_IMODE(rootmeta.mode) == want_root and stat.S_ISREG(marker.mode)
+            and marker.dev == volume.device and marker.inode == volume.marker_inode
+            and marker.inode != rootmeta.inode and marker.nlink == 1
+            and marker.uid == uid and marker.gid == gid and stat.S_IMODE(marker.mode) == 0o400)
+
+
+def check_marker_bytes(volume, raw):
+    require(type(raw) is bytes and raw == volume.marker.encode("ascii"))
 
 
 class LinuxGuestReader:
@@ -433,6 +453,43 @@ class LinuxGuestReader:
                 # arbitrary by-uuid string or open its contents.
                 return volume.raw_path,rawmeta
 
+    def _pinned_marker(self, root, rootmeta, volume, budget):
+        name=".mounvix-volume-id"
+        budget.check()
+        pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=root)
+        try:
+            meta=_meta(os.fstat(pin))
+            check_marker_metadata(self._spec,volume,rootmeta,meta)
+            require(self._lstat_at(root,name,budget)==meta and _meta(os.fstat(root))==rootmeta)
+            def check_mount(fd,inode):
+                with self._dir(("proc",str(os.getpid()),"fdinfo"),budget) as infos:
+                    info=parse_fdinfo(self._read_at(infos,str(fd),8192,budget)[0])
+                require(info.mount_id==volume.mount_id and info.inode==inode
+                        and (info.flags&os.O_ACCMODE)==os.O_RDONLY)
+            check_mount(root,rootmeta.inode)
+            check_mount(pin,meta.inode)
+            # Exact own still-pinned kernel descriptor only: never open a
+            # pathname for marker data before validating expected inode/type.
+            with self._dir(("proc",str(os.getpid()),"fd"),budget) as fds:
+                budget.check()
+                fd=os.open(str(pin),os.O_RDONLY|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fds)
+                try:
+                    require(_meta(os.fstat(fd))==meta)
+                    check_mount(fd,meta.inode)
+                    raw=os.read(fd,len(volume.marker)+1)
+                    budget.check()
+                    check_marker_bytes(volume,raw)
+                    require(os.read(fd,1)==b"")
+                    budget.check()
+                    require(_meta(os.fstat(fd))==meta and self._lstat_at(root,name,budget)==meta
+                            and _meta(os.fstat(root))==rootmeta)
+                    return raw,meta
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(pin)
+
+
     def volumes(self,budget):
         self._allowed(budget)
         # Prove exact immutable private block presentations before any raw
@@ -460,12 +517,7 @@ class LinuxGuestReader:
                 nodes.append(BlockNode(volume.raw_path,raw))
                 with self._dir(("run","mounvix-r1-lab",self._spec.nonce,label),budget) as root:
                     rootmeta=_meta(os.fstat(root))
-                    marker,markmeta=self._read_at(root,".mounvix-volume-id",65,budget)
-                    require(_meta(os.fstat(root))==rootmeta
-                            and rootmeta.uid==markmeta.uid==self._spec.capture.credentials.uid
-                            and rootmeta.gid==markmeta.gid==self._spec.capture.credentials.gid
-                            and stat.S_IMODE(rootmeta.mode)==(0o700 if label=="state" else 0o500)
-                            and stat.S_IMODE(markmeta.mode)==(0o600 if label=="state" else 0o400))
+                    marker,markmeta=self._pinned_marker(root,rootmeta,volume,budget)
                 mapping,mapping_meta=self._uuid_map(dev,volume,raw,budget)
                 result.append(VolumeSnapshot(volume.path,rootmeta,markmeta,marker,volume.raw_path,
                                              raw,data,b"1\n",mapping,mapping_meta))
