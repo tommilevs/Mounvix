@@ -15,4 +15,4 @@ trap 'rm -rf -- "$temp"' EXIT
 go test -race -c -o "$temp/app.test" ./internal/app
 sudo -n unshare --mount --propagation private -- env \
   MOUNVIX_MOUNT_FIXTURE=1 GITHUB_ACTIONS=true RUNNER_ENVIRONMENT=github-hosted \
-  "$temp/app.test" -test.v -test.run '^Test(GuardedRealMount(Lifecycle|DAVProof|Resumable|GuestDrop)|UploadAutomationHostedRealMount)$' -test.timeout=180s
+  "$temp/app.test" -test.v -test.run '^Test(GuardedRealMount(Lifecycle|DAVProof|Resumable|GuestDrop|Trash|VersionCopyPlan)|UploadAutomationHostedRealMount)$' -test.timeout=240s
