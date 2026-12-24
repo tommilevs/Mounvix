@@ -66,6 +66,7 @@ type restoreExecutor struct {
 	verify              func() error
 	claim               RestoreClaim
 	closed, uncertain   bool
+	httpBound           bool
 	closeErr            error
 }
 
