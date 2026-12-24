@@ -83,7 +83,7 @@ func TestHostIOAdminStats(t *testing.T) {
 		req.AddCookie(&http.Cookie{Name: cookieName, Value: tc.session})
 		w := httptest.NewRecorder()
 		a.ServeHTTP(w, req)
-		if w.Code != tc.want || strings.Contains(w.Body.String(), `id="host-io"`) != (tc.want == http.StatusOK) || strings.Contains(w.Body.String(), "ZgotmplZ") {
+		if w.Code != tc.want || strings.Contains(w.Body.String(), `id="host-io"`) != (tc.want == http.StatusOK) || strings.Contains(w.Body.String(), `id="host-rollups"`) != (tc.want == http.StatusOK) || strings.Contains(w.Body.String(), "ZgotmplZ") {
 			t.Fatalf("host io access/render: %d want %d", w.Code, tc.want)
 		}
 	}

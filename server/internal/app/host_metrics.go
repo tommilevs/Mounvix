@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ type hostMetricMinute struct {
 type hostMetrics struct {
 	mu      sync.Mutex
 	minutes [hostHistoryMinutes]hostMetricMinute
+	rollups hostRollups
 	io      hostIOHistory
 }
 
@@ -69,7 +71,10 @@ func (m *hostMetrics) record(at time.Time, s sysmetrics.Snapshot, err error) {
 }
 
 // The panel never samples procfs or waits for CPU calculation on a request.
-func (m *hostMetrics) run(ctx context.Context) {
+func (m *hostMetrics) run(ctx context.Context, dataDir string) {
+	path := filepath.Join(dataDir, "host-metrics-rollup.json")
+	m.rollups.load(path, time.Now())
+	defer func() { m.rollups.persist(path, time.Now(), true) }()
 	ticker := time.NewTicker(hostSampleInterval)
 	defer ticker.Stop()
 	for {
@@ -80,7 +85,12 @@ func (m *hostMetrics) run(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		m.record(time.Now(), s, err)
+		at := time.Now()
+		m.record(at, s, err)
+		if err == nil {
+			m.rollups.record(at, s)
+		}
+		m.rollups.persist(path, at, false)
 		if ctx.Err() != nil {
 			return
 		}
