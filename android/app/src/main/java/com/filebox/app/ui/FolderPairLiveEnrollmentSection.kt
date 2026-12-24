@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
     var status by remember { mutableStateOf<String?>(null) }
     var pickerProfileKey by remember { mutableStateOf<String?>(null) }
     var activeJob by remember { mutableStateOf<Job?>(null) }
+    var forgetConfirmation by remember(profileRevision) { mutableStateOf<LiveConfigRead.Saved?>(null) }
 
     fun hasPersistedRead(uri: Uri): Boolean = try {
         AndroidSafReadOnlyTree.create(context, uri) != null
@@ -135,7 +137,13 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
             style = MaterialTheme.typography.bodySmall)
         Text(if (profile == null) "Текущий профиль Mounvix не загружен." else "Настройки привязаны к текущему профилю Mounvix.",
             style = MaterialTheme.typography.bodySmall)
-        if (existing != null) Text("Конфигурация сохранена. Это не разрешение на подключение.")
+        if (existing != null) {
+            Text("Конфигурация сохранена. Это не разрешение на подключение.")
+            OutlinedButton(enabled = editable, modifier = Modifier.fillMaxWidth(),
+                onClick = { forgetConfirmation = existing }) {
+                Text("Забыть сохранённую пару (только настройки)")
+            }
+        }
         OutlinedButton(enabled = editable, modifier = Modifier.fillMaxWidth(), onClick = {
             pickerProfileKey = profile?.key
             picker.launch(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
@@ -228,6 +236,32 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
         }
         if (busy) Text("Локальная проверка…")
         status?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+
+    forgetConfirmation?.let { expected ->
+        AlertDialog(
+            onDismissRequest = { forgetConfirmation = null },
+            title = { Text("Забыть настройки этой пары?") },
+            text = { Text("Удаляются только сохранённые локальные настройки выбранной пары. Файлы, профиль сервера, разрешения на чтение и история не изменяются. Подключение не выполняется.") },
+            confirmButton = {
+                Button(enabled = editable && saved == expected, onClick = {
+                    val current = profile ?: return@Button
+                    forgetConfirmation = null
+                    launchAction {
+                        val ok = withContext(Dispatchers.IO) {
+                            facade.currentProfileIdentity() == current &&
+                                facade.forget(expected, explicitConfirmation = true)
+                        }
+                        reload()
+                        status = if (ok) "Настройки пары удалены. Файлы и разрешения не изменены."
+                            else "Настройки не удалены: проверьте текущий профиль и конфигурацию."
+                    }
+                }) { Text("Забыть настройки") }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = { forgetConfirmation = null }) { Text("Отмена") }
+            }
+        )
     }
 }
 

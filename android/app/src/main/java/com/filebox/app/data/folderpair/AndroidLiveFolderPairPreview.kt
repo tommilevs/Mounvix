@@ -51,6 +51,14 @@ internal class AndroidLiveFolderPairPreview(
         store.save(config, identityOf(profile), expected, replaceEnrollment)
     } catch (_: Exception) { false } }
 
+    /** Explicitly remove only this profile's saved local enrollment; no grant
+     * acquisition/release, endpoint access, history or scheduling changes.
+     */
+    fun forget(expected: LiveConfigRead, explicitConfirmation: Boolean): Boolean = try {
+        val profile = loadProfile()
+        profile != null && store.forget(identityOf(profile), expected, explicitConfirmation)
+    } catch (_: Exception) { false }
+
     /** Must be called off the UI thread after explicit current user request
      * AND trusted deployment/provisioning confirmation; no admission, no I/O
      * to remote endpoints. The strict signed verifier remains mandatory.

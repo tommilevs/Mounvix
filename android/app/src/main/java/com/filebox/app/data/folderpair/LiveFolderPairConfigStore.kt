@@ -54,6 +54,24 @@ internal class LiveFolderPairConfigStore(private val directory: File) {
         } catch (_: Exception) { false }
     }
 
+    /**
+     * Explicit opt-out for this exact saved enrollment only. No credential, SAF grant,
+     * history, scheduled work or user file is touched. Missing/unavailable/stale
+     * state is not permission to remove anything. A future old worker must see a
+     * missing config and fail closed; this does not register or cancel work.
+     */
+    fun forget(profile: LiveProfileIdentity, expected: LiveConfigRead,
+               explicitConfirmation: Boolean): Boolean = synchronized(lock) {
+        try {
+            val old = (expected as? LiveConfigRead.Saved)?.config ?: return false
+            if (!explicitConfirmation || !old.matchesProfile(profile) || read(profile.key) != expected)
+                return false
+            // read() has validated a regular, bounded private record for this profile.
+            Files.delete(file(profile.key).toPath())
+            read(profile.key) == LiveConfigRead.Missing
+        } catch (_: Exception) { false }
+    }
+
     private fun file(key: String) = File(directory, "live-" + key + ".cfg")
     private fun read(key: String): LiveConfigRead {
         if (!FolderPairDemoConfig.validProfileKey(key)) return LiveConfigRead.Unavailable
