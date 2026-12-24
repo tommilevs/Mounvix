@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -143,7 +144,27 @@ func TestGuardedRealMountVersionCopyPlan(t *testing.T) {
 	if replay, e := provider.Snapshot(ctx, q); e != nil || replay.ObjectID != snapshot.ObjectID || replay.SHA256 != digest {
 		t.Fatal("snapshot replay", e)
 	}
-	state, e := os.OpenRoot(t.TempDir())
+	stateDir := t.TempDir()
+	// testing.TempDir's child follows the process umask; the hosted index
+	// requires an EUID-owned private directory, not an ordinary 0755 temp.
+	before, e := os.Stat(stateDir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Chmod(stateDir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	stateInfo, e := os.Stat(stateDir)
+	if e != nil {
+		t.Fatal(e)
+	}
+	stateStat, ok := stateInfo.Sys().(*syscall.Stat_t)
+	if !ok || stateInfo.Mode().Perm() != 0700 || stateStat.Uid != uint32(os.Geteuid()) ||
+		volumeguard.SameFilesystem(stateInfo, sourceInfo) || volumeguard.SameFilesystem(stateInfo, blobInfo) {
+		t.Fatal("index fixture state not private and separate from both ext4 volumes")
+	}
+	t.Logf("index state fixture initial_mode=%04o private_mode=%04o uid=%d separate_source_storage=true", before.Mode().Perm(), stateInfo.Mode().Perm(), stateStat.Uid)
+	state, e := os.OpenRoot(stateDir)
 	if e != nil {
 		t.Fatal(e)
 	}
