@@ -58,14 +58,30 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_missing_text_serial_exact_cached_vpd_is_not_gate_success(self):
         for n in ("sda","sdb","sdc"):self.f.block[n].pop("device/serial")
-        r=self.hold()
+        facts=d.probe_metadata(self.e,self.f,self.t)
+        self.assertEqual(facts.root_device,(8,1))
+        self.assertEqual(self.t.primary_stage,"metadata_serials")
+        self.t.observed.update(owned_path_absent=True,glibc_compatible=True,native_tools_verified=6)
+        self.t.enter("diagnostic_complete")
+        r=d.parse_diagnostic(d._receipt(self.e,self.t),self.e)
         self.assertEqual(r["status"],"HOLD")
         self.assertIn(b'"stage":"metadata_serials"',r["observations"])
+        self.assertIn(b'"association":"cached_vpd_observation_only"',r["observations"])
+        self.assertIn(b'"observation_stage":"diagnostic_complete"',r["observations"])
         self.assertIn(b'"serial_missing_count":3',r["observations"])
         self.assertIn(b'"vpd_match_count":3',r["observations"])
         self.assertIn(b'"vpd_boot_exact":true',r["observations"])
         self.assertIn(b'"vpd_state_exact":true',r["observations"])
         self.assertIn(b'"vpd_content_exact":true',r["observations"])
+
+    def test_vpd_primary_hold_preserves_downstream_failure(self):
+        self.f.block["sda"].pop("device/serial")
+        self.f.block["sr0"]["ro"]="0\n"
+        r=self.hold()
+        self.assertIn(b'"stage":"metadata_serials"',r["observations"])
+        self.assertIn(b'"observation_stage":"metadata_optical"',r["observations"])
+        self.assertIn(b'"optical_ro":false',r["observations"])
+        self.assertIn(b'"observation_category":"refused"',r["observations"])
 
     def test_malformed_and_ambiguous_vpd(self):
         for bad in (b"",b"\x00\x80\x00\x08abc",b"\x00\x83\x00\x01a",b"\x01\x80\x00\x01a",b"\x00\x80\x00\x01\xff"):
@@ -92,8 +108,10 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_fake_live_early_hold_emits_no_success_or_raw_message(self):
         self.f.block["sda"].pop("device/serial")
+        self.f.vpd.pop("sda")
         emitted=[]
-        with patch.object(d,"DiagnosticReader",lambda:self.f),patch.object(d,"_emit",lambda line,code:emitted.append((line,code))):
+        with (patch.object(d,"DiagnosticReader",lambda:self.f),patch.object(d,"_emit",lambda line,code:emitted.append((line,code))),
+              patch.object(d.os,"geteuid",return_value=0),patch.object(d.os,"getegid",return_value=0)):
             self.assertEqual(d.run_live(self.e),78)
         self.assertEqual(len(emitted),1)
         self.assertEqual(emitted[0][1],78)
@@ -101,8 +119,28 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn(b"ordinary physical serial metadata refused",emitted[0][0])
         self.assertNotIn(b"/sys/",emitted[0][0])
 
+    def test_fake_live_nonroot_no_reader_or_marker(self):
+        with (patch.object(d.os,"geteuid",return_value=1000),patch.object(d.os,"getegid",return_value=1000),
+              patch.object(d,"DiagnosticReader",side_effect=AssertionError("reader forbidden")) as reader,
+              patch.object(d,"_emit",side_effect=AssertionError("serial forbidden")) as emit):
+            self.assertEqual(d.run_live(self.e),78)
+            reader.assert_not_called();emit.assert_not_called()
+
+    def test_address_change_clears_previous_observations(self):
+        d.probe_metadata(self.e,self.f,self.t)
+        self.f.ifaces=("eth0","lo")
+        try:d.probe_metadata(self.e,self.f,self.t)
+        except Refused as exc:
+            line=d._receipt(self.e,self.t,exc)
+            r=d.parse_diagnostic(line,self.e)
+            self.assertIn(b'"stage":"loader_boot"',r["observations"])
+            self.assertIn(b'"identity":"unavailable"',r["observations"])
+            self.assertTrue(all(v is None for v in self.t.observed.values()))
+        else:self.fail("expected boot/lo gate failure")
+
     def test_parser_refuses_workload_duplicate_and_invalid_shape(self):
         self.f.block["sda"].pop("device/serial")
+        self.f.vpd.pop("sda")
         try:d.probe_metadata(self.e,self.f,self.t)
         except Refused as exc:line=d._receipt(self.e,self.t,exc)
         with self.assertRaises(Refused):d.parse_diagnostic(line+line,self.e)

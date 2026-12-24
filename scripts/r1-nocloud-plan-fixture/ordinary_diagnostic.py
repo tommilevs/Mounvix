@@ -88,6 +88,7 @@ def category(exc):
 class Trace:
     def __init__(self):
         self.stage="loader_address";self.safe_address=False;self.boot_id=None
+        self.primary_stage=None;self.association="unavailable"
         self.observed={k:None for k in COUNT_KEYS+BOOL_KEYS+tuple(ENUM_KEYS)}
     def enter(self,stage):
         require(type(stage) is str and stage in STAGES,"unknown diagnostic stage")
@@ -145,11 +146,27 @@ class DiagnosticReader(OrdinaryMetadataReader):
         finally:
             if fd is not None:os.close(fd)
 
+def _read_vpd_associated_block(reader,name,serial_value):
+    # Diagnostic-only exact cached VPD association. Never call ordinary
+    # read_block with substituted text metadata; the original strict text gate
+    # remains failed and this association is not a storage authorization.
+    require(type(name) is str and re.fullmatch(r"sd[a-z]{1,3}",name) and inv.serial(serial_value),
+            "invalid cached VPD association")
+    target,parent,part=inv.route_target(name,reader.block_link(name))
+    require(parent is None and part is None and reader.block_field(name,"partition",optional=True) is None,
+            "unexpected VPD-associated partition")
+    dev=inv.device(reader.block_field(name,"dev"))
+    size=inv.decimal(reader.block_field(name,"size"),1,1<<55)*512
+    ro=inv.decimal(reader.block_field(name,"ro"),0,1)==1
+    holders=inv.names(reader.holders(name),inv.MAX_HOLDERS,inv.re.compile(r"[A-Za-z0-9_.-]{1,64}"))
+    return inv.Block(name,dev,None,None,size,ro,serial_value,holders,target)
+
 def _inspect(expected,reader,trace):
     """Same strict ordinary metadata predicates; stage and fixed counts only."""
     try:boot_id=_address(expected,reader,trace)
     except BaseException:
         for key in trace.observed:trace.observed[key]=None
+        trace.primary_stage=None;trace.association="unavailable"
         raise
     o=trace.observed
     for key in o:
@@ -193,22 +210,39 @@ def _inspect(expected,reader,trace):
     # fallback. Cached kernel VPD metadata is read only after exact guest and
     # strict known physical inventory count. Do not output actual other serials.
     vcounts={"vpd_match_count":0,"vpd_missing_count":0,"vpd_invalid_count":0,"vpd_other_count":0,"vpd_conflict_count":0}
-    vpd=[]
+    vpd=[];vpd_by_disk={}
     for n in physical:
         raw=reader.vpd_pg80(n) if n.startswith("sd") else None
         if raw is None:vcounts["vpd_missing_count"]+=1;continue
         try:value=parse_vpd_pg80(raw)
         except Refused:vcounts["vpd_invalid_count"]+=1;continue
         if n in text_serials and text_serials[n]!=value:vcounts["vpd_conflict_count"]+=1
-        if value in wanted:vcounts["vpd_match_count"]+=1;vpd.append(value)
+        if value in wanted:
+            vcounts["vpd_match_count"]+=1;vpd.append(value);vpd_by_disk[n]=value
         else:vcounts["vpd_other_count"]+=1
     o.update(vcounts)
     for role,short in (("boot","b"),("state","s"),("content","c")):
         o["vpd_"+role+"_exact"]=vpd.count("mvr1"+short+"-"+prefix)==1
     o["vpd_ambiguous"]=len(vpd)!=len(set(vpd)) or vcounts["vpd_conflict_count"]!=0
-    require(counts["serial_match_count"]==3,"ordinary physical serial metadata refused")
+    if counts["serial_match_count"]!=3:
+        # Keep primary ordinary HOLD. Only continue read-only metadata when
+        # exact three distinct cached VPD roles resolve all physical disks and
+        # any present text serial agrees; malformed/unknown/conflict refuses.
+        require(counts["serial_invalid_count"]==counts["serial_other_count"]==0 and
+                counts["serial_match_count"]+counts["serial_missing_count"]==3 and
+                vcounts["vpd_match_count"]==3 and not o["vpd_ambiguous"] and
+                set(vpd_by_disk)==set(physical) and set(vpd)==set(wanted),
+                "ordinary physical serial metadata refused")
+        trace.primary_stage="metadata_serials"
+        trace.association="cached_vpd_observation_only"
+    else:
+        require(not o["vpd_ambiguous"],"conflicting cached serial metadata")
+        require(trace.primary_stage is None,"text serial observation changed")
+        trace.association="text_serial"
     trace.enter("metadata_block_identity")
-    blocks=tuple(_read_optical(reader,n) if n.startswith("sr") else inv.read_block(reader,n)
+    blocks=tuple(_read_optical(reader,n) if n.startswith("sr") else
+                 (_read_vpd_associated_block(reader,n,vpd_by_disk[n]) if
+                  trace.association=="cached_vpd_observation_only" and n in vpd_by_disk else inv.read_block(reader,n))
                  for n in entries if not LOOP.fullmatch(n))
     require(len({b.device for b in blocks}|{d for _,d in loops})==len(blocks)+len(loops) and
             len({b.target for b in blocks})==len(blocks),"duplicate block identity")
@@ -276,16 +310,20 @@ def probe_metadata(expected,reader,trace):
 
 def _receipt(expected,trace,exc=None):
     if not trace.safe_address:return None
-    status="HOLD" if exc is not None else "DIAGNOSTIC_ONLY"
-    prefix=HOLD_PREFIX if exc is not None else DIAG_PREFIX
+    held=exc is not None or trace.primary_stage is not None
+    status="HOLD" if held else "DIAGNOSTIC_ONLY"
+    prefix=HOLD_PREFIX if held else DIAG_PREFIX
     require(exc is not None or (trace.stage=="diagnostic_complete" and trace.boot_id is not None),"diagnostic completion not proven")
-    fields={"version":1,"status":status,"exit_code":78 if exc is not None else 0,
+    fields={"version":1,"status":status,"exit_code":78 if held else 0,
             "expectation_sha256":expected.sha256,"nonce":expected.nonce,"dmi_uuid":expected.dmi_uuid,
             "instance_id":expected.instance_id,"prior_success_boot_id":expected.prior_success_boot_id,
             "prior_success_receipt_sha256":expected.prior_success_receipt_sha256,"failed_run_sha256":expected.failed_run_sha256,
             "failed_serial_sha256":expected.failed_serial_sha256,"failed_boot_id":expected.failed_boot_id,
             "host_attestation_sha256":expected.host_attestation_sha256,"identity":"verified" if trace.boot_id else "unavailable",
-            "observed_boot_id":trace.boot_id,"stage":trace.stage,"category":category(exc) if exc is not None else None,
+            "observed_boot_id":trace.boot_id,"stage":trace.primary_stage or trace.stage,
+            "category":"refused" if trace.primary_stage else (category(exc) if exc is not None else None),
+            "association":trace.association,"observation_stage":trace.stage if trace.primary_stage else None,
+            "observation_category":category(exc) if trace.primary_stage and exc is not None else None,
             "observed":trace.observed,"workload":"not_performed","authority":"unavailable"}
     checksum=hashlib.sha256(prefix+canonical(fields)).hexdigest()
     line=prefix+canonical(dict(fields,receipt_sha256=checksum))+b"\n"
@@ -306,7 +344,8 @@ def parse_diagnostic(capture,expected):
     except (UnicodeError,json.JSONDecodeError):raise Refused("invalid diagnostic JSON") from None
     keys={"version","status","exit_code","expectation_sha256","nonce","dmi_uuid","instance_id","prior_success_boot_id",
           "prior_success_receipt_sha256","failed_run_sha256","failed_serial_sha256","failed_boot_id","host_attestation_sha256",
-          "identity","observed_boot_id","stage","category","observed","workload","authority","receipt_sha256"}
+          "identity","observed_boot_id","stage","category","association","observation_stage","observation_category",
+          "observed","workload","authority","receipt_sha256"}
     require(type(f) is dict and set(f)==keys and type(f["version"]) is int and f["version"]==1 and
             f["expectation_sha256"]==expected.sha256 and f["workload"]=="not_performed" and f["authority"]=="unavailable" and
             all(f[k]==expected.fields()[k] for k in ("nonce","dmi_uuid","instance_id","prior_success_boot_id",
@@ -315,26 +354,44 @@ def parse_diagnostic(capture,expected):
     require((f["identity"]=="verified" and exact(f["observed_boot_id"],UUID) and
              f["observed_boot_id"] not in (expected.prior_success_boot_id,expected.failed_boot_id)) or
             (f["identity"]=="unavailable" and f["observed_boot_id"] is None),"diagnostic observed identity mismatch")
-    require(type(f["exit_code"]) is int and f["stage"] in DIAG_STAGES,"invalid diagnostic stage")
+    require(type(f["exit_code"]) is int and f["stage"] in DIAG_STAGES and
+            f["association"] in ("unavailable","text_serial","cached_vpd_observation_only"),"invalid diagnostic stage")
+    if f["association"]=="cached_vpd_observation_only":
+        require(f["status"]=="HOLD" and f["stage"]=="metadata_serials" and f["category"]=="refused" and
+                f["observation_stage"] in DIAG_STAGES and f["observation_category"] in (*CATEGORIES,None) and
+                (f["observation_category"] is not None or f["observation_stage"]=="diagnostic_complete"),
+                "invalid VPD observation-only HOLD")
+    else:
+        require(f["observation_stage"] is None and f["observation_category"] is None,"unexpected downstream observation")
     if prefix==HOLD_PREFIX:
         require(f["status"]=="HOLD" and f["exit_code"]==78 and f["category"] in CATEGORIES and
                 f["stage"]!="diagnostic_complete","invalid HOLD")
     else:
         require(f["status"]=="DIAGNOSTIC_ONLY" and f["exit_code"]==0 and f["category"] is None and
-                f["stage"]=="diagnostic_complete" and f["identity"]=="verified","invalid diagnostic completion")
+                f["stage"]=="diagnostic_complete" and f["identity"]=="verified" and
+                f["association"]=="text_serial","invalid diagnostic completion")
     o=f["observed"]
     require(type(o) is dict and set(o)==set(COUNT_KEYS+BOOL_KEYS+tuple(ENUM_KEYS)) and
             all(o[k] is None or integer(o[k],0,512 if k.endswith("mount_count") else 64) for k in COUNT_KEYS) and
             all(o[k] is None or type(o[k]) is bool for k in BOOL_KEYS) and
             all(o[k] is None or o[k] in ENUM_KEYS[k] for k in ENUM_KEYS),"invalid diagnostic observations")
     if f["identity"]=="unavailable":require(all(v is None for v in o.values()),"unverified diagnostic observations")
-    if prefix==DIAG_PREFIX:
-        require(all(o[k] is True for k in BOOL_KEYS if not k.startswith("vpd_")) and o["physical_count"]==3 and o["optical_count"]==1 and
-                o["unknown_count"]==0 and o["serial_match_count"]==3 and o["serial_missing_count"]==0 and
+    if prefix==DIAG_PREFIX or (f["association"]=="cached_vpd_observation_only" and
+                               f["observation_stage"]=="diagnostic_complete"):
+        via=f["association"]=="cached_vpd_observation_only"
+        require(all(o[k] is True for k in BOOL_KEYS if not k.startswith("vpd_")) and
+                o["physical_count"]==3 and o["optical_count"]==1 and o["unknown_count"]==0 and
+                integer(o["serial_match_count"],0,3) and integer(o["serial_missing_count"],0,3) and
+                o["serial_match_count"]+o["serial_missing_count"]==3 and
+                (o["serial_missing_count"]>0 if via else o["serial_match_count"]==3) and
                 o["serial_invalid_count"]==0 and o["serial_other_count"]==0 and
                 o["fixture_mount_count"]==o["optical_mount_count"]==o["loop_mount_count"]==0 and
                 o["native_tools_verified"]==6 and all(type(o[k]) is bool for k in BOOL_KEYS if k.startswith("vpd_")) and
+                o["vpd_ambiguous"] is False and all(integer(o[k],0,3) for k in
+                    ("vpd_match_count","vpd_missing_count","vpd_invalid_count","vpd_other_count","vpd_conflict_count")) and
                 sum(o[k] for k in ("vpd_match_count","vpd_missing_count","vpd_invalid_count","vpd_other_count"))==3 and
+                (not via or (o["vpd_match_count"]==3 and all(o[k] is True for k in
+                    ("vpd_boot_exact","vpd_state_exact","vpd_content_exact")))) and
                 o["optical_serial"] in ("observed_exact","unavailable") and
                 integer(o["partition_count"],0,12) and integer(o["loop_count"],0,12) and
                 o["block_count"]==4+o["partition_count"]+o["loop_count"]<=inv.MAX_BLOCKS,
@@ -349,8 +406,10 @@ def run_live(expected):
     """Future exact owned diagnostic guest only. Read-only metadata; tty receipt.
     No mkdir, chmod, artifact, mount, process launch, raw block or app path open.
     """
-    trace=Trace();reader=DiagnosticReader();pin=None;pins=None;failure=None
+    trace=Trace();reader=None;pin=None;pins=None;failure=None
     try:
+        require(os.geteuid()==0 and os.getegid()==0,"diagnostic root identity unavailable")
+        reader=DiagnosticReader()
         facts=probe_metadata(expected,reader,trace)
         pin=RootPin(expected);pin.facts=facts
         flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
@@ -390,7 +449,7 @@ def run_live(expected):
     line=_receipt(expected,trace,failure)
     if line is None:return 78
     parse_diagnostic(line,expected)
-    code=78 if failure is not None else 0
+    code=78 if failure is not None or trace.primary_stage is not None else 0
     _emit(line,code)
     return code  # fake emitter only; actual emitter exits after full write.
 
