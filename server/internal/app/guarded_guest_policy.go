@@ -97,16 +97,17 @@ func splitGuestPath(s string) []string {
 }
 
 // Bind stores only a digest of configured UUID/marker/mount point, selected
-// target and directory inode, not raw marker or mount details in guest state.
-// A previously unbound legacy grant or changed/replaced target is denied,
+// target, directory inode and generation, not raw marker or mount details in guest state.
+// All legacy inode-only/unbound grants and changed/replaced targets are denied,
 // including after restart. Normal reattachment of the identical volume and
 // inode is allowed for NEW requests; an in-flight remount is never accepted.
-func guestBinding(id volumeguard.Identity, t guestdrop.Target, inode uint64) string {
+func guestBinding(id volumeguard.Identity, t guestdrop.Target, stamp volumeguard.DirectoryStamp) string {
 	data, _ := json.Marshal(struct {
 		Identity                 volumeguard.Identity
 		Root, Directory, Creator string
-		Inode                    uint64
-	}{id, t.Root, t.Directory, t.Creator, inode})
+		Version                  string
+		Stamp                    volumeguard.DirectoryStamp
+	}{id, t.Root, t.Directory, t.Creator, "mounvix-guest-directory-generation-v2", stamp})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -121,7 +122,7 @@ func (p *guardedGuestPolicy) BindTarget(ctx context.Context, t guestdrop.Target)
 			return guestdrop.ErrUnavailable
 		}
 		defer dir.Close()
-		ino, e := pin.VerifyDirectoryRoot(t.Directory, dir)
+		ino, e := pin.VerifyDirectoryStamp(t.Directory, dir)
 		if e != nil {
 			return guestdrop.ErrUnavailable
 		}
@@ -141,7 +142,7 @@ func (p *guardedGuestPolicy) OpenDrop(ctx context.Context, t guestdrop.Target) (
 		if e != nil {
 			return guestdrop.ErrUnavailable
 		}
-		ino, e := pin.VerifyDirectoryRoot(t.Directory, d)
+		ino, e := pin.VerifyDirectoryStamp(t.Directory, d)
 		if e != nil || guestBinding(id, t, ino) != t.VolumeBinding {
 			d.Close()
 			return guestdrop.ErrUnavailable
@@ -163,7 +164,7 @@ func (p *guardedGuestPolicy) WithWriteGrant(ctx context.Context, t guestdrop.Tar
 	// mount ID and exact directory inode to the descriptor used for reservation,
 	// staging and final publication by Manager, never an ambient path fallback.
 	return p.withTarget(ctx, t, func(id volumeguard.Identity, pin *volumeguard.PinnedRoot) error {
-		ino, e := pin.VerifyDirectoryRoot(t.Directory, root)
+		ino, e := pin.VerifyDirectoryStamp(t.Directory, root)
 		if e != nil || guestBinding(id, t, ino) != t.VolumeBinding || ctx.Err() != nil {
 			return guestdrop.ErrUnavailable
 		}
@@ -186,7 +187,7 @@ func (p *guardedGuestPolicy) WithWriteGrant(ctx context.Context, t guestdrop.Tar
 			return guestdrop.ErrCommitUncertain
 		}
 		defer fresh.Close()
-		ino, e = fresh.VerifyDirectoryRoot(t.Directory, root)
+		ino, e = fresh.VerifyDirectoryStamp(t.Directory, root)
 		if e != nil || guestBinding(id, t, ino) != t.VolumeBinding {
 			return guestdrop.ErrCommitUncertain
 		}
