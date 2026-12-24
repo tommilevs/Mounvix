@@ -47,6 +47,8 @@ type ObjectStage interface {
 // provisioned bytes for this attempt; duplicate/committed versions are denied.
 // All methods under granted ctx must be prompt and never reenter route/queue.
 // Reader/Writer operations must respect ctx cancellation and use bounded IO.
+// A nil handle on failed Open/Begin guarantees no retained resource; otherwise
+// return the handle for cleanup. Commit error is treated as uncertain publication.
 type ObjectAuthority interface {
 	OpenInput(context.Context, ObjectGrant) (ObjectDescriptor, io.ReadCloser, error)
 	BeginResult(context.Context, ObjectGrant) (ObjectDescriptor, ObjectStage, error)
@@ -194,8 +196,49 @@ func (g *DedicatedWorkerRoute) serveObject(w http.ResponseWriter, r *http.Reques
 		}
 		return nil
 	}
+	// No dirty marker for a request without a valid lease. Fence BEFORE any
+	// object authority method can acquire private handles/reservations.
+	if check(nil) != nil {
+		deny()
+		return
+	}
+	marker, markErr := g.beginObjectFence()
+	if markErr != nil {
+		g.quarantineObject(nil)
+		denyWorker(w, r, ErrUnavailable)
+		return
+	}
 	var src io.ReadCloser
 	var stage ObjectStage
+	var uncertainPublication, finished bool
+	var finishErr error
+	finish := func() error {
+		if finished {
+			return finishErr
+		}
+		finished = true
+		// An attempted but unconfirmed commit may already have published.
+		// Preserve ALL unknown private state; never call destructive Abort.
+		if uncertainPublication {
+			g.quarantineObject(stage)
+			finishErr = ErrObjectCleanupUncertain
+			return finishErr
+		}
+		if src != nil && src.Close() != nil {
+			finishErr = ErrObjectCleanupUncertain
+		}
+		if stage != nil && stage.Abort() != nil {
+			finishErr = ErrObjectCleanupUncertain
+		}
+		if finishErr == nil {
+			finishErr = g.clearObjectFence(marker)
+		}
+		if finishErr != nil {
+			g.quarantineObject(stage)
+		}
+		return finishErr
+	}
+	defer finish()
 	e = check(func(a context.Context, j ObjectGrant) error {
 		if input {
 			d, src, e = g.objects.OpenInput(a, j)
@@ -207,12 +250,7 @@ func (g *DedicatedWorkerRoute) serveObject(w http.ResponseWriter, r *http.Reques
 		}
 		return nil
 	})
-	if src != nil {
-		defer src.Close()
-	}
-	if stage != nil {
-		defer stage.Abort()
-	}
+
 	if e != nil {
 		deny()
 		return
@@ -265,6 +303,9 @@ func (g *DedicatedWorkerRoute) serveObject(w http.ResponseWriter, r *http.Reques
 				if n, e := src.Read(extra[:]); n != 0 || e != io.EOF {
 					panic(http.ErrAbortHandler)
 				}
+				if finish() != nil {
+					panic(http.ErrAbortHandler)
+				}
 			}
 			if check(nil) != nil {
 				panic(http.ErrAbortHandler)
@@ -297,6 +338,9 @@ func (g *DedicatedWorkerRoute) serveObject(w http.ResponseWriter, r *http.Reques
 				panic(http.ErrAbortHandler)
 			}
 		}
+		if finish() != nil {
+			panic(http.ErrAbortHandler)
+		}
 		if check(nil) != nil {
 			panic(http.ErrAbortHandler)
 		}
@@ -307,8 +351,21 @@ func (g *DedicatedWorkerRoute) serveObject(w http.ResponseWriter, r *http.Reques
 		deny()
 		return
 	}
-	if check(func(a context.Context, j ObjectGrant) error { return stage.Commit(a, j, d) }) != nil {
-		deny()
+	attempted := false
+	if check(func(a context.Context, j ObjectGrant) error { attempted = true; return stage.Commit(a, j, d) }) != nil {
+		if attempted {
+			uncertainPublication = true
+			_ = finish()
+			denyWorker(w, r, ErrUnavailable)
+		} else {
+			deny()
+		}
+		return
+	}
+	// Commit returned success under current authority. Abort now only
+	// releases private staging; do not make a 201 visible before cleanup.
+	if finish() != nil {
+		denyWorker(w, r, ErrUnavailable)
 		return
 	}
 	w.WriteHeader(http.StatusCreated)

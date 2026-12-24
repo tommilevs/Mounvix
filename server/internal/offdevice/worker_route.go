@@ -83,6 +83,8 @@ type DedicatedWorkerRoute struct {
 	closing, closed, busy    bool
 	objectActive, cancelBusy bool
 	closeErr                 error
+	objectCleanupErr         error
+	uncertainObject          ObjectStage
 	lock                     *os.File
 	q                        *Queue
 	protocol                 http.Handler
@@ -133,6 +135,10 @@ func newDedicatedWorkerRoute(root *os.Root, o WorkerRouteOptions, authFactory fu
 	lock, err := lockWorkerRoute(root)
 	if err != nil {
 		return nil, err
+	}
+	if !workerObjectClean(root) {
+		_ = lock.Close()
+		return nil, ErrObjectCleanupUncertain
 	}
 	g := &DedicatedWorkerRoute{lock: lock, enrollment: e, policy: o.Policy, objects: o.Objects, limit: o.RequestsPerWindow, window: o.RateWindow, bodyTimeout: o.BodyTimeout}
 	q, err := Open(root, Options{Limits: o.Limits, Bindings: []Binding{{OwnerID: w.OwnerID, WorkerID: w.WorkerID, EndpointID: w.EndpointID, Capabilities: e.Capabilities}}, Now: o.Now, Authorize: g.authorize})
@@ -235,6 +241,9 @@ func (g *DedicatedWorkerRoute) Close() error {
 	}
 	if g.busy || g.cancelBusy {
 		return ErrBusy
+	}
+	if g.objectCleanupErr != nil {
+		return g.objectCleanupErr
 	}
 	g.closeErr = g.lock.Close()
 	g.closed = true
