@@ -25,6 +25,7 @@ func stringsRU() map[string]string {
 		"total_roots": "Папок", "total_sessions": "Активных сессий", "audit_events": "Событий аудита",
 		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
 		"host_rollup_title": "Долговременная история CPU и RAM", "host_rollup_note": "Среднее доступных минутных снимков за 15 минут (24 часа) и час (7 дней). Пропуски не заполняются нулём. Контрольная запись раз в 15 минут и при штатном завершении; при внезапном отключении последние снимки могут потеряться.", "host_rollup_day": "24 часа, интервалы 15 минут", "host_rollup_week": "7 дней, интервалы 1 час", "host_rollup_waiting": "Ожидаем запись истории", "host_rollup_saved": "История сохранена", "host_rollup_failed": "Не удалось записать историю", "host_rollup_blocked": "Существующий файл истории недоступен или повреждён; сохранён без изменений", "host_rollup_buckets": "Интервалов с данными", "host_rollup_samples": "Минутных снимков",
+		"host_capacity_title": "Ёмкость локальных дисков", "host_capacity_note": "Только локальные файловые системы, проверка монтирования в фоне. Не суммируется. Доступно — без зарезервированных блоков.", "host_capacity_mount": "Точка монтирования", "host_capacity_fs": "Файловая система", "host_capacity_total": "Всего, ГиБ", "host_capacity_used": "Занято, ГиБ", "host_capacity_free": "Свободно, ГиБ", "host_capacity_available": "Доступно, ГиБ",
 		"host_io_title": "Диски и сеть", "host_io_note": "Скорость по изменению счётчиков за фактический интервал между снимками. Без суммирования устройств и интерфейсов: логические и физические счётчики могут пересекаться. Пропуски и сбросы не считаются нулевой скоростью. История 60 минут, в памяти.", "host_io_disk": "Диски (МиБ/с)", "host_io_network": "Сеть (Мбит/с)", "host_io_read": "Чтение", "host_io_write": "Запись", "host_io_rx": "Приём", "host_io_tx": "Передача", "host_io_partial": "Часть счётчиков недоступна или ограничена", "host_io_peak": "Верхняя граница шкалы", "host_io_select": "Выбрать графики",
 		"host_title": "Ресурсы хоста", "host_cpu": "CPU, %", "host_memory": "RAM, %", "host_load": "Load average (1/5/15 мин)", "host_history": "CPU и RAM за последние 60 минут", "host_note": "Снимки /proc раз в минуту; CPU по интервалу 250 мс, пробелы — нет данных. Данные хоста, не только Mounvix; в контейнерах /proc может показывать весь хост. История сбрасывается при рестарте.", "host_waiting": "Ожидаем первый снимок", "host_stale": "Устаревший снимок", "host_unavailable": "Метрики недоступны", "host_available": "Снимок получен", "host_sample": "Время снимка",
 		"diag_title": "Диагностика HTTP", "diag_note": "Ограниченный журнал ошибок, медленных запросов и изменений; только обезличенные данные. История сбрасывается при рестарте.", "diag_level": "Уровень", "diag_subsystem": "Подсистема", "diag_id": "ID запроса", "diag_limit": "Лимит", "diag_all": "Все", "diag_export": "Экспорт JSON", "diag_retained": "В журнале", "diag_overwritten": "Перезаписано", "diag_method": "Метод", "diag_status": "Статус", "diag_duration": "Время, мс", "diag_inout": "Вход/выход, байт", "diag_code": "Код",
@@ -54,6 +55,7 @@ func stringsEN() map[string]string {
 		"total_sessions": "Active sessions", "audit_events": "Audit events",
 		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
 		"host_rollup_title": "Long-term CPU and RAM history", "host_rollup_note": "Averages of available minute samples in 15-minute (24 hours) and hourly (7 days) bins. Missing data is not zero. Checkpoint every 15 minutes and on graceful shutdown; abrupt shutdown can lose recent samples.", "host_rollup_day": "24 hours, 15-minute intervals", "host_rollup_week": "7 days, hourly intervals", "host_rollup_waiting": "Waiting for history checkpoint", "host_rollup_saved": "History saved", "host_rollup_failed": "Unable to write history", "host_rollup_blocked": "Existing history file unavailable or invalid; preserved unchanged", "host_rollup_buckets": "Intervals with data", "host_rollup_samples": "Minute samples",
+		"host_capacity_title": "Local filesystem capacity", "host_capacity_note": "Only verified local filesystems, sampled in the background. Never summed. Available excludes reserved blocks.", "host_capacity_mount": "Mount point", "host_capacity_fs": "Filesystem", "host_capacity_total": "Total, GiB", "host_capacity_used": "Used, GiB", "host_capacity_free": "Free, GiB", "host_capacity_available": "Available, GiB",
 		"host_io_title": "Disk and network", "host_io_note": "Rates use counter deltas over actual intervals. Devices and interfaces are never summed because physical and logical counters may overlap. Missing and reset counters are not real zero throughput. In-memory 60-minute history.", "host_io_disk": "Disks (MiB/s)", "host_io_network": "Network (Mbit/s)", "host_io_read": "Read", "host_io_write": "Write", "host_io_rx": "Receive", "host_io_tx": "Transmit", "host_io_partial": "Some counters are unavailable or limited", "host_io_peak": "Upper scale bound", "host_io_select": "Select charts",
 		"host_title": "Host resources", "host_cpu": "CPU, %", "host_memory": "RAM, %", "host_load": "Load average (1/5/15 min)", "host_history": "CPU and RAM over the last 60 minutes", "host_note": "Procfs snapshots each minute; CPU over a 250 ms sample, gaps indicate missing data. Host-wide, not Mounvix-only; containers may expose host procfs. History resets on restart.", "host_waiting": "Waiting for first sample", "host_stale": "Stale sample", "host_unavailable": "Metrics unavailable", "host_available": "Sample received", "host_sample": "Sample time",
 		"diag_title": "HTTP diagnostics", "diag_note": "Bounded log of errors, slow requests and mutations; no raw request data. History resets on restart.", "diag_level": "Level", "diag_subsystem": "Subsystem", "diag_id": "Request ID", "diag_limit": "Limit", "diag_all": "All", "diag_export": "Export JSON", "diag_retained": "Retained", "diag_overwritten": "Overwritten", "diag_method": "Method", "diag_status": "Status", "diag_duration": "Duration, ms", "diag_inout": "In/out bytes", "diag_code": "Code",
@@ -75,26 +77,27 @@ type permRoot struct {
 }
 
 type view struct {
-	CSRF        string
-	Title       string
-	User        *User
-	Cfg         Config
-	CfgPath     string
-	Version     string
-	Uptime      string
-	Roots       []permRoot
-	Users       []*User
-	Audit       []AuditEntry
-	RootsCount  int
-	UsersCount  int
-	Sessions    int
-	AuditCount  int
-	Telemetry   telemetryView
-	HostMetrics hostMetricView
-	HostIO hostIOView
-	HostRollups hostRollupView
-	Diagnostics diagnosticView
-	Lang        string
+	CSRF         string
+	Title        string
+	User         *User
+	Cfg          Config
+	CfgPath      string
+	Version      string
+	Uptime       string
+	Roots        []permRoot
+	Users        []*User
+	Audit        []AuditEntry
+	RootsCount   int
+	UsersCount   int
+	Sessions     int
+	AuditCount   int
+	Telemetry    telemetryView
+	HostMetrics  hostMetricView
+	HostIO       hostIOView
+	HostCapacity hostCapacityView
+	HostRollups  hostRollupView
+	Diagnostics  diagnosticView
+	Lang         string
 }
 
 func humanUptime(d time.Duration) string {
@@ -299,6 +302,7 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	v.HostMetrics = a.hostMetrics.snapshot(now)
 	v.HostRollups = a.hostMetrics.rollups.snapshot(now)
 	v.HostIO = a.hostMetrics.io.snapshot(now, r.URL.Query().Get("disk"), r.URL.Query().Get("network"))
+	v.HostCapacity = a.hostMetrics.capacity.snapshot(now)
 	w.Header().Set("Cache-Control", "no-store")
 	a.render(w, "stats.html", v)
 }
@@ -586,6 +590,13 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 {{range .HostIO.Network.Rows}}<tr><td>{{.Name}}</td><td>{{.In}}</td><td>{{.Out}}</td></tr>{{end}}</table></div>
 </div>
 </section>
+<section class="telemetry-panel" id="host-capacity">
+<h2>{{T "host_capacity_title"}}</h2>
+<p class="muted">{{T "host_capacity_note"}}</p>
+<p>{{T .HostCapacity.State}}{{if .HostCapacity.Partial}} · {{T "host_io_partial"}}{{end}} {{.HostCapacity.At}}</p>
+{{if .HostCapacity.Rows}}<div class="table-wrap"><table><tr><th>{{T "host_capacity_mount"}}</th><th>{{T "host_capacity_fs"}}</th><th>{{T "host_capacity_total"}}</th><th>{{T "host_capacity_used"}}</th><th>{{T "host_capacity_free"}}</th><th>{{T "host_capacity_available"}}</th></tr>
+{{range .HostCapacity.Rows}}<tr><td>{{.Mount}}</td><td>{{.FS}}</td><td>{{.Total}}</td><td>{{.Used}}</td><td>{{.Free}}</td><td>{{.Available}}</td></tr>{{end}}
+</table></div>{{end}}</section>
 <section class="telemetry-panel" id="http-telemetry">
 <h2>{{T "telemetry_title"}}</h2>
 <p class="muted">{{T "telemetry_note"}}</p>
