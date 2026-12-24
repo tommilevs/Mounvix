@@ -84,9 +84,10 @@ type persistedJobRecord struct {
 }
 
 type jobJournal struct {
-	Version   int                  `json:"version"`
-	LatestSeq uint64               `json:"latest_seq"`
-	Records   []persistedJobRecord `json:"records"`
+	Version       int                  `json:"version"`
+	LatestSeq     uint64               `json:"latest_seq"`
+	PrunedThrough uint64               `json:"pruned_through,omitempty"`
+	Records       []persistedJobRecord `json:"records"`
 }
 
 // JobPage is a cursor-based journal result.
@@ -100,9 +101,10 @@ type JobPage struct {
 
 // JobStore persists lifecycle transitions in DataDir/plugin-jobs.json.
 type JobStore struct {
-	mu      sync.Mutex
-	path    string
-	journal jobJournal
+	mu            sync.Mutex
+	path          string
+	journal       jobJournal
+	retainPending bool
 }
 
 // NewPausedJobStore returns an empty non-persisting journal without reading,
@@ -114,13 +116,25 @@ func NewPausedJobStore() *JobStore {
 
 // NewJobStore loads the journal and reconciles running work as interrupted.
 func NewJobStore(dataDir string) (*JobStore, error) {
+	return newJobStore(dataDir, false)
+}
+
+// NewJobStoreRetainingPending opts into retaining all nonterminal durable
+// records even when their age or unrelated terminal history grows. The
+// configured cap stays hard; an excessive pending journal fails closed.
+// Use this mode on every restart when an admission policy is enabled.
+func NewJobStoreRetainingPending(dataDir string) (*JobStore, error) {
+	return newJobStore(dataDir, true)
+}
+
+func newJobStore(dataDir string, retainPending bool) (*JobStore, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("data directory is required")
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create job data directory: %w", err)
 	}
-	s := &JobStore{path: filepath.Join(dataDir, "plugin-jobs.json"), journal: jobJournal{Version: 1, Records: []persistedJobRecord{}}}
+	s := &JobStore{retainPending: retainPending, path: filepath.Join(dataDir, "plugin-jobs.json"), journal: jobJournal{Version: 1, Records: []persistedJobRecord{}}}
 	b, err := os.ReadFile(s.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read job journal: %w", err)
@@ -267,6 +281,17 @@ func (s *JobStore) Enqueue(ctx context.Context, request JobRequest) (JobRecord, 
 			return JobRecord{}, ErrDuplicateScheduleSlot
 		}
 	}
+	if s.retainPending {
+		count := 0
+		for _, item := range s.journal.Records {
+			if !terminalJobStatus(item.Record.Status) {
+				count++
+			}
+		}
+		if count >= jobRetentionLimit {
+			return JobRecord{}, ErrJobQueueFull
+		}
+	}
 	var random [16]byte
 	if _, err := rand.Read(random[:]); err != nil {
 		return JobRecord{}, fmt.Errorf("generate run id: %w", err)
@@ -369,7 +394,14 @@ func (s *JobStore) ListAfter(ctx context.Context, afterSeq uint64, limit int) (J
 	if len(s.journal.Records) > 0 {
 		page.OldestSeq = s.journal.Records[0].Record.Seq
 	}
-	if page.OldestSeq > 0 && afterSeq+1 < page.OldestSeq {
+	if s.retainPending && afterSeq < s.journal.PrunedThrough {
+		page.Reset = true
+		if page.OldestSeq > 0 {
+			afterSeq = page.OldestSeq - 1
+		} else {
+			afterSeq = page.LatestSeq
+		}
+	} else if page.OldestSeq > 0 && afterSeq+1 < page.OldestSeq {
 		page.Reset = true
 		afterSeq = page.OldestSeq - 1
 	}
@@ -476,6 +508,9 @@ func (s *JobStore) trimLocked(now time.Time) error {
 	sort.Slice(s.journal.Records, func(i, j int) bool {
 		return s.journal.Records[i].Record.Seq < s.journal.Records[j].Record.Seq
 	})
+	if s.retainPending {
+		return s.trimRetainingPendingLocked(now)
+	}
 	kept := s.journal.Records[:0]
 	for _, item := range s.journal.Records {
 		if now.Sub(item.Record.CreatedAt) <= jobRetentionAge {
@@ -486,6 +521,53 @@ func (s *JobStore) trimLocked(now time.Time) error {
 	if len(s.journal.Records) > jobRetentionLimit {
 		s.journal.Records = append([]persistedJobRecord(nil), s.journal.Records[len(s.journal.Records)-jobRetentionLimit:]...)
 	}
+	return nil
+}
+
+// trimRetainingPendingLocked is opt-in. Preserve queued/running jobs, remove
+// only terminal history, and remember pruned sequence gaps for cursor reset.
+func (s *JobStore) trimRetainingPendingLocked(now time.Time) error {
+	pending := 0
+	for _, item := range s.journal.Records {
+		if !terminalJobStatus(item.Record.Status) {
+			pending++
+		}
+	}
+	if pending > jobRetentionLimit {
+		return ErrJobQueueFull
+	}
+	markPruned := func(seq uint64) {
+		if seq > s.journal.PrunedThrough {
+			s.journal.PrunedThrough = seq
+		}
+	}
+	kept := s.journal.Records[:0]
+	for _, item := range s.journal.Records {
+		// A job deferred for months still needs its terminal outcome retained
+		// after completion/cancellation. Older journal rows without a finish
+		// timestamp use the original creation time.
+		retentionAt := item.Record.FinishedAt
+		if retentionAt.IsZero() {
+			retentionAt = item.Record.CreatedAt
+		}
+		if terminalJobStatus(item.Record.Status) && now.Sub(retentionAt) > jobRetentionAge {
+			markPruned(item.Record.Seq)
+		} else {
+			kept = append(kept, item)
+		}
+	}
+	excess := len(kept) - jobRetentionLimit
+	result := kept[:0]
+	for _, item := range kept {
+		if excess > 0 && terminalJobStatus(item.Record.Status) {
+			markPruned(item.Record.Seq)
+			excess--
+			continue
+		}
+		result = append(result, item)
+	}
+	clear(s.journal.Records[len(result):])
+	s.journal.Records = result
 	return nil
 }
 func (s *JobStore) saveLocked() error {
@@ -556,20 +638,26 @@ type JobExecutor func(context.Context, JobRecord) (summary string, err error)
 
 // JobManager serializes plugin, rclone and package jobs through the shared process gate.
 type JobManager struct {
-	store     *JobStore
-	executors map[string]JobExecutor
-	queue     chan JobRecord
-	mu        sync.Mutex
-	started   bool
-	closed    bool
-	ctx       context.Context
-	cancel    context.CancelFunc
-	worker    sync.WaitGroup
-	active    map[string]context.CancelFunc
-	pending   map[string]struct{}
-	disabled  map[string]bool
-	onIntent  func(JobRecord) error
-	onOutcome func(JobRecord)
+	store                *JobStore
+	executors            map[string]JobExecutor
+	queue                chan JobRecord
+	mu                   sync.Mutex
+	started              bool
+	closed               bool
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	worker               sync.WaitGroup
+	active               map[string]context.CancelFunc
+	pending              map[string]struct{}
+	disabled             map[string]bool
+	onIntent             func(JobRecord) error
+	onOutcome            func(JobRecord)
+	admission            JobAdmissionHook
+	deferred             map[string]deferredJob
+	admissionWake        chan struct{}
+	admittingRunID       string
+	admittingCancel      context.CancelFunc
+	admissionShutdownErr error
 }
 
 // NewJobManager creates a bounded one-worker manager with kind-specific executors.
@@ -577,7 +665,7 @@ func NewJobManager(store *JobStore, plugin, rclone, packageJob JobExecutor) (*Jo
 	if store == nil {
 		return nil, errors.New("job store is required")
 	}
-	return &JobManager{store: store, executors: map[string]JobExecutor{"plugin": plugin, "rclone": rclone, "package": packageJob}, queue: make(chan JobRecord, jobQueueCapacity), active: map[string]context.CancelFunc{}, pending: map[string]struct{}{}, disabled: map[string]bool{}}, nil
+	return &JobManager{store: store, executors: map[string]JobExecutor{"plugin": plugin, "rclone": rclone, "package": packageJob}, queue: make(chan JobRecord, jobQueueCapacity), active: map[string]context.CancelFunc{}, pending: map[string]struct{}{}, disabled: map[string]bool{}, deferred: make(map[string]deferredJob), admissionWake: make(chan struct{}, 1)}, nil
 }
 
 // SetIntentRecorder registers a callback invoked before a queued job becomes executable.
@@ -620,9 +708,13 @@ func (m *JobManager) Start(ctx context.Context) error {
 	if m.closed {
 		return ErrJobStoreClosed
 	}
+	queued := m.store.queuedRecords()
+	if m.admission != nil && len(queued) > cap(m.queue) {
+		return ErrJobQueueFull
+	}
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.started = true
-	for _, r := range m.store.queuedRecords() {
+	for _, r := range queued {
 		if m.onIntent != nil {
 			if err := m.onIntent(r); err != nil {
 				if cancelErr := m.store.Cancel(context.Background(), r.RunID); cancelErr != nil {
@@ -639,7 +731,11 @@ func (m *JobManager) Start(ctx context.Context) error {
 		}
 	}
 	m.worker.Add(1)
-	go m.run()
+	if m.admission != nil {
+		go m.runAdmitted()
+	} else {
+		go m.run()
+	}
 	return nil
 }
 
@@ -696,7 +792,7 @@ func (m *JobManager) Enqueue(ctx context.Context, request JobRequest) (JobRecord
 			if _, ok := m.pending[existing.RunID]; ok || m.active[existing.RunID] != nil {
 				return existing, nil
 			}
-			if len(m.queue) >= cap(m.queue) {
+			if m.queueFullLocked() {
 				return JobRecord{}, ErrJobQueueFull
 			}
 			queued, ok := m.store.queueRecord(existing.RunID)
@@ -708,7 +804,7 @@ func (m *JobManager) Enqueue(ctx context.Context, request JobRequest) (JobRecord
 			return existing, nil
 		}
 	}
-	if len(m.queue) >= cap(m.queue) {
+	if m.queueFullLocked() {
 		return JobRecord{}, ErrJobQueueFull
 	}
 	r, err := m.store.Enqueue(ctx, request)
@@ -762,7 +858,27 @@ func (m *JobManager) run() {
 func (m *JobManager) execute(r JobRecord) {
 	ctx, cancel := context.WithCancel(m.ctx)
 	m.mu.Lock()
+	admitted := m.admission != nil
+	if admitted {
+		if _, ok := m.pending[r.RunID]; !ok {
+			m.mu.Unlock()
+			cancel()
+			return
+		}
+	}
 	if m.closed || (r.Kind == "plugin" && m.disabled[r.PluginID]) {
+		if admitted {
+			publish, err := m.cancelAdmissionPendingLocked(context.Background(), r.RunID)
+			if err != nil && !m.closed {
+				m.deferLocked(deferredJob{record: r}, maxAdmissionRetry)
+			}
+			m.mu.Unlock()
+			cancel()
+			if publish {
+				m.publishOutcome(r.RunID)
+			}
+			return
+		}
 		delete(m.pending, r.RunID)
 		m.mu.Unlock()
 		cancel()
@@ -775,7 +891,22 @@ func (m *JobManager) execute(r JobRecord) {
 	m.active[r.RunID] = cancel
 	m.mu.Unlock()
 	defer func() { cancel(); m.mu.Lock(); delete(m.active, r.RunID); m.mu.Unlock() }()
-	if err := m.store.MarkRunning(context.Background(), r.RunID); err != nil {
+	markCtx := context.Background()
+	if admitted {
+		markCtx = ctx
+	}
+	if err := m.store.MarkRunning(markCtx, r.RunID); err != nil {
+		if admitted && ctx.Err() != nil {
+			if cancelErr := m.store.Cancel(context.Background(), r.RunID); cancelErr == nil {
+				m.publishOutcome(r.RunID)
+			}
+		}
+		return
+	}
+	if admitted && ctx.Err() != nil {
+		if err := m.store.Cancel(context.Background(), r.RunID); err == nil {
+			m.publishOutcome(r.RunID)
+		}
 		return
 	}
 	runCtx, runCancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -850,7 +981,7 @@ func (m *JobManager) Cancel(ctx context.Context, runID string) error {
 			m.mu.Unlock()
 			return fmt.Errorf("cancel queued job: %w", err)
 		}
-		delete(m.pending, runID)
+		m.clearPendingAdmissionLocked(runID)
 		m.mu.Unlock()
 		m.publishOutcome(runID)
 		return nil
@@ -903,6 +1034,19 @@ func (m *JobManager) DisablePlugin(ctx context.Context, pluginID string) error {
 			cancel()
 			activeRuns = append(activeRuns, runID)
 		}
+	}
+	if m.admission != nil {
+		cancelled, result := m.disableAdmissionPendingLocked(ctx, pluginID)
+		m.mu.Unlock()
+		for _, id := range cancelled {
+			m.publishOutcome(id)
+		}
+		for _, id := range activeRuns {
+			if err := m.waitForCancellation(ctx, id); err != nil {
+				result = errors.Join(result, fmt.Errorf("wait for plugin job %s to stop: %w", id, err))
+			}
+		}
+		return result
 	}
 	queue := make([]JobRecord, 0, len(m.queue))
 	cancelled := make([]string, 0)
@@ -970,7 +1114,10 @@ func (m *JobManager) Close() error {
 	go func() { m.worker.Wait(); close(done) }()
 	select {
 	case <-done:
-		return nil
+		m.mu.Lock()
+		result := m.admissionShutdownErr
+		m.mu.Unlock()
+		return result
 	case <-time.After(processGracePeriod + time.Second):
 		return errors.New("job worker did not stop within the process shutdown window")
 	}
