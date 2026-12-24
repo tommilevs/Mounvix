@@ -153,4 +153,114 @@ class PrivatePinnedCacheStoreTest {
         assertArrayEquals(data,target.readBytes())
         assertTrue(Files.isSymbolicLink(link.toPath()))
     }
+    private fun injected(k:CacheContentKey,bytes:ByteArray=data,check:()->Boolean={true},
+                         onOpen:()->Unit={}):VerifiedCacheSource=object:VerifiedCacheSource{
+        override val key=k
+        override fun stillVerified()=check()
+        override fun open():java.io.InputStream{onOpen();return bytes.inputStream()}
+    }
+
+    /** Capability check on the actual disposable filesystem. Do not weaken
+     * production identity checks to accommodate providers with null fileKey. */
+    private fun supportsWriterIdentity():Boolean{
+        val dir=temp.newFolder().toPath()
+        val p=dir.resolve("probe")
+        val link=dir.resolve("probe-link")
+        Files.write(p,data)
+        fun identity(path:java.nio.file.Path)=Files.readAttributes(path,
+            java.nio.file.attribute.BasicFileAttributes::class.java,java.nio.file.LinkOption.NOFOLLOW_LINKS).fileKey()
+        return try{
+            val d=identity(dir)
+            val k=identity(p)
+            if(d==null||k==null){println("Pinned writer fixture: unsupported non-null NIO fileKey");false}
+            else {
+                Files.createLink(link,p)
+                val okay=identity(link)==k&&Files.isSameFile(p,link)
+                if(!okay)println("Pinned writer fixture: hard link identity unsupported")
+                okay
+            }
+        }catch(_:Exception){println("Pinned writer fixture: hard link unsupported");false}
+    }
+
+    @Test fun reservedCopyPublishesExactHashAndRestartReceipt(){
+        val dir=temp.newFolder();val s=PrivatePinnedCacheStore(dir);val k=key();val r=reserve(s,k)
+        val supported=supportsWriterIdentity()
+        val outcome=s.copyReserved(a,r.token,injected(k),1001)
+        if(!supported){
+            assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.UNAVAILABLE),outcome)
+            assertFalse(file(dir,k).exists())
+            assertEquals(listOf(r),profile(s).reservations)
+            assertTrue(profile(s).receipts.isEmpty())
+            return
+        }
+        assertTrue(outcome.toString(),outcome is CacheMutationResult.Committed)
+        assertArrayEquals(data,file(dir,k).readBytes())
+        assertFalse(file(dir,k).parentFile.resolve(k.blobId+".stage").exists())
+        val reopened=PrivatePinnedCacheStore(dir)
+        assertEquals(LocalBlobState.VERIFIED,reopened.lookup(a,k.owner,source(k)).local)
+        assertEquals(emptyList<CacheReservation>(),profile(reopened).reservations)
+        assertEquals(CacheMutationResult.NotFound,reopened.copyReserved(a,r.token,injected(k),1002))
+    }
+
+    @Test fun wrongOwnerVersionAndUnverifiedSourceNeverOpen(){
+        val dir=temp.newFolder();val s=PrivatePinnedCacheStore(dir);val k=key();val r=reserve(s,k)
+        var opens=0
+        assertEquals(CacheMutationResult.Denied,s.copyReserved(b,r.token,injected(k,onOpen={opens++}),1001))
+        assertEquals(CacheMutationResult.Denied,s.copyReserved(a,r.token,injected(key(bytes="else".toByteArray()),onOpen={opens++}),1001))
+        assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.DENIED),
+            s.copyReserved(a,r.token,injected(k,check={false},onOpen={opens++}),1001))
+        assertEquals(0,opens)
+        assertEquals(listOf(r),profile(s).reservations)
+        assertFalse(file(dir,k).exists())
+    }
+
+    @Test fun excessWrongHashAndCancellationPreserveChargedStage(){
+        assumeTrue("requires non-null file identity and hard-link support",supportsWriterIdentity())
+        for(bytes in listOf("oversized".toByteArray(),"evil".toByteArray(),"x".toByteArray())){
+            val dir=temp.newFolder();val s=PrivatePinnedCacheStore(dir,PinnedCacheLimits(4,1,4));val k=key();val r=reserve(s,k)
+            assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.CORRUPT),s.copyReserved(a,r.token,injected(k,bytes),1001))
+            val stage=file(dir,k).parentFile.resolve(k.blobId+".stage")
+            assertTrue(stage.exists());assertTrue(stage.length()<=4);assertFalse(file(dir,k).exists())
+            val reopened=PrivatePinnedCacheStore(dir,PinnedCacheLimits(4,1,4))
+            assertEquals(listOf(r),profile(reopened).reservations)
+            assertEquals(CacheMutationResult.Unavailable,reopened.abandon(a,r.token,1002))
+            assertEquals(CacheMutationResult.Unavailable,reopened.copyReserved(a,r.token,injected(k),1002))
+            assertTrue(stage.exists())
+        }
+        val dir=temp.newFolder();val s=PrivatePinnedCacheStore(dir);val k=key();val r=reserve(s,k)
+        var cancel=false
+        assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.CANCELLED),
+            s.copyReserved(a,r.token,injected(k,onOpen={cancel=true}),1001,InventoryCancellation{cancel}))
+        assertTrue(file(dir,k).parentFile.resolve(k.blobId+".stage").exists())
+        assertFalse(file(dir,k).exists())
+        assertEquals(listOf(r),profile(s).reservations)
+    }
+
+    @Test fun existingDestinationNeverOverwrittenAndChangedSourceNeverPublished(){
+        val dir=temp.newFolder();val s=PrivatePinnedCacheStore(dir);val k=key();val r=reserve(s,k)
+        val existing=writeFixture(dir,k,"evil".toByteArray())
+        var opens=0
+        assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.UNAVAILABLE),
+            s.copyReserved(a,r.token,injected(k,onOpen={opens++}),1001))
+        assertEquals(0,opens);assertArrayEquals("evil".toByteArray(),existing.readBytes())
+        assumeTrue("requires non-null file identity and hard-link support",supportsWriterIdentity())
+        val d=temp.newFolder();val other=PrivatePinnedCacheStore(d);val q=reserve(other,k)
+        var valid=true
+        assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.UNAVAILABLE),
+            other.copyReserved(a,q.token,injected(k,check={valid},onOpen={valid=false}),1001))
+        assertFalse(file(d,k).exists())
+        assertTrue(file(d,k).parentFile.resolve(k.blobId+".stage").exists())
+        assertEquals(listOf(q),profile(other).reservations)
+    }
+
+    @Test fun racingDestinationIsNotReplacedByAtomicLink(){
+        assumeTrue("requires non-null file identity and hard-link support",supportsWriterIdentity())
+        val dir=temp.newFolder();val store=PrivatePinnedCacheStore(dir);val k=key();val r=reserve(store,k)
+        val intruder="evil".toByteArray()
+        val outcome=store.copyReserved(a,r.token,injected(k,onOpen={writeFixture(dir,k,intruder)}),1001)
+        assertEquals(CacheMutationResult.LocalFailure(LocalBlobState.UNAVAILABLE),outcome)
+        assertArrayEquals(intruder,file(dir,k).readBytes())
+        assertArrayEquals(data,file(dir,k).parentFile.resolve(k.blobId+".stage").readBytes())
+        assertEquals(listOf(r),profile(store).reservations)
+    }
 }

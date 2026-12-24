@@ -60,6 +60,30 @@ internal class PrivatePinnedCacheStore(private val privateRoot:File,
         }
     }
 
+    /** Copy one precharged reservation from an injected verified source only.
+     * Atomic no-overwrite publication and independent rehash precede receipt.
+     * Any uncertain stage remains, preventing further automatic admission. */
+    fun copyReserved(profileKey:String,token:String,source:VerifiedCacheSource,nowMs:Long,
+                     cancellation:InventoryCancellation=InventoryCancellation.NONE):CacheMutationResult{
+        if(!owns(profileKey,source.key.owner))return CacheMutationResult.Denied
+        return transaction(nowMs){state->
+            val reservation=state.reservations.find{it.key.owner.profileKey==profileKey&&it.token==token}
+                ?:return@transaction no(CacheMutationResult.NotFound)
+            if(reservation.key!=source.key)return@transaction no(CacheMutationResult.Denied)
+            if(!blobs.audit(layout(state)))return@transaction no(CacheMutationResult.Unavailable)
+            val copy=blobs.stageVerified(reservation.key,source,cancellation)
+            if(copy!=LocalBlobState.VERIFIED)return@transaction no(CacheMutationResult.LocalFailure(copy))
+            if(!blobs.audit(layout(state)))return@transaction no(CacheMutationResult.Unavailable)
+            val verification=blobs.verify(reservation.key,cancellation)
+            if(verification.state!=LocalBlobState.VERIFIED)return@transaction no(CacheMutationResult.LocalFailure(verification.state))
+            if(cancellation.isCancelled()||!source.stillVerified())return@transaction no(CacheMutationResult.Unavailable)
+            val receipt=VerifiedCacheReceipt(reservation.key,reservation.pinned,nowMs,
+                verification.digest?:return@transaction no(CacheMutationResult.Unavailable),
+                verification.bytes?:return@transaction no(CacheMutationResult.Unavailable))
+            yes(state.copy(reservations=state.reservations-reservation,receipts=state.receipts+receipt),CacheMutationResult.Committed(receipt))
+        }
+    }
+
     /** Only an already-existing exact verified private blob can become a
      * receipt. No caller-supplied "verified" flag/hash bypasses local hashing.
      */
@@ -88,6 +112,7 @@ internal class PrivatePinnedCacheStore(private val privateRoot:File,
         return transaction(nowMs){state->
             val reservation=state.reservations.find{it.key.owner.profileKey==profileKey&&it.token==token}
                 ?:return@transaction no(CacheMutationResult.NotFound)
+            if(blobs.hasPendingStage(reservation.key))return@transaction no(CacheMutationResult.Unavailable)
             val blob=blobs.verify(reservation.key)
             if(blob.state!=LocalBlobState.MISSING)return@transaction no(CacheMutationResult.LocalFailure(blob.state))
             yes(state.copy(reservations=state.reservations-reservation),CacheMutationResult.Released)

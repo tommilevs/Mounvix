@@ -77,6 +77,85 @@ internal class PrivatePinnedCacheBlobs(private val privateRoot:File,private val 
         }catch(_:Exception){result(LocalBlobState.UNAVAILABLE)}
     }
 
+    /** A stage is never interpreted as an absent reservation. Audit rejects
+     * all leftover stage entries; explicit recovery is not yet implemented. */
+    fun hasPendingStage(key:CacheContentKey):Boolean=try{
+        attrs(blobs.resolve(key.owner.profileKey).resolve(key.blobId+".stage"))!=null
+    }catch(_:Exception){true}
+
+    /** Exclusively stage in the exact private owner directory, then publish
+     * through atomic hard-link creation (not ATOMIC_MOVE, which may replace).
+     * Unsupported hard links fail closed. Only the successful stage alias is
+     * unlinked; failed/cancelled/uncertain content remains charged and intact.
+     * The caller holds the store transaction lock for the entire operation.
+     * Source implementations must provide bounded/cancellable reads; no
+     * source transport or OS descriptor immutability is claimed here.
+     */
+    fun stageVerified(key:CacheContentKey,source:VerifiedCacheSource,
+                      cancellation:InventoryCancellation):LocalBlobState{
+        fun cancelled()=cancellation.isCancelled()||Thread.currentThread().isInterrupted
+        if(cancelled())return LocalBlobState.CANCELLED
+        if(source.key!=key||key.version.sizeBytes>limits.maxBlobBytes)return LocalBlobState.DENIED
+        return try{
+            if(!source.stillVerified())return LocalBlobState.DENIED
+            val base=attrs(root)
+            if(!directory(base))return LocalBlobState.UNAVAILABLE
+            fun ensure(path:Path):BasicFileAttributes? {
+                if(attrs(path)==null)Files.createDirectory(path)
+                return attrs(path)?.takeIf{directory(it)&&it.fileKey()!=null}
+            }
+            val b=ensure(blobs)?:return LocalBlobState.UNAVAILABLE
+            val profile=blobs.resolve(key.owner.profileKey)
+            val p=ensure(profile)?:return LocalBlobState.UNAVAILABLE
+            if(base!!.fileKey()==null)return LocalBlobState.UNAVAILABLE
+            fun stable()=sameIdentity(base,attrs(root))&&sameIdentity(b,attrs(blobs))&&sameIdentity(p,attrs(profile))
+            val final=profile.resolve(key.blobId+".blob")
+            val stage=profile.resolve(key.blobId+".stage")
+            if(!stable()||attrs(stage)!=null||attrs(final)!=null)return LocalBlobState.UNAVAILABLE
+            val md=MessageDigest.getInstance("SHA-256")
+            var count=0L
+            FileChannel.open(stage,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS).use{out->
+                source.open().use{input->
+                    val buffer=ByteArray(64*1024)
+                    while(true){
+                        if(cancelled())return LocalBlobState.CANCELLED
+                        val left=key.version.sizeBytes-count
+                        val n=input.read(buffer,0,minOf(buffer.size.toLong(),left+1).toInt())
+                        if(n<0)break
+                        if(n==0||n>buffer.size||n.toLong()>left)return LocalBlobState.CORRUPT
+                        md.update(buffer,0,n)
+                        val bytes=ByteBuffer.wrap(buffer,0,n)
+                        while(bytes.hasRemaining()){
+                            if(cancelled())return LocalBlobState.CANCELLED
+                            if(out.write(bytes)<=0)return LocalBlobState.UNAVAILABLE
+                        }
+                        count+=n
+                    }
+                }
+                out.force(true)
+            }
+            val digest=md.digest().joinToString(""){"%02x".format(it.toInt()and 255)}
+            if(count!=key.version.sizeBytes||digest!=key.expectedSha256)return LocalBlobState.CORRUPT
+            if(cancelled())return LocalBlobState.CANCELLED
+            if(!source.stillVerified()||!stable())return LocalBlobState.UNAVAILABLE
+            val before=attrs(stage)?:return LocalBlobState.UNAVAILABLE
+            if(!before.isRegularFile||before.isSymbolicLink||before.fileKey()==null||before.size()!=count)
+                return LocalBlobState.UNAVAILABLE
+            // createLink atomically fails if final already exists, including symlinks.
+            Files.createLink(final,stage)
+            if(!stable()||!sameFile(before,attrs(stage))||!sameFile(before,attrs(final)))
+                return LocalBlobState.UNAVAILABLE
+            val verified=verify(key,cancellation)
+            if(verified.state!=LocalBlobState.VERIFIED)return verified.state
+            if(cancelled())return LocalBlobState.CANCELLED
+            if(!stable()||!sameFile(before,attrs(stage))||!sameFile(before,attrs(final))||!source.stillVerified())
+                return LocalBlobState.UNAVAILABLE
+            Files.delete(stage) // only the proven alias, published bytes remain
+            runCatching{FileChannel.open(profile,StandardOpenOption.READ).use{it.force(true)}}
+            verify(key,cancellation).state
+        }catch(_:Exception){LocalBlobState.UNAVAILABLE}
+    }
+
     /** Physical admission audit over bounded private layout. Unknown blobs,
      * symlinks, oversized partials, too many directories/files or audit errors
      * block new reservations/commits. A reservation charges its expected bytes
