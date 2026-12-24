@@ -1,0 +1,348 @@
+package app
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+)
+
+// This test is intentionally opt-in and must only be executed by the
+// GitHub-hosted CI script in a private mount namespace. Ordinary go test,
+// WSL, shared hosts and self-hosted runners never run privileged commands.
+func requireHostedMountFixture(t *testing.T) {
+	t.Helper()
+	if os.Getenv("MOUNVIX_MOUNT_FIXTURE") != "1" {
+		t.Skip("disposable block mount fixture is opt-in in hosted CI")
+	}
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || os.Geteuid() != 0 {
+		t.Fatal("mount fixture requires a disposable GitHub-hosted runner")
+	}
+	self, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	init, err := os.Readlink("/proc/1/ns/mnt")
+	if err != nil || self == init {
+		t.Fatal("mount fixture requires a distinct private mount namespace")
+	}
+	// Fail before allocating anything if the namespace is still shared.
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 10 {
+			continue
+		}
+		for _, field := range fields[6:] {
+			if field == "-" {
+				break
+			}
+			if strings.HasPrefix(field, "shared:") {
+				t.Fatal("mount fixture namespace contains shared mounts")
+			}
+		}
+	}
+}
+
+func mountFixtureCmd(args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	b, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w: %s", args[0], err, b)
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+func mustMountFixtureCmd(t *testing.T, args ...string) string {
+	t.Helper()
+	s, err := mountFixtureCmd(args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func mountFixtureUUID(t *testing.T) string {
+	t.Helper()
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		t.Fatal(err)
+	}
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:])
+}
+
+var fixtureLoopName = regexp.MustCompile("^/dev/loop[0-9]+$")
+
+// mkfs is only ever applied to a newly-created regular temporary file.
+// losetup selects its own unused loop device; the exact backing image must
+// match at detachment. Never accepts arbitrary devices from env or config.
+func newMountFixtureLoop(t *testing.T, uuid string) string {
+	t.Helper()
+	image := filepath.Join(t.TempDir(), "disposable.ext4")
+	f, err := os.OpenFile(image, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.Truncate(32 << 20); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Lstat(image)
+	if err != nil || !st.Mode().IsRegular() {
+		t.Fatal("fixture image is not a regular file")
+	}
+	mustMountFixtureCmd(t, "mkfs.ext4", "-F", "-q", "-U", uuid, image)
+	loop := mustMountFixtureCmd(t, "losetup", "--find", "--show", "--nooverlap", image)
+	if !fixtureLoopName.MatchString(loop) {
+		t.Fatalf("unexpected allocated loop device: %q", loop)
+	}
+	t.Cleanup(func() {
+		current, err := mountFixtureCmd("losetup", "-j", image)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if current == "" {
+			return // already detached
+		}
+		if !strings.HasPrefix(current, loop+": ") || strings.Contains(current, "\n") {
+			t.Error("refusing to detach an unexpected loop association")
+			return
+		}
+		if _, err = mountFixtureCmd("losetup", "-d", loop); err != nil {
+			t.Error(err)
+		}
+	})
+	current := mustMountFixtureCmd(t, "losetup", "-j", image)
+	if !strings.HasPrefix(current, loop+": ") || strings.Contains(current, "\n") {
+		t.Fatal("allocated loop backing image mismatch")
+	}
+	return loop
+}
+
+// Return an explicit unmount function for this test-owned target only.
+// Cleanup is registered after all loop attachments, hence runs before their
+// detachment. A lazy detach is used only for the in-flight pinning test.
+func mountFixture(t *testing.T, args []string, target string) func(bool) {
+	t.Helper()
+	mustMountFixtureCmd(t, append(append([]string{"mount", "--no-mtab"}, args...), "--target", target)...)
+	active := true
+	unmount := func(lazy bool) {
+		t.Helper()
+		if !active {
+			return
+		}
+		args := []string{"umount", "--no-mtab"}
+		if lazy {
+			args = append(args, "-l")
+		}
+		if _, err := mountFixtureCmd(append(args, target)...); err != nil {
+			t.Error(err)
+			return
+		}
+		active = false
+	}
+	t.Cleanup(func() { unmount(true) })
+	return unmount
+}
+
+func TestGuardedRealMountLifecycle(t *testing.T) {
+	requireHostedMountFixture(t)
+	cfg, cfgPath, volume := guardedFixtureConfig(t)
+	goodUUID, wrongUUID := mountFixtureUUID(t), mountFixtureUUID(t)
+	cfg.Roots[0].VolumeGuard.UUID = goodUUID
+	identity := *cfg.Roots[0].VolumeGuard
+	goodLoop := newMountFixtureLoop(t, goodUUID)
+	wrongLoop := newMountFixtureLoop(t, wrongUUID)
+
+	// Hide host udev's UUID mapping in this private namespace only, exercising
+	// the router's no-/dev/disk/by-uuid path with a genuine ext4 block device.
+	// If the directory exists, also test explicit good/contradictory mappings.
+	mappingDir := ""
+	if st, err := os.Stat("/dev/disk/by-uuid"); err == nil && st.IsDir() {
+		mappingDir = t.TempDir()
+		mountFixture(t, []string{"--bind", mappingDir}, "/dev/disk/by-uuid")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+
+	fallback := filepath.Join(volume, "keep.txt")
+	if err := os.WriteFile(fallback, []byte("ambient sentinel"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	writeMarker := func(value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(volume, volumeguard.MarkerName), []byte(value), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A copied marker alone must not make an unmounted directory available.
+	writeMarker(identity.Marker)
+	seedTestAdmin(t, cfg.DataDir)
+	a, err := New(cfg, cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	server := httptest.NewServer(a)
+	defer server.Close()
+	client := server.Client()
+	client.Timeout = 5 * time.Second
+	request := func(method, name, body string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, server.URL+"/dav/share/"+name, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth("admin", testAdminPassword)
+		req.Header.Set("Depth", "0")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.StatusCode, string(b)
+	}
+	assertUnavailable := func() {
+		t.Helper()
+		for _, tc := range [][3]string{{"PROPFIND", "", ""}, {"GET", "keep.txt", ""}, {"PUT", "fallback-created", "bad"}, {"DELETE", "keep.txt", ""}, {"MKCOL", "fallback-dir", ""}} {
+			if s, _ := request(tc[0], tc[1], tc[2]); s != http.StatusServiceUnavailable {
+				t.Fatalf("%s %s: got %d, want 503", tc[0], tc[1], s)
+			}
+		}
+	}
+	assertFallback := func() {
+		t.Helper()
+		b, err := os.ReadFile(fallback)
+		if err != nil || string(b) != "ambient sentinel" {
+			t.Fatal("unmounted fallback sentinel changed")
+		}
+		entries, err := os.ReadDir(volume)
+		if err != nil || len(entries) != 2 {
+			t.Fatal("unmounted fallback contains unexpected entries")
+		}
+	}
+	assertUnavailable()
+	assertFallback()
+
+	goodUnmount := mountFixture(t, []string{"-t", "ext4", "-o", "nodev,nosuid,noexec", "--source", goodLoop}, volume)
+	// Correct device, missing marker; then correct device, wrong marker.
+	assertUnavailable()
+	writeMarker(strings.Repeat("a", len(identity.Marker)))
+	if identity.Marker == strings.Repeat("a", len(identity.Marker)) {
+		t.Fatal("fixture marker collision")
+	}
+	assertUnavailable()
+	writeMarker(identity.Marker)
+	if status, _ := request("PROPFIND", "", ""); status != http.StatusMultiStatus {
+		t.Fatalf("mounted PROPFIND=%d, want 207", status)
+	}
+	if status, _ := request("MKCOL", "docs", ""); status != http.StatusCreated {
+		t.Fatalf("mounted MKCOL=%d", status)
+	}
+	if status, _ := request("PUT", "docs/a", "disk content"); status != http.StatusCreated {
+		t.Fatalf("mounted PUT=%d", status)
+	}
+	if status, body := request("GET", "docs/a", ""); status != http.StatusOK || body != "disk content" {
+		t.Fatalf("mounted GET=%d", status)
+	}
+
+	if mappingDir != "" {
+		mapping := filepath.Join(mappingDir, identity.UUID)
+		if err := os.Symlink(wrongLoop, mapping); err != nil {
+			t.Fatal(err)
+		}
+		assertUnavailable()
+		if err := os.Remove(mapping); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(goodLoop, mapping); err != nil {
+			t.Fatal(err)
+		}
+		if status, _ := request("GET", "docs/a", ""); status != http.StatusOK {
+			t.Fatalf("valid UUID mapping GET=%d", status)
+		}
+		if err := os.Remove(mapping); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Even a same-filesystem bind mount nested below the volume must reject
+	// admission. Depth-zero request keeps this regression bounded.
+	nested := filepath.Join(volume, "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	nestedUnmount := mountFixture(t, []string{"--bind", filepath.Join(volume, "docs")}, nested)
+	assertUnavailable()
+	nestedUnmount(false)
+	if status, _ := request("GET", "docs/a", ""); status != http.StatusOK {
+		t.Fatalf("GET after nested unmount=%d", status)
+	}
+
+	// A new request after a real lazy detach must refuse the ambient path;
+	// an already pinned operation may finish on the detached volume or fail,
+	// but must never create a file in the underlying ordinary directory.
+	pin, err := volumeguard.Open(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.Close()
+	fs, err := newGuardedWebDAVFS(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	goodUnmount(true)
+	f, err := fs.OpenFile(context.Background(), "detached-canary", os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err == nil {
+		_, writeErr := f.Write([]byte("pinned only"))
+		closeErr := f.Close()
+		if writeErr != nil || closeErr != nil {
+			t.Fatal("in-flight pinned write failed after open")
+		}
+	}
+	assertUnavailable()
+	assertFallback()
+	if err := pin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	wrongUnmount := mountFixture(t, []string{"-t", "ext4", "-o", "nodev,nosuid,noexec", "--source", wrongLoop}, volume)
+	writeMarker(identity.Marker)
+	assertUnavailable()
+	if _, err := os.Stat(filepath.Join(volume, "fallback-created")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("wrong UUID volume changed")
+	}
+	wrongUnmount(false)
+	assertFallback()
+	// Remount correct media: normal I/O returns without any app restart.
+	finalUnmount := mountFixture(t, []string{"-t", "ext4", "-o", "nodev,nosuid,noexec", "--source", goodLoop}, volume)
+	if status, body := request("GET", "docs/a", ""); status != http.StatusOK || body != "disk content" {
+		t.Fatalf("correct media remount GET=%d", status)
+	}
+	finalUnmount(false)
+	assertUnavailable()
+	assertFallback()
+	t.Log("MOUNVIX_MOUNT_FIXTURE_OK missing/wrong marker, wrong UUID, nested bind, lazy detach, fallback untouched, correct remount")
+}
