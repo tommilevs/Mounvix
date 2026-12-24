@@ -173,6 +173,7 @@ func supportCheckpoint(status string) diagnosticbundle.State {
 func (a *App) supportBundle(now time.Time) supportBundle {
 	v := supportBundle{HTTP: a.telemetry.supportHTTP(now), Diagnostics: a.diagnostics.supportCounts(), Host: a.hostMetrics.supportHost(now), Capacity: a.hostMetrics.capacity.supportCapacity(now)}
 	v.Disk, v.Network = a.hostMetrics.io.supportIO(now)
+	v.Jobs = a.supportJobDiagnostics(now)
 	a.hostMetrics.rollups.mu.Lock()
 	state := a.hostMetrics.rollups.state
 	a.hostMetrics.rollups.mu.Unlock()
