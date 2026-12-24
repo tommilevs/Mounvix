@@ -372,7 +372,12 @@ func TestRuntimeProcessHelper(t *testing.T) {
 			signal.Ignore(syscall.SIGTERM)
 		}
 		pidPath := filepath.Join(os.Getenv("MOUNVIX_DATA_DIR"), "runtime-helper.pid")
-		if err := os.WriteFile(pidPath, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		// Publish only a complete PID; readers must never see an empty file.
+		pending := pidPath + ".tmp"
+		if err := os.WriteFile(pending, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(pending, pidPath); err != nil {
 			t.Fatal(err)
 		}
 		select {}

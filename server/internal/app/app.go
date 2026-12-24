@@ -67,6 +67,7 @@ type App struct {
 	started                time.Time
 	telemetry              serverTelemetry
 	diagnostics            requestDiagnostics
+	hostMetrics            hostMetrics
 }
 
 // SetCatalogSource configures the signed catalog source before the HTTP server starts.
@@ -290,7 +291,8 @@ func New(cfg Config, cfgPath string) (*App, error) {
 	a.tmpl = mustTemplates(a)
 	a.mux = http.NewServeMux()
 	a.routes()
-	a.background.Add(2)
+	a.background.Add(3)
+	go func() { defer a.background.Done(); a.hostMetrics.run(appCtx) }()
 	go func() { defer a.background.Done(); a.runFeedScheduler(appCtx) }()
 	go func() { defer a.background.Done(); a.runPluginScheduler(appCtx) }()
 	return a, nil

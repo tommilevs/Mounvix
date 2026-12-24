@@ -24,6 +24,7 @@ func stringsRU() map[string]string {
 		"info": "Информация", "stats": "Статистика", "total_users": "Пользователей",
 		"total_roots": "Папок", "total_sessions": "Активных сессий", "audit_events": "Событий аудита",
 		"telemetry_title": "Нагрузка HTTP", "telemetry_requests": "Запросы", "telemetry_active": "Активные запросы", "telemetry_client_errors": "Ответы 4xx", "telemetry_server_errors": "Ошибки 5xx", "telemetry_in": "Прочитано из тел, байт", "telemetry_out": "Записано в тела, байт", "telemetry_runtime_memory": "Память Go (МиБ, не RSS)", "telemetry_goroutines": "Горутины Go", "telemetry_history": "Запросы и ошибки 5xx за последние 60 минут", "telemetry_note": "С начала работы процесса; без WebSocket. Процентили — верхние границы интервалов. История в памяти, сбрасывается при рестарте. Линии: запросы и 5xx.", "telemetry_peak": "Пик запросов в минуту", "telemetry_observed": "Минут наблюдения",
+		"host_title": "Ресурсы хоста", "host_cpu": "CPU, %", "host_memory": "RAM, %", "host_load": "Load average (1/5/15 мин)", "host_history": "CPU и RAM за последние 60 минут", "host_note": "Снимки /proc раз в минуту; CPU по интервалу 250 мс, пробелы — нет данных. Данные хоста, не только Mounvix; в контейнерах /proc может показывать весь хост. История сбрасывается при рестарте.", "host_waiting": "Ожидаем первый снимок", "host_stale": "Устаревший снимок", "host_unavailable": "Метрики недоступны", "host_available": "Снимок получен", "host_sample": "Время снимка",
 		"diag_title": "Диагностика HTTP", "diag_note": "Ограниченный журнал ошибок, медленных запросов и изменений; только обезличенные данные. История сбрасывается при рестарте.", "diag_level": "Уровень", "diag_subsystem": "Подсистема", "diag_id": "ID запроса", "diag_limit": "Лимит", "diag_all": "Все", "diag_export": "Экспорт JSON", "diag_retained": "В журнале", "diag_overwritten": "Перезаписано", "diag_method": "Метод", "diag_status": "Статус", "diag_duration": "Время, мс", "diag_inout": "Вход/выход, байт", "diag_code": "Код",
 		"settings_note": "Корни задаются в config.json. Здесь можно сменить язык и настроить ленту «Воспоминания».",
 		"feeds_title":   "Воспоминания", "feeds_enable": "Включить автоматические подборки", "feeds_roots": "Корни для сканирования", "feeds_weekdays": "Дни недели", "feeds_times": "Время генерации (ЧЧ:ММ, через запятую)",
@@ -50,6 +51,7 @@ func stringsEN() map[string]string {
 		"info": "Info", "stats": "Stats", "total_users": "Users", "total_roots": "Folders",
 		"total_sessions": "Active sessions", "audit_events": "Audit events",
 		"telemetry_title": "HTTP workload", "telemetry_requests": "Requests", "telemetry_active": "Active requests", "telemetry_client_errors": "4xx responses", "telemetry_server_errors": "5xx errors", "telemetry_in": "Body bytes read", "telemetry_out": "Body bytes written", "telemetry_runtime_memory": "Go memory (MiB, not RSS)", "telemetry_goroutines": "Go goroutines", "telemetry_history": "Requests and 5xx errors in the last 60 minutes", "telemetry_note": "Since process start; WebSockets excluded. Percentiles are histogram upper bounds. In-memory history resets on restart. Lines: requests and 5xx.", "telemetry_peak": "Peak requests per minute", "telemetry_observed": "Minutes observed",
+		"host_title": "Host resources", "host_cpu": "CPU, %", "host_memory": "RAM, %", "host_load": "Load average (1/5/15 min)", "host_history": "CPU and RAM over the last 60 minutes", "host_note": "Procfs snapshots each minute; CPU over a 250 ms sample, gaps indicate missing data. Host-wide, not Mounvix-only; containers may expose host procfs. History resets on restart.", "host_waiting": "Waiting for first sample", "host_stale": "Stale sample", "host_unavailable": "Metrics unavailable", "host_available": "Sample received", "host_sample": "Sample time",
 		"diag_title": "HTTP diagnostics", "diag_note": "Bounded log of errors, slow requests and mutations; no raw request data. History resets on restart.", "diag_level": "Level", "diag_subsystem": "Subsystem", "diag_id": "Request ID", "diag_limit": "Limit", "diag_all": "All", "diag_export": "Export JSON", "diag_retained": "Retained", "diag_overwritten": "Overwritten", "diag_method": "Method", "diag_status": "Status", "diag_duration": "Duration, ms", "diag_inout": "In/out bytes", "diag_code": "Code",
 		"settings_note": "Roots are set in config.json. Here you can change the language and configure Memories.",
 		"feeds_title":   "Memories", "feeds_enable": "Enable automatic collections", "feeds_roots": "Roots to scan", "feeds_weekdays": "Weekdays", "feeds_times": "Generation times (HH:MM, comma-separated)",
@@ -84,6 +86,7 @@ type view struct {
 	Sessions    int
 	AuditCount  int
 	Telemetry   telemetryView
+	HostMetrics hostMetricView
 	Diagnostics diagnosticView
 	Lang        string
 }
@@ -285,7 +288,10 @@ func (a *App) handleStats(w http.ResponseWriter, r *http.Request) {
 	v.UsersCount = len(a.store.Users())
 	v.Sessions = a.store.SessionCount()
 	v.AuditCount = a.store.AuditCount()
-	v.Telemetry = a.telemetry.snapshot(time.Now(), a.started)
+	now := time.Now()
+	v.Telemetry = a.telemetry.snapshot(now, a.started)
+	v.HostMetrics = a.hostMetrics.snapshot(now)
+	w.Header().Set("Cache-Control", "no-store")
 	a.render(w, "stats.html", v)
 }
 
@@ -484,6 +490,28 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="card"><div class="muted">{{T "total_sessions"}}</div><div class="big">{{.Sessions}}</div></div>
 <div class="card"><div class="muted">{{T "audit_events"}}</div><div class="big">{{.AuditCount}}</div></div>
 </div>
+<section class="telemetry-panel" id="host-metrics">
+<h2>{{T "host_title"}}</h2>
+<p class="muted">{{T "host_note"}}</p>
+<p>{{T .HostMetrics.State}} · {{T "host_sample"}}: {{.HostMetrics.At}}</p>
+<div class="grid">
+<div class="card"><div class="muted">{{T "host_cpu"}}</div><div class="big">{{.HostMetrics.CPU}}</div></div>
+<div class="card"><div class="muted">{{T "host_memory"}}</div><div class="big">{{.HostMetrics.Memory}}</div></div>
+<div class="card"><div class="muted">{{T "host_load"}}</div><div class="big">{{.HostMetrics.Load}}</div></div>
+</div>
+<div class="card telemetry-chart">
+<h3>{{T "host_history"}}</h3>
+<p class="muted">{{T "telemetry_observed"}}: {{.HostMetrics.Observed}} / 60</p>
+<svg viewBox="0 0 600 110" role="img" aria-label="{{T "host_history"}}" preserveAspectRatio="xMidYMid meet">
+<path class="telemetry-grid" d="M0 100H600 M0 52.5H600 M0 5H600"></path>
+{{range .HostMetrics.CPULines}}<polyline fill="none" stroke="#0d9488" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .HostMetrics.MemoryLines}}<polyline fill="none" stroke="#c97919" stroke-width="2" points="{{.}}"></polyline>{{end}}
+{{range .HostMetrics.CPUPoints}}<circle fill="#0d9488" cx="{{.X}}" cy="{{.Y}}" r="2"></circle>{{end}}
+{{range .HostMetrics.MemoryPoints}}<circle fill="#c97919" cx="{{.X}}" cy="{{.Y}}" r="2"></circle>{{end}}
+</svg>
+<div class="telemetry-legend"><span>−59m</span><span>{{T "host_cpu"}} (teal)</span><span>{{T "host_memory"}} (orange)</span><span>0m</span></div>
+</div>
+</section>
 <section class="telemetry-panel" id="http-telemetry">
 <h2>{{T "telemetry_title"}}</h2>
 <p class="muted">{{T "telemetry_note"}}</p>
