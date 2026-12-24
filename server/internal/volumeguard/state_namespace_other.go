@@ -12,3 +12,12 @@ func (*StateNamespace) Replace(string, []byte) error                   { return 
 
 func (*StateNamespace) Create(string, []byte) error    { return ErrUnavailable }
 func (*StateNamespace) MatchesContent([]Identity) bool { return false }
+
+type StateCheckpoint struct{}
+
+func (*StateNamespace) ReadCheckpoint(string) ([]byte, *StateCheckpoint, error) {
+	return nil, nil, ErrUnavailable
+}
+func (*StateNamespace) CompareReplaceCheckpoint(string, *StateCheckpoint, []byte) (*StateCheckpoint, error) {
+	return nil, ErrUnavailable
+}

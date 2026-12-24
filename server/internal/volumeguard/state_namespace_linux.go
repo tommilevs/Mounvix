@@ -4,6 +4,7 @@ package volumeguard
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -167,20 +168,52 @@ func (s *StateNamespace) inspectLocked(name string) (*os.File, os.FileInfo, erro
 // Read reads one flat private file (at most 1 MiB); no fds escape the capability.
 // It refuses changed content and replacement during the operation.
 func (s *StateNamespace) Read(name string) ([]byte, error) {
+	b, _, e := s.ReadCheckpoint(name)
+	return b, e
+}
+
+// StateCheckpoint is an opaque in-process observation of a specific inode,
+// ctime, contents and namespace. It is not a durable authentication proof.
+type StateCheckpoint struct {
+	owner  *StateNamespace
+	name   string
+	info   os.FileInfo
+	digest [32]byte
+}
+
+func (s *StateNamespace) ReadCheckpoint(name string) ([]byte, *StateCheckpoint, error) {
 	if s == nil || !safeStateName(name) {
-		return nil, ErrUnavailable
+		return nil, nil, ErrUnavailable
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e := s.verifyLocked(); e != nil {
-		return nil, e
+		return nil, nil, e
 	}
+	return s.readCheckpointLocked(name)
+}
+func (s *StateNamespace) readCheckpointLocked(name string) ([]byte, *StateCheckpoint, error) {
 	pin, info, e := s.inspectLocked(name)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	defer pin.Close()
-	if info.Size() > maxStateValue {
+	b, e := checkpointBytes(pin, info)
+	if e != nil {
+		return nil, nil, e
+	}
+	current, now, e := s.inspectLocked(name)
+	if e != nil {
+		return nil, nil, ErrUnavailable
+	}
+	defer current.Close()
+	if !SameProofMetadata(info, now) || s.verifyLocked() != nil {
+		return nil, nil, ErrUnavailable
+	}
+	return b, &StateCheckpoint{owner: s, name: name, info: now, digest: sha256.Sum256(b)}, nil
+}
+func checkpointBytes(pin *os.File, info os.FileInfo) ([]byte, error) {
+	if info.Size() < 0 || info.Size() > maxStateValue {
 		return nil, ErrUnavailable
 	}
 	f, e := reopenDescriptor(pin, os.O_RDONLY, 0)
@@ -192,27 +225,33 @@ func (s *StateNamespace) Read(name string) ([]byte, error) {
 	if e != nil || len(b) > maxStateValue || int64(len(b)) != info.Size() {
 		return nil, ErrUnavailable
 	}
-	current, now, e := s.inspectLocked(name)
-	if e != nil {
-		return nil, ErrUnavailable
-	}
-	defer current.Close()
-	if !SameProofMetadata(info, now) || s.verifyLocked() != nil {
+	now, e := f.Stat()
+	if e != nil || !SameProofMetadata(info, now) {
 		return nil, ErrUnavailable
 	}
 	return b, nil
+}
+
+// CompareReplaceCheckpoint implements expected-content publication under the
+// namespace mutex and the provisioner's exclusive-writer contract. nil means
+// create-only; no ambient path, no overwrite after observed disagreement.
+// This is NOT a kernel CAS against arbitrary external writers.
+func (s *StateNamespace) CompareReplaceCheckpoint(name string, expected *StateCheckpoint, value []byte) (*StateCheckpoint, error) {
+	var result *StateCheckpoint
+	e := s.publish(name, value, expected == nil, expected, &result)
+	return result, e
 }
 
 // Replace atomically updates a flat private state file; no ambient path
 // writes, no symlinks, no temporary overwrite. Failure after rename is
 // explicitly uncertain: caller must stop and reconcile before reuse.
 func (s *StateNamespace) Replace(name string, value []byte) error {
-	return s.publish(name, value, false)
+	return s.publish(name, value, false, nil, nil)
 }
 
 // Create publishes a new immutable receipt without replacing an old one.
 func (s *StateNamespace) Create(name string, value []byte) error {
-	return s.publish(name, value, true)
+	return s.publish(name, value, true, nil, nil)
 }
 
 // MatchesContent binds a state adapter to precisely the configured content volumes.
@@ -240,7 +279,7 @@ func (s *StateNamespace) MatchesContent(ids []Identity) bool {
 	return true
 }
 
-func (s *StateNamespace) publish(name string, value []byte, exclusive bool) error {
+func (s *StateNamespace) publish(name string, value []byte, exclusive bool, expected *StateCheckpoint, result **StateCheckpoint) error {
 	if s == nil || !safeStateName(name) || len(value) > maxStateValue {
 		return ErrUnavailable
 	}
@@ -257,6 +296,15 @@ func (s *StateNamespace) publish(name string, value []byte, exclusive bool) erro
 		defer old.Close()
 		if exclusive {
 			return os.ErrExist
+		}
+	}
+	if expected != nil {
+		if expected.owner != s || expected.name != name || old == nil || !SameProofMetadata(expected.info, oldInfo) {
+			return ErrUnavailable
+		}
+		b, readErr := checkpointBytes(old, oldInfo)
+		if readErr != nil || sha256.Sum256(b) != expected.digest {
+			return ErrUnavailable
 		}
 	}
 	var token [16]byte
@@ -344,6 +392,14 @@ func (s *StateNamespace) publish(name string, value []byte, exclusive bool) erro
 	if e != nil || ce != nil || !os.SameFile(final, checkInfo) || checkInfo.Size() != int64(len(value)) || s.verifyLocked() != nil {
 		s.invalid = true
 		return ErrUnavailable
+	}
+	if result != nil {
+		b, stamp, e := s.readCheckpointLocked(name)
+		if e != nil || !os.SameFile(checkInfo, stamp.info) || sha256.Sum256(b) != sha256.Sum256(value) {
+			s.invalid = true
+			return ErrUnavailable
+		}
+		*result = stamp
 	}
 	return nil
 }

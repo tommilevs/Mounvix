@@ -66,6 +66,43 @@ func TestStateNamespaceFixture(t *testing.T) {
 	if b, e := s.Read("receipt"); e != nil || string(b) != "only" {
 		t.Fatal("receipt changed")
 	}
+	stamp, e := s.CompareReplaceCheckpoint("rollup", nil, []byte("one"))
+	if e != nil || stamp == nil {
+		t.Fatal("checkpoint create")
+	}
+	if _, e = s.CompareReplaceCheckpoint("rollup", nil, []byte("bad")); !errors.Is(e, os.ErrExist) {
+		t.Fatal("create overwrite")
+	}
+	next, e := s.CompareReplaceCheckpoint("rollup", stamp, []byte("two"))
+	if e != nil || next == nil {
+		t.Fatal("checkpoint replace")
+	}
+	if _, e = s.CompareReplaceCheckpoint("rollup", stamp, []byte("bad")); e == nil {
+		t.Fatal("stale receipt accepted")
+	}
+	// Same bytes on a fresh inode must not substitute for expected identity.
+	if e = os.WriteFile(filepath.Join(state, "new-rollup"), []byte("two"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(filepath.Join(state, "new-rollup"), filepath.Join(state, "rollup")); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.CompareReplaceCheckpoint("rollup", next, []byte("bad")); e == nil {
+		t.Fatal("same-content replacement accepted")
+	}
+	checkpointData, replacement, e := s.ReadCheckpoint("rollup")
+	if e != nil || string(checkpointData) != "two" {
+		t.Fatal("replacement modified")
+	}
+	if e = os.WriteFile(filepath.Join(state, "rollup"), []byte("six"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.CompareReplaceCheckpoint("rollup", replacement, []byte("bad")); e == nil {
+		t.Fatal("same-size edit accepted")
+	}
+	if b, e := os.ReadFile(filepath.Join(state, "rollup")); e != nil || string(b) != "six" {
+		t.Fatal("external edit overwritten")
+	}
 	if e = s.Replace("config.json", []byte("first")); e != nil {
 		t.Fatal(e)
 	}
