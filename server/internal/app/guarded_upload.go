@@ -12,6 +12,7 @@ import (
 
 	"github.com/tommilevs/Mounvix/server/internal/resumable"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
 
 var errUploadWriterIsolation = errors.New("exclusive upload root not available")
@@ -23,9 +24,6 @@ var errUploadWriterIsolation = errors.New("exclusive upload root not available")
 // after revocation, on unknown state, or if any conflicting writer is admitted.
 // The operator/integration owns the lease until Close drains all requests.
 // No current App.New caller implements this contract or registers this route.
-type exclusiveUploadLease interface {
-	VerifyExclusive(volumeguard.Identity) error
-}
 
 type appUploadPolicy struct {
 	app           *App
@@ -332,17 +330,17 @@ func releaseUploadVolume(id volumeguard.Identity) {
 }
 
 type appGuardedUploadRoute struct {
-	mu      sync.RWMutex
-	policy  *appUploadPolicy
-	handler *resumable.GuardedHandler
-	lease   exclusiveUploadLease
-	closed  bool
+	mu       sync.RWMutex
+	policy   *appUploadPolicy
+	handler  *resumable.GuardedHandler
+	closeErr error
+	closed   bool
 }
 
 // newGuardedUploadRoute does not register with App.mux. The caller must serve
 // only this returned route on a separately scoped listener/dispatcher. Actual
 // production startup is deliberately absent until the writer lease is real.
-func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserve uint64, body, publish time.Duration, lease exclusiveUploadLease) (*appGuardedUploadRoute, error) {
+func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserve uint64, body, publish time.Duration, lease volumewriter.FeatureLeaseSource) (*appGuardedUploadRoute, error) {
 	if !a.uploadOnlyLifecycle() || lease == nil {
 		return nil, errUploadWriterIsolation
 	}
@@ -350,7 +348,7 @@ func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserv
 	if e != nil {
 		return nil, e
 	}
-	if lease.VerifyExclusive(p.identity) != nil || !claimUploadVolume(p.identity) {
+	if !claimUploadVolume(p.identity) {
 		return nil, errUploadWriterIsolation
 	}
 	admitted := false
@@ -359,7 +357,7 @@ func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserv
 			releaseUploadVolume(p.identity)
 		}
 	}()
-	h, e := resumable.OpenGuarded(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, HTTP: p.options(body, publish),
+	h, e := resumable.OpenGuarded(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, Lease: lease, HTTP: p.options(body, publish),
 		Isolated: func(pin *volumeguard.PinnedRoot) bool {
 			// During publication a stable cfg read grant already exists.
 			// TryRLock avoids recursive-reader deadlock if any writer is queued.
@@ -369,13 +367,16 @@ func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserv
 			defer a.cfgMu.RUnlock()
 			cfg := a.cfg
 			_, e := p.currentRootFrom(cfg)
-			return e == nil && a.uploadOnlyLifecycle() && lease.VerifyExclusive(p.identity) == nil && guardedStateIsolated(cfg, a.cfgPath, pin)
+			return e == nil && a.uploadOnlyLifecycle() && guardedStateIsolated(cfg, a.cfgPath, pin)
 		}})
 	if e != nil {
+		if errors.Is(e, volumewriter.ErrCleanupUncertain) {
+			admitted = true
+		}
 		return nil, e
 	}
 	admitted = true
-	return &appGuardedUploadRoute{policy: p, handler: h, lease: lease}, nil
+	return &appGuardedUploadRoute{policy: p, handler: h}, nil
 }
 
 func uploadRouteFailure(w http.ResponseWriter, e error) {
@@ -410,7 +411,7 @@ func (p *appUploadPolicy) preflight(w http.ResponseWriter, r *http.Request) bool
 func (h *appGuardedUploadRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	if h.closed || h.lease.VerifyExclusive(h.policy.identity) != nil || !h.policy.app.uploadOnlyLifecycle() {
+	if h.closed || !h.policy.app.uploadOnlyLifecycle() {
 		uploadRouteFailure(w, resumable.ErrUnavailable)
 		return
 	}
@@ -423,10 +424,12 @@ func (h *appGuardedUploadRoute) Close() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
-		return nil
+		return h.closeErr
 	}
 	h.closed = true
-	e := h.handler.Close()
-	releaseUploadVolume(h.policy.identity)
-	return e
+	h.closeErr = h.handler.Close()
+	if h.closeErr == nil {
+		releaseUploadVolume(h.policy.identity)
+	}
+	return h.closeErr
 }

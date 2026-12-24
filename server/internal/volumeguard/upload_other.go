@@ -2,7 +2,12 @@
 
 package volumeguard
 
-import "os"
+import (
+	"errors"
+	"os"
+)
+
+var ErrUploadStageCleanupUncertain = errors.New("upload stage cleanup uncertain")
 
 type UploadRoot struct{}
 

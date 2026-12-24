@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,63 @@ import (
 
 const markerFixture = "0123456789abcdef0123456789abcdef"
 
+// Synthetic trusted authority fixture: the real coordinator has its own
+// cross-feature/one-claim tests; this proves the handler uses the boundary.
+type uploadFeatureFixture struct {
+	mu                         sync.Mutex
+	want                       volumewriter.Feature
+	claimed, active, failClose bool
+	id                         volumeguard.Identity
+}
+
+func (f *uploadFeatureFixture) ClaimFeature(id volumeguard.Identity, kind volumewriter.Feature) (volumewriter.FeatureClaim, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if kind != f.want || id != f.id {
+		return nil, volumewriter.ErrUnavailable
+	}
+	if f.claimed {
+		return nil, volumewriter.ErrBusy
+	}
+	f.claimed = true
+	f.active = true
+	return f, nil
+}
+func (f *uploadFeatureFixture) VerifyFeature(id volumeguard.Identity, kind volumewriter.Feature) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.active || id != f.id || kind != f.want {
+		return volumewriter.ErrUnavailable
+	}
+	return nil
+}
+func (f *uploadFeatureFixture) CloseAfterDrain(e error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.active = false
+	if e != nil || f.failClose {
+		f.failClose = true
+		return volumewriter.ErrCleanupUncertain
+	}
+	return nil
+}
+func uploadFixtureIdentity(d string) volumeguard.Identity {
+	return volumeguard.Identity{MountPoint: d, UUID: "12345678-1234-1234-1234-123456789abc", Marker: markerFixture}
+}
+func freshUploadPin(t *testing.T, d string) *volumeguard.PinnedRoot {
+	t.Helper()
+	f, e := os.Open(d)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := volumeguard.PinDirectory(f, markerFixture)
+	if e != nil {
+		f.Close()
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { p.Close() })
+	return p
+}
 func guardedFixture(t *testing.T) (string, *volumeguard.PinnedRoot, GuardedOptions, *atomic.Bool, *atomic.Bool) {
 	t.Helper()
 	d := t.TempDir()
@@ -41,7 +100,7 @@ func guardedFixture(t *testing.T) (string, *volumeguard.PinnedRoot, GuardedOptio
 	allowed.Store(true)
 	isolated := &atomic.Bool{}
 	isolated.Store(true)
-	o := GuardedOptions{Limits: Limits{MaxUploads: 6, MaxOwnerUploads: 4, MaxFileBytes: 64, MaxChunkBytes: 4, MaxReservedBytes: 64, MaxOwnerReservedBytes: 32, TTL: time.Hour}, ReserveBytes: 4096, Isolated: func(*volumeguard.PinnedRoot) bool { return isolated.Load() }, HTTP: HTTPOptions{BasePath: "/files", BodyTimeout: time.Second, PublishTimeout: time.Second, Owner: func(r *http.Request) (string, error) {
+	o := GuardedOptions{Limits: Limits{MaxUploads: 6, MaxOwnerUploads: 4, MaxFileBytes: 64, MaxChunkBytes: 4, MaxReservedBytes: 64, MaxOwnerReservedBytes: 32, TTL: time.Hour}, ReserveBytes: 4096, Lease: &uploadFeatureFixture{want: volumewriter.ResumableUpload, id: uploadFixtureIdentity(d)}, Isolated: func(*volumeguard.PinnedRoot) bool { return isolated.Load() }, HTTP: HTTPOptions{BasePath: "/files", BodyTimeout: time.Second, PublishTimeout: time.Second, Owner: func(r *http.Request) (string, error) {
 		v := r.Header.Get("X-Test-Owner")
 		if v == "" {
 			return "", ErrUnauthenticated
@@ -62,7 +121,7 @@ func guardedFixture(t *testing.T) (string, *volumeguard.PinnedRoot, GuardedOptio
 }
 func TestGuardedHTTPPinnedStageRootAndACL(t *testing.T) {
 	d, p, o, allowed, isolated := guardedFixture(t)
-	h, e := openGuardedPinned(p, p.VerifyMarker, o)
+	h, e := openGuardedPinned(p, uploadFixtureIdentity(d), p.VerifyMarker, o)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -118,7 +177,7 @@ func TestGuardedRejectsReplacedMarkerStageAndAmbientMount(t *testing.T) {
 	if h, e := OpenGuarded(id, o); h != nil || !errors.Is(e, ErrUnavailable) {
 		t.Fatal("ambient directory accepted", e)
 	}
-	h, e := openGuardedPinned(p, p.VerifyMarker, o)
+	h, e := openGuardedPinned(p, uploadFixtureIdentity(d), p.VerifyMarker, o)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -160,7 +219,7 @@ func TestGuardedRejectsReplacedMarkerStageAndAmbientMount(t *testing.T) {
 func TestGuardedReserveAndStageSymlinkFailClosed(t *testing.T) {
 	d, p, o, _, _ := guardedFixture(t)
 	o.ReserveBytes = ^uint64(0)
-	if h, e := openGuardedPinned(p, p.VerifyMarker, o); h != nil || !errors.Is(e, ErrQuota) {
+	if h, e := openGuardedPinned(p, uploadFixtureIdentity(d), p.VerifyMarker, o); h != nil || !errors.Is(e, ErrQuota) {
 		t.Fatal("reserve accepted", e)
 	}
 	if e := os.Remove(filepath.Join(d, StageName)); e != nil {
@@ -171,7 +230,9 @@ func TestGuardedReserveAndStageSymlinkFailClosed(t *testing.T) {
 		t.Fatal(e)
 	}
 	o.ReserveBytes = 4096
-	if h, e := openGuardedPinned(p, p.VerifyMarker, o); h != nil || !errors.Is(e, ErrUnavailable) {
+	p = freshUploadPin(t, d)
+	o.Lease = &uploadFeatureFixture{want: volumewriter.ResumableUpload, id: uploadFixtureIdentity(d)}
+	if h, e := openGuardedPinned(p, uploadFixtureIdentity(d), p.VerifyMarker, o); h != nil || !errors.Is(e, ErrUnavailable) {
 		t.Fatal("symlink accepted", e)
 	}
 	if b, e := os.ReadDir(outside); e != nil || len(b) != 0 {
@@ -224,7 +285,7 @@ func TestGuardedLatePublishGrantAndIntentRecovery(t *testing.T) {
 		}
 		return func() {}, nil
 	}
-	h, e := openGuardedPinned(p, p.VerifyMarker, o)
+	h, e := openGuardedPinned(p, uploadFixtureIdentity(d), p.VerifyMarker, o)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -335,5 +396,38 @@ func TestGuardedHardlinkProvenanceAndExplicitIntent(t *testing.T) {
 	}
 	if _, e = s.peek("alice", a.ID); e == nil {
 		t.Fatal("hardlinked metadata accepted")
+	}
+}
+
+func TestUploadFeatureClaimWrongFeatureReuseAndStickyDrain(t *testing.T) {
+	d, p, o, _, _ := guardedFixture(t)
+	id := uploadFixtureIdentity(d)
+	wrong := &uploadFeatureFixture{want: volumewriter.Trash, id: id}
+	o.Lease = wrong
+	if h, e := openGuardedPinned(p, id, p.VerifyMarker, o); h != nil || !errors.Is(e, ErrUnavailable) {
+		t.Fatal("wrong feature accepted", e)
+	}
+	if _, e := os.Stat(filepath.Join(d, StageName)); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("wrong feature created staging")
+	}
+	p = freshUploadPin(t, d)
+	f := &uploadFeatureFixture{want: volumewriter.ResumableUpload, id: id, failClose: true}
+	o.Lease = f
+	h, e := openGuardedPinned(p, id, p.VerifyMarker, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p2 := freshUploadPin(t, d)
+	if other, e := openGuardedPinned(p2, id, p2.VerifyMarker, o); other != nil || !errors.Is(e, ErrUnavailable) {
+		t.Fatal("duplicate claim accepted", e)
+	}
+	if e = h.Close(); !errors.Is(e, volumewriter.ErrCleanupUncertain) {
+		t.Fatal("uncertain drain not propagated", e)
+	}
+	if e = h.Close(); !errors.Is(e, volumewriter.ErrCleanupUncertain) {
+		t.Fatal("uncertain drain cleared", e)
+	}
+	if e = f.VerifyFeature(id, volumewriter.ResumableUpload); e == nil {
+		t.Fatal("drained feature still valid")
 	}
 }

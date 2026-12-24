@@ -16,6 +16,7 @@ import (
 
 	"github.com/tommilevs/Mounvix/server/internal/resumable"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"github.com/tommilevs/Mounvix/server/internal/volumewriter"
 )
 
 func uploadTestLimits() resumable.Limits {
@@ -27,12 +28,9 @@ type fixtureExclusiveLease struct {
 	calls  int
 }
 
-func (l *fixtureExclusiveLease) VerifyExclusive(volumeguard.Identity) error {
+func (l *fixtureExclusiveLease) ClaimFeature(volumeguard.Identity, volumewriter.Feature) (volumewriter.FeatureClaim, error) {
 	l.calls++
-	if l.denied {
-		return errors.New("private fixture")
-	}
-	return nil
+	return nil, volumewriter.ErrUnavailable
 }
 
 func TestUploadOnlyRouteRefusesNormalAppAndMissingVolume(t *testing.T) {
@@ -87,7 +85,7 @@ func TestUploadOnlyRouteRefusesNormalAppAndMissingVolume(t *testing.T) {
 	}
 	releaseUploadVolume(id)
 	lease.denied = true
-	if h, e := only.newGuardedUploadRoute("share", uploadTestLimits(), 4096, time.Second, time.Second, lease); h != nil || !errors.Is(e, errUploadWriterIsolation) {
+	if h, e := only.newGuardedUploadRoute("share", uploadTestLimits(), 4096, time.Second, time.Second, lease); h != nil || !errors.Is(e, resumable.ErrUnavailable) {
 		t.Fatal("revoked external lease admitted", e)
 	}
 }

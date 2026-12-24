@@ -19,6 +19,15 @@ import (
 // on every operation. Only private upload metadata/data can be modified;
 // the sole public mutation is a no-replace link of the verified data inode.
 // Caller owns the volume and must close UploadRoot before closing it.
+var ErrUploadStageCleanupUncertain = errors.New("upload stage cleanup uncertain")
+
+func uploadInitClose(e error, closeErr error) error {
+	if closeErr != nil {
+		return errors.Join(e, ErrUploadStageCleanupUncertain)
+	}
+	return e
+}
+
 type UploadRoot struct {
 	volume    *PinnedRoot
 	stage     *os.File
@@ -59,25 +68,23 @@ func OpenUploadRoot(p *PinnedRoot, verify func() error) (*UploadRoot, error) {
 	}
 	st, e := p.acceptable(f)
 	if e != nil || !st.IsDir() || !stageEntryOK(st, ".") {
-		f.Close()
-		return nil, ErrUnavailable
+		return nil, uploadInitClose(ErrUnavailable, f.Close())
 	}
 	u := &UploadRoot{p, f, st, verify}
 	if e = u.Verify(); e != nil {
-		u.Close()
-		return nil, e
+		return nil, uploadInitClose(e, u.Close())
 	}
 	if made {
 		d, e := reopenDescriptor(p.dir, os.O_RDONLY, 0)
 		if e != nil {
-			u.Close()
-			return nil, e
+			return nil, uploadInitClose(e, u.Close())
 		}
 		e = d.Sync()
-		d.Close()
+		if ce := d.Close(); ce != nil {
+			e = errors.Join(e, ErrUploadStageCleanupUncertain)
+		}
 		if e != nil {
-			u.Close()
-			return nil, e
+			return nil, uploadInitClose(e, u.Close())
 		}
 	}
 	return u, nil
@@ -221,10 +228,10 @@ func (u *UploadRoot) privateParent(name string) (*os.File, string, error) {
 	return d, parts[2], nil
 }
 func (u *UploadRoot) Lstat(name string) (os.FileInfo, error) {
-	if e := u.Verify(); e != nil {
-		return nil, e
-	}
 	if publicLeaf(name) || name == "." {
+		if e := u.Verify(); e != nil {
+			return nil, e
+		}
 		return u.volume.Stat(name)
 	}
 	p, l, e := u.privateParent(name)
