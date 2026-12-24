@@ -91,6 +91,7 @@ func (*runtimeReadOnlyState) Create(string, []byte) error  { return ErrDedicated
 type DedicatedRuntime struct {
 	mu         sync.RWMutex
 	closed     bool
+	closeErr   error
 	gate       *dedicatedRuntimeGate
 	state      *runtimeReadOnlyState
 	auth       *DedicatedCookieAuth
@@ -165,14 +166,18 @@ func composeDedicatedRuntime(physical dedicatedStateIO, gate *dedicatedRuntimeGa
 // Close bars new requests, waits for admitted requests to finish, closes the
 // pinned state, then returns close uncertainty to the external provider.
 // The server embedding this handler must impose finite request/write timeouts.
-func (r *DedicatedRuntime) Close() error {
+func (r *DedicatedRuntime) Close() error { return r.CloseWithUncertainty(nil) }
+
+// CloseWithUncertainty preserves a caller-observed server drain failure in
+// the external release receipt; repeating close can never erase uncertainty.
+func (r *DedicatedRuntime) CloseWithUncertainty(uncertain error) error {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed {
-		return nil
+		return r.closeErr
 	}
 	r.closed = true
 	r.gate.failed.Store(true)
@@ -180,7 +185,9 @@ func (r *DedicatedRuntime) Close() error {
 	if r.closeState != nil {
 		e = r.closeState()
 	}
-	return errors.Join(e, r.gate.lease.CloseAfterDrain(e))
+	e = errors.Join(uncertain, e)
+	r.closeErr = errors.Join(e, r.gate.lease.CloseAfterDrain(e))
+	return r.closeErr
 }
 
 // All response data is withheld until a final verified authority check.

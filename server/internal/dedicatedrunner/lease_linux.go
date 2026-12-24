@@ -16,6 +16,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -80,6 +81,59 @@ func sign(key [32]byte, msg wireMessage) wireEnvelope {
 func verifyEnvelope(key [32]byte, e wireEnvelope) bool {
 	return hmac.Equal([]byte(e.MAC), []byte(sign(key, e.Message).MAC))
 }
+
+// Strictly reject repeated (including case aliases) object fields anywhere
+// in the bounded message before Go's case-insensitive struct decoding.
+func strictObjectJSON(raw []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	var scan func(int) bool
+	scan = func(depth int) bool {
+		if depth > 16 {
+			return false
+		}
+		t, e := d.Token()
+		if e != nil {
+			return false
+		}
+		switch t {
+		case json.Delim('{'):
+			seen := map[string]bool{}
+			for d.More() {
+				k, e := d.Token()
+				key, ok := k.(string)
+				key = strings.ToLower(key)
+				if e != nil || !ok || seen[key] || len(seen) >= 64 {
+					return false
+				}
+				seen[key] = true
+				if !scan(depth + 1) {
+					return false
+				}
+			}
+			end, e := d.Token()
+			return e == nil && end == json.Delim('}')
+		case json.Delim('['):
+			for d.More() {
+				if !scan(depth + 1) {
+					return false
+				}
+			}
+			end, e := d.Token()
+			return e == nil && end == json.Delim(']')
+		default:
+			if _, delimiter := t.(json.Delim); delimiter {
+				return false
+			}
+			return true
+		}
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' || !scan(0) {
+		return false
+	}
+	_, e := d.Token()
+	return e == io.EOF
+}
 func readPacket(c *net.UnixConn) (wireEnvelope, error) {
 	var zero wireEnvelope
 	var b [packetMax + 1]byte
@@ -87,6 +141,9 @@ func readPacket(c *net.UnixConn) (wireEnvelope, error) {
 	// than installing them into the child. MSG_CTRUNC rejects the packet.
 	n, on, flags, _, e := c.ReadMsgUnix(b[:], nil)
 	if e != nil || n == 0 || n > packetMax || on != 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+		return zero, ErrUnavailable
+	}
+	if !strictObjectJSON(b[:n]) {
 		return zero, ErrUnavailable
 	}
 	dec := json.NewDecoder(bytes.NewReader(b[:n]))
@@ -123,6 +180,7 @@ type LeaseClient struct {
 	sequence               uint64
 	expiry                 time.Time
 	active, failed, closed bool
+	closeErr               error
 }
 
 var _ app.DedicatedRuntimeAuthority = (*LeaseClient)(nil)
@@ -174,7 +232,8 @@ func (c *LeaseClient) rpc(kind string, uncertain bool) error {
 		return ErrUnavailable
 	}
 	msg := wireMessage{Version: 1, Kind: kind, Sequence: c.sequence, Challenge: hex.EncodeToString(nonce[:]), Binding: c.binding, Uncertain: uncertain}
-	if e := c.conn.SetDeadline(time.Now().Add(rpcDeadline)); e != nil {
+	started := time.Now()
+	if e := c.conn.SetDeadline(started.Add(rpcDeadline)); e != nil {
 		c.failed = true
 		return ErrUnavailable
 	}
@@ -203,7 +262,12 @@ func (c *LeaseClient) rpc(kind string, uncertain bool) error {
 		c.failed = true
 		return ErrUnavailable
 	}
-	c.expiry = time.Now().Add(time.Duration(r.TTLMS) * time.Millisecond)
+	expiry := started.Add(time.Duration(r.TTLMS) * time.Millisecond)
+	if !time.Now().Before(expiry) {
+		c.failed = true
+		return ErrUnavailable
+	}
+	c.expiry = expiry
 	return nil
 }
 func (c *LeaseClient) AcquireDedicatedRuntime(state volumeguard.Identity, content []volumeguard.Identity) (app.DedicatedRuntimeLease, error) {
@@ -242,7 +306,7 @@ func (c *LeaseClient) CloseAfterDrain(uncertain error) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil
+		return c.closeErr
 	}
 	var e error
 	if !c.active || c.failed || !time.Now().Before(c.expiry) {
@@ -252,7 +316,11 @@ func (c *LeaseClient) CloseAfterDrain(uncertain error) error {
 	}
 	c.closed = true
 	c.active = false
-	return errors.Join(e, c.conn.Close())
+	if uncertain != nil && e == nil {
+		e = ErrUnavailable
+	}
+	c.closeErr = errors.Join(e, c.conn.Close())
+	return c.closeErr
 }
 
 // Abort closes the transport without asserting drain. The supervisor must
@@ -266,6 +334,6 @@ func (c *LeaseClient) Abort() {
 	if !c.closed {
 		c.closed = true
 		c.failed = true
-		_ = c.conn.Close()
+		c.closeErr = errors.Join(ErrUnavailable, c.conn.Close())
 	}
 }

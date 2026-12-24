@@ -158,7 +158,7 @@ func TestDedicatedRateAndDeadline(t *testing.T) {
 		t.Fatal("unbounded state")
 	}
 	r, _ := dedicatedServerFixture(t)
-	g := &dedicatedServerGate{runtime: r, limiter: newDedicatedRateLimiter(), now: time.Now, deadline: time.Nanosecond}
+	g := &dedicatedServerGate{runtime: r, limiter: newDedicatedRateLimiter(), now: time.Now, deadline: time.Nanosecond, admission: make(chan struct{}, 2)}
 	q := httptest.NewRequest("POST", "https://fixture.invalid/session/login", strings.NewReader(`{"Name":"admin","Password":"fixture-password"}`))
 	q.Header.Set("Origin", "https://fixture.invalid")
 	q.Header.Set("Content-Type", "application/json")

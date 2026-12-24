@@ -4,13 +4,16 @@ package dedicatedrunner
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -122,8 +125,12 @@ func TestInheritedLeaseProtocol(t *testing.T) {
 				if mode == "uncertain" {
 					uncertain = ErrUnavailable
 				}
-				if e = lease.CloseAfterDrain(uncertain); e != nil {
-					t.Fatal(e)
+				e = lease.CloseAfterDrain(uncertain)
+				if mode == "normal" && (e != nil || lease.CloseAfterDrain(nil) != nil) {
+					t.Fatal("normal close failed")
+				}
+				if mode == "uncertain" && (!errors.Is(e, ErrUnavailable) || !errors.Is(lease.CloseAfterDrain(nil), ErrUnavailable)) {
+					t.Fatal("uncertainty erased")
 				}
 			} else {
 				if e == nil {
@@ -132,7 +139,7 @@ func TestInheritedLeaseProtocol(t *testing.T) {
 				if lease.VerifyDedicatedRuntime(b.State, b.Content) == nil {
 					t.Fatal("failed lease recovered")
 				}
-				if lease.CloseAfterDrain(nil) == nil {
+				if lease.CloseAfterDrain(nil) == nil || lease.CloseAfterDrain(nil) == nil {
 					t.Fatal("uncertain drain falsely acknowledged")
 				}
 			}
@@ -221,4 +228,166 @@ func TestRejectInheritedAncillaryRights(t *testing.T) {
 	if _, e = readPacket(u); e == nil {
 		t.Fatal("ancillary rights accepted")
 	}
+}
+
+func TestConservativeLeaseTTLAndAbortSticky(t *testing.T) {
+	b := fixtureBinding()
+	key := [32]byte{1}
+	f, peer := socketFixture(t)
+	defer f.Close()
+	defer peer.Close()
+	c, e := newLeaseClient(f, int32(os.Getpid()), uint32(os.Geteuid()), key, b)
+	if e != nil {
+		t.Fatal(e)
+	}
+	received := make(chan time.Time, 1)
+	done := make(chan error, 1)
+	go func() {
+		req, e := readPacket(peer)
+		if e != nil {
+			done <- e
+			return
+		}
+		received <- time.Now()
+		time.Sleep(150 * time.Millisecond)
+		m := req.Message
+		m.Kind = "acquire_ack"
+		m.OK = true
+		m.TTLMS = 3000
+		done <- writePacket(peer, sign(key, m))
+	}()
+	if _, e = c.AcquireDedicatedRuntime(b.State, b.Content); e != nil {
+		t.Fatal(e)
+	}
+	at := <-received
+	if e = <-done; e != nil {
+		t.Fatal(e)
+	}
+	if c.expiry.After(at.Add(3*time.Second + 20*time.Millisecond)) {
+		t.Fatal("RPC latency extended lease")
+	}
+	c.Abort()
+	if !errors.Is(c.CloseAfterDrain(nil), ErrUnavailable) || !errors.Is(c.CloseAfterDrain(nil), ErrUnavailable) {
+		t.Fatal("abort uncertainty erased")
+	}
+}
+func TestStrictInheritedJSON(t *testing.T) {
+	for _, raw := range []string{" ", "[]", `{"version":1,"version":2}`, `{"version":1,"Version":2}`, `{"binding":{"state":1,"state":2}}`, `{}{}`} {
+		if strictObjectJSON([]byte(raw)) {
+			t.Fatal("invalid/duplicate JSON accepted")
+		}
+	}
+	if !strictObjectJSON([]byte(`{"version":1,"binding":{"state":1,"content":[{"uuid":"x"}]}}`)) {
+		t.Fatal("valid JSON denied")
+	}
+}
+
+func TestInheritedManifestPipeChild(t *testing.T) {
+	if os.Getenv("MOUNVIX_PIPE_FIXTURE_CHILD") != "1" {
+		return
+	}
+	f, e := OpenManifestPipeFD(3)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	if e = f.SetReadDeadline(time.Now().Add(60 * time.Millisecond)); e != nil {
+		t.Fatal(e)
+	}
+	var b [1]byte
+	if _, e = f.Read(b[:]); !errors.Is(e, os.ErrDeadlineExceeded) {
+		t.Fatal("inherited blocking pipe did not time out")
+	}
+}
+func TestActualInheritedBlockingPipe(t *testing.T) {
+	var pair [2]int
+	if e := unix.Pipe2(pair[:], unix.O_CLOEXEC); e != nil {
+		t.Fatal(e)
+	}
+	reader := os.NewFile(uintptr(pair[0]), "fixture-reader")
+	writer := os.NewFile(uintptr(pair[1]), "fixture-writer")
+	defer reader.Close()
+	defer writer.Close()
+	// Ensure read end is genuinely blocking before crossing exec.
+	if e := unix.SetNonblock(pair[0], false); e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestInheritedManifestPipeChild$")
+	cmd.Env = append(os.Environ(), "MOUNVIX_PIPE_FIXTURE_CHILD=1")
+	cmd.ExtraFiles = []*os.File{reader}
+	if out, e := cmd.CombinedOutput(); e != nil {
+		t.Fatalf("inherited pipe fixture failed: %v %s", e, out)
+	}
+	fifo := t.TempDir() + "/named"
+	if e := unix.Mkfifo(fifo, 0600); e != nil {
+		t.Fatal(e)
+	}
+	fd, e := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer unix.Close(fd)
+	if f, e := OpenManifestPipeFD(fd); e == nil {
+		f.Close()
+		t.Fatal("named FIFO accepted")
+	}
+}
+
+type supervisedFixture struct {
+	serve    func() error
+	close    func() error
+	shutdown func() error
+}
+
+func (s *supervisedFixture) ServeTLS(net.Listener, string, string) error { return s.serve() }
+func (s *supervisedFixture) Close() error                                { return s.close() }
+func (s *supervisedFixture) Shutdown(context.Context) error              { return s.shutdown() }
+func TestSupervisedServerLifecycle(t *testing.T) {
+	t.Run("unexpected serve exit drains", func(t *testing.T) {
+		shutdown := false
+		closed := false
+		s := &supervisedFixture{serve: func() error { return ErrUnavailable }, shutdown: func() error { shutdown = true; return nil }, close: func() error { t.Fatal("unexpected force close"); return nil }}
+		e := serveSupervised(context.Background(), s, nil, func() error { return nil }, func(uncertain error) error {
+			closed = true
+			if !shutdown || uncertain != nil {
+				t.Fatal("drain order")
+			}
+			return nil
+		})
+		if !errors.Is(e, ErrUnavailable) || !closed || !shutdown {
+			t.Fatal("unexpected exit ignored")
+		}
+	})
+	t.Run("cancel before serve", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s := &supervisedFixture{serve: func() error { t.Fatal("canceled serve"); return nil }, shutdown: func() error { return nil }, close: func() error { return nil }}
+		closed := false
+		if e := serveSupervised(ctx, s, nil, func() error { t.Fatal("canceled verify"); return nil }, func(error) error { closed = true; return nil }); !errors.Is(e, ErrUnavailable) || !closed {
+			t.Fatal("canceled invocation not closed")
+		}
+	})
+	t.Run("authority loss forces close first", func(t *testing.T) {
+		ended := make(chan struct{})
+		forced := false
+		calls := 0
+		s := &supervisedFixture{serve: func() error { <-ended; return http.ErrServerClosed }, shutdown: func() error { t.Fatal("graceful shutdown on revoked authority"); return nil }, close: func() error { forced = true; close(ended); return nil }}
+		e := serveSupervised(context.Background(), s, nil, func() error {
+			calls++
+			if calls > 1 {
+				return ErrUnavailable
+			}
+			return nil
+		}, func(uncertain error) error {
+			if !forced || uncertain == nil {
+				t.Fatal("false clean drain")
+			}
+			return nil
+		})
+		if !errors.Is(e, ErrUnavailable) || !forced {
+			t.Fatal("revocation not forced")
+		}
+	})
 }

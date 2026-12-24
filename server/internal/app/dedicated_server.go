@@ -113,10 +113,11 @@ func dedicatedSessionRateKey(q *http.Request) *[32]byte {
 }
 
 type dedicatedServerGate struct {
-	runtime  *DedicatedRuntime
-	limiter  *dedicatedRateLimiter
-	now      func() time.Time
-	deadline time.Duration
+	runtime   *DedicatedRuntime
+	limiter   *dedicatedRateLimiter
+	now       func() time.Time
+	deadline  time.Duration
+	admission chan struct{}
 }
 
 func (g *dedicatedServerGate) ServeHTTP(w http.ResponseWriter, q *http.Request) {
@@ -125,6 +126,15 @@ func (g *dedicatedServerGate) ServeHTTP(w http.ResponseWriter, q *http.Request) 
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	if !secureDedicatedRequest(q, false) || len(q.URL.Path) > 256 || len(q.URL.RawQuery) > 512 || len(q.URL.RawPath) > 768 {
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	// Bound all requests before the external RPC or runtime lock. This
+	// separate gate cannot contend for the runtime's own two slots.
+	select {
+	case g.admission <- struct{}{}:
+		defer func() { <-g.admission }()
+	default:
+		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
 	// No expensive volume probe before the rate gate. The lifetime lease is
@@ -217,7 +227,7 @@ func NewDedicatedServer(runtime *DedicatedRuntime) (*http.Server, error) {
 	if runtime.closed || runtime.state == nil || runtime.state.Verify() != nil {
 		return nil, ErrDedicatedState
 	}
-	gate := &dedicatedServerGate{runtime: runtime, limiter: newDedicatedRateLimiter(), now: time.Now, deadline: dedicatedAuthDeadline}
+	gate := &dedicatedServerGate{runtime: runtime, limiter: newDedicatedRateLimiter(), now: time.Now, deadline: dedicatedAuthDeadline, admission: make(chan struct{}, 2)}
 	return &http.Server{
 		Handler:           gate,
 		ReadHeaderTimeout: dedicatedHeaderTimeout,

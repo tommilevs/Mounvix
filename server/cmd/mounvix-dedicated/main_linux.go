@@ -22,7 +22,10 @@ func run() int {
 		return 2
 	}
 	// Only inherited exact descriptors; no default path, no new listener.
-	m := os.NewFile(uintptr(*manifest), "manifest")
+	m, e := dedicatedrunner.OpenManifestPipeFD(*manifest)
+	if e != nil {
+		return 2
+	}
 	l := os.NewFile(uintptr(*lease), "lease")
 	s := os.NewFile(uintptr(*listener), "listener")
 	if m == nil || l == nil || s == nil {
