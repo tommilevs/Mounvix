@@ -314,3 +314,28 @@ verification.
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest -v test_guest_observation_reader.py test_drain_phase.py test_linux_observation.py test_fence.py test_supervisor.py
 ```
+
+### Additional pre-raw gate
+
+Live reader must obtain independent current RuntimeProof with all of
+namespace_policy_exact, task_inventory_complete and raw_alias_inventory_complete
+explicitly verified (no defaults); this is additional to host admission,
+cgroup nondelegation, migration block and device ACL. These conditions cover
+all relevant tasks/threads, user namespace policy and raw alias inventory
+outside the fixed reader view. The reader does not establish those facts
+from a leader process or PID listing alone.
+
+Before opening either raw node and again afterwards, the fixed PID1 and
+supervisor process identities, root status, mount/net/pid/user namespace
+links and initial UID/GID maps are read and compared with exact capture.
+Outer PID1 mount table must not contain either dedicated device or its
+expected mount path/raw source aliases. Own mount table must be private
+(nonpropagating) and both exact mounts must be RO. Both private raw node
+lstat identities and bounded UUID maps are checked before either O_PATH,
+then pinned source read verifies BLKROGET and exact identity. Any read error,
+unknown, changed maps/inventory, or time budget expiry refuses raw admission.
+These checks do not prove continuous exclusion of concurrent mount changes;
+external retained fencing/watchdog and per-task completeness remain mandatory.
+No actual guest collector test was performed, nor is D-state explicitly
+rejected by the stat parser. Multiple bounded reads may exceed the fixed
+250ms budget on actual guest; that is an honest HOLD, never a relaxed bound.

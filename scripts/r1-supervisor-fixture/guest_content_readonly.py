@@ -63,7 +63,7 @@ class LinuxReceiptReader:
                 views=reader.volumes(gate)
                 require(volume_views(spec.capture,mounts,views.snapshots,views.nodes,True)
                         ==admission.observation.volumes)
-                require(reader.mountinfo(gate)==mounts)
+                require(reader._pre_raw_topology(gate)[2]==mounts)
                 reader.end_gate(spec,admission.proof,gate)
             finally:
                 reader.end_sample()
@@ -76,6 +76,7 @@ class LinuxReceiptReader:
             with reader._dir(("dev",),budget) as dev, reader._dir(("run","mounvix-r1-lab",spec.nonce,label),budget) as root:
                 # Pin the exact raw node using O_PATH, not a read open on
                 # arbitrary type/path. Only own kernel link is opened O_RDONLY.
+                admission.checked(spec,time.monotonic_ns)
                 pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dev)
                 try:
                     native=os.fstat(pin)
@@ -85,6 +86,7 @@ class LinuxReceiptReader:
                             and meta.uid==0 and meta.gid==20001 and stat.S_IMODE(meta.mode)==0o440
                             and meta==reader._lstat_at(dev,name,budget))
                     with reader._dir(("proc",str(os.getpid()),"fd"),budget) as ownfds:
+                        admission.checked(spec,time.monotonic_ns)
                         raw=os.open(str(pin),os.O_RDONLY|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=ownfds)
                         try:
                             require(_meta(os.fstat(raw))==meta)

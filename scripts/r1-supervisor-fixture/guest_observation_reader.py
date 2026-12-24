@@ -56,6 +56,8 @@ class RuntimeProof:
 
     Real caller must supply exact host admission, nondelegated cgroup and
     migration/device ACL proof, process reap evidence and exact retained pins.
+    Namespace policy, all-task/thread completeness and raw alias inventory
+    outside the reader view must be independently verified; none is inferred.
     """
     nonce: str
     plan_sha256: str
@@ -70,6 +72,9 @@ class RuntimeProof:
     reaped: tuple
     pins: tuple
     content: tuple
+    namespace_policy_exact: bool
+    task_inventory_complete: bool
+    raw_alias_inventory_complete: bool
 
     def checked(self, spec, budget):
         now = budget.check()
@@ -79,7 +84,8 @@ class RuntimeProof:
                 and self.observed_ns >= 0
                 and all(x is True for x in (self.host_admission, self.nondelegated,
                                              self.migration_blocked, self.device_acl_exact,
-                                             self.raw_child_read_approved)))
+                                             self.raw_child_read_approved,self.namespace_policy_exact,
+                                             self.task_inventory_complete,self.raw_alias_inventory_complete)))
         tracked, reaped = process_set(self.tracked), process_set(self.reaped)
         require(spec.capture.leader in tracked and reaped <= tracked
                 and type(self.pins) is tuple and len(self.pins) <= 64

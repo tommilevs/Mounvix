@@ -6,6 +6,7 @@ nodes can enter live reads. Tests use pure helpers and fake readers.
 """
 from array import array
 from contextlib import contextmanager
+from dataclasses import dataclass
 import ctypes
 import fcntl
 import os
@@ -18,6 +19,7 @@ from guest_observation_reader import Budget, GuestReadSpec, RuntimeProof, Cgroup
 from linux_observation import (
     BlockNode, FDRecord, MAX_FDS, MAX_PROC, PinFD, ProcSnapshot, StatMeta, VolumeSnapshot,
     MAX_MOUNTINFO, MAX_SMALL, parse_proc_stat, parse_ns_link, parse_mountinfo, parse_fdinfo,
+    PidStamp, Status, INITIAL_ID_MAP, parse_id_map, parse_status,
 )
 
 BLKROGET = 0x125e  # Linux block ioctl _IO(0x12,94), read-only query
@@ -94,10 +96,62 @@ def _meta(st):
                     st.st_uid,st.st_gid,st.st_nlink,(os.major(st.st_rdev),os.minor(st.st_rdev))).checked()
 
 
+@dataclass(frozen=True, slots=True)
+class NamespaceIdentity:
+    process: PidStamp
+    status: Status
+    namespaces: tuple
+    uid_map: tuple
+    gid_map: tuple
+
+
+def namespace_identity(raw_stat, raw_status, links, uid_map, gid_map):
+    """Pure fixed PID identity parser; no raw/device access."""
+    require(type(links) is tuple and len(links)==4)
+    process=parse_proc_stat(raw_stat)
+    status=parse_status(raw_status)
+    require(status.pid==status.tgid==process.pid and status.uid==status.gid==(0,0,0,0))
+    return NamespaceIdentity(process,status,
+                             tuple(parse_ns_link(v,k) for v,k in zip(links,("mnt","net","pid","user"))),
+                             parse_id_map(uid_map),parse_id_map(gid_map))
+
+
+def verify_namespace_pair(spec, own, outer):
+    require(type(spec) is GuestReadSpec and type(own) is type(outer) is NamespaceIdentity)
+    expected=spec.capture.owner
+    require(own.process.process()==expected.supervisor and outer.process.pid==1
+            and own.namespaces[:3]==(expected.mount_ns,expected.net_ns,expected.pid_ns)
+            and outer.namespaces[:2]==(expected.outer_mount_ns,expected.outer_net_ns)
+            and own.namespaces[0]!=outer.namespaces[0] and own.namespaces[1]!=outer.namespaces[1]
+            and own.namespaces[3]==outer.namespaces[3]
+            and own.uid_map==own.gid_map==outer.uid_map==outer.gid_map==INITIAL_ID_MAP)
+
+
+def precheck_outer_mounts(spec,raw_mountinfo):
+    """Outer PID1 must not mount/alias either exact dedicated test disk."""
+    spec.checked()
+    mounts=parse_mountinfo(raw_mountinfo)
+    require(any(m.point=="/" for m in mounts))
+    for volume in spec.capture.volumes:
+        require(not any(m.device==volume.device or m.source==volume.raw_path
+                        or m.point==volume.path or m.point.startswith(volume.path+"/")
+                        for m in mounts))
+
+
+def check_raw_metadata(spec,volume,meta):
+    require(type(meta) is StatMeta and any(volume is v for v in spec.capture.volumes))
+    meta.checked()
+    require(stat.S_ISBLK(meta.mode) and meta.dev==volume.raw_node_fs
+            and meta.inode==volume.raw_node_inode and meta.rdev==volume.device
+            and meta.uid==0 and meta.gid==spec.capture.credentials.gid
+            and stat.S_IMODE(meta.mode)==0o440 and meta.nlink==1)
+
+
 def precheck_volume_mounts(spec,raw_mountinfo):
     """Fixed private mount/RO gates before any device open."""
     spec.checked()
     mounts=parse_mountinfo(raw_mountinfo)
+    require(all(m.private for m in mounts))
     private_dev=[x for x in mounts if x.point=="/dev"]
     require(len(private_dev)==1 and private_dev[0].fs_type=="tmpfs"
             and private_dev[0].root=="/" and private_dev[0].private
@@ -282,8 +336,8 @@ class LinuxGuestReader:
                                interfaces=names,lo_target=target,lo_type=lo)
         # Guest identity passed. Now verify the exact current root supervisor
         # process and namespaces, not a guessed or ambient PID.
-        with self._dir(("proc",str(os.getpid())),budget) as proc:
-            self._check_owner(proc,budget)
+        before=self._namespace_pair(budget)
+        require(self._namespace_pair(budget)==before)
         proof.checked(spec,budget)
         return boot
 
@@ -310,6 +364,41 @@ class LinuxGuestReader:
             raw=tuple(self._link_at(ns,k,budget) for k in ("mnt","net","pid"))
         got=tuple(parse_ns_link(v,k) for v,k in zip(raw,("mnt","net","pid")))
         require(got == (expected.mount_ns,expected.net_ns,expected.pid_ns))
+
+    def _namespace_identity(self,pid,budget):
+        require(pid in (1,self._spec.capture.owner.supervisor.pid))
+        with self._dir(("proc",str(pid)),budget) as proc:
+            pin=_meta(os.fstat(proc))
+            def read():
+                st=self._read_at(proc,"stat",8192,budget)[0]
+                status=self._read_at(proc,"status",MAX_SMALL,budget)[0]
+                with self._subdir(proc,"ns",budget) as ns:
+                    links=tuple(self._link_at(ns,k,budget) for k in ("mnt","net","pid","user"))
+                uid,gid=(self._read_at(proc,k,4096,budget)[0] for k in ("uid_map","gid_map"))
+                return namespace_identity(st,status,links,uid,gid)
+            before=read()
+            require(before.process.pid==pid and read()==before and _meta(os.fstat(proc))==pin)
+            return before
+
+    def _namespace_pair(self,budget):
+        owner=self._spec.capture.owner
+        own=self._namespace_identity(owner.supervisor.pid,budget)
+        outer=self._namespace_identity(1,budget)
+        verify_namespace_pair(self._spec,own,outer)
+        return own,outer
+
+    def _pre_raw_topology(self,budget):
+        before=self._namespace_pair(budget)
+        # Exact fixed PID1 mount table, not a scan of unrelated namespace FDs.
+        outer=self._read(("proc","1","mountinfo"),MAX_MOUNTINFO,budget)
+        precheck_outer_mounts(self._spec,outer)
+        own=self.mountinfo(budget)
+        precheck_volume_mounts(self._spec,own)
+        require(self._namespace_pair(budget)==before
+                and self._read(("proc","1","mountinfo"),MAX_MOUNTINFO,budget)==outer
+                and self.mountinfo(budget)==own)
+        return before,outer,own
+
 
     def mountinfo(self,budget):
         self._allowed(budget)
@@ -396,17 +485,16 @@ class LinuxGuestReader:
         budget.check()
         require(self._proof.raw_child_read_approved is True and name in RAW_NAMES
                 and volume.raw_path == "/dev/"+name)
+        self._proof.checked(self._spec,budget)
         pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=dev)
         try:
             meta=_meta(os.fstat(pin))
-            require(stat.S_ISBLK(meta.mode) and meta.dev==volume.raw_node_fs
-                    and meta.inode==volume.raw_node_inode and meta.rdev==volume.device
-                    and meta.uid==0 and meta.gid==self._spec.capture.credentials.gid
-                    and stat.S_IMODE(meta.mode)==0o440
-                    and meta==self._lstat_at(dev,name,budget))
+            check_raw_metadata(self._spec,volume,meta)
+            require(meta==self._lstat_at(dev,name,budget))
             with self._dir(("proc",str(os.getpid()),"fd"),budget) as fds:
                 budget.check()
                 # Kernel link of our own still-open O_PATH descriptor only.
+                self._proof.checked(self._spec,budget)
                 raw=os.open(str(pin),os.O_RDONLY|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=fds)
                 try:
                     require(_meta(os.fstat(raw))==meta)
@@ -494,7 +582,7 @@ class LinuxGuestReader:
         self._allowed(budget)
         # Prove exact immutable private block presentations before any raw
         # node open, not only after the later full observation comparison.
-        precheck_volume_mounts(self._spec,self.mountinfo(budget))
+        topology=self._pre_raw_topology(budget)
         result=[]
         nodes=[]
         with self._dir(("dev",),budget) as dev:
@@ -512,14 +600,34 @@ class LinuxGuestReader:
                     require(stat.S_ISLNK(m.mode) and self._link_at(dev,name,budget)==DEV_LINKS[name].encode())
                 else:
                     require(name=="disk" and stat.S_ISDIR(m.mode))
-            for volume,label in zip(self._spec.capture.volumes,("state","content")):
-                raw,data=self._raw_node(dev,"mounvix-r1-"+label,volume,budget)
+            # Both exact raw nodes and all allowed UUID aliases proven by
+            # metadata only before the FIRST raw O_PATH. No unknown path IO.
+            prepared=[]
+            for volume in self._spec.capture.volumes:
+                name=volume.raw_path[5:]
+                meta=self._lstat_at(dev,name,budget)
+                check_raw_metadata(self._spec,volume,meta)
+                mapping=self._uuid_map(dev,volume,meta,budget)
+                prepared.append((volume,name,meta,mapping))
+            def check_prepared():
+                self._proof.checked(self._spec,budget)
+                require(self._names(dev,32,budget)==names)
+                for v,n,m,mp in prepared:
+                    require(self._lstat_at(dev,n,budget)==m and self._uuid_map(dev,v,m,budget)==mp)
+                require(self._pre_raw_topology(budget)==topology)
+                self._proof.checked(self._spec,budget)
+            for volume,name,meta,mapping_before in prepared:
+                check_prepared()
+                raw,data=self._raw_node(dev,name,volume,budget)
+                require(raw==meta)
+                label=volume.path.rsplit("/",1)[1]
                 nodes.append(BlockNode(volume.raw_path,raw))
                 with self._dir(("run","mounvix-r1-lab",self._spec.nonce,label),budget) as root:
                     rootmeta=_meta(os.fstat(root))
                     marker,markmeta=self._pinned_marker(root,rootmeta,volume,budget)
                 mapping,mapping_meta=self._uuid_map(dev,volume,raw,budget)
+                require((mapping,mapping_meta)==mapping_before)
                 result.append(VolumeSnapshot(volume.path,rootmeta,markmeta,marker,volume.raw_path,
                                              raw,data,b"1\n",mapping,mapping_meta))
-            require(self._names(dev,32,budget)==names)
+            check_prepared()
         return VolumeRead(tuple(result),tuple(nodes))

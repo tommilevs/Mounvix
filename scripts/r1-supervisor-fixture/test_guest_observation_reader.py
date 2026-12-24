@@ -47,7 +47,7 @@ def adapted(final=False):
 
 
 def proof(b,now):
-    return RuntimeProof(NONCE,PLAN,OWNER,now,True,True,True,True,True,b.tracked,b.reaped,b.pins,b.content)
+    return RuntimeProof(NONCE,PLAN,OWNER,now,True,True,True,True,True,b.tracked,b.reaped,b.pins,b.content,True,True,True)
 
 
 class FakeReader:
@@ -160,6 +160,71 @@ class GuestReaderTests(unittest.TestCase):
                     good+b"60 1 252:1 / /alias ro - ext4 /dev/mounvix-r1-state ro\n"):
             with self.assertRaises(ValueError): precheck_volume_mounts(SPEC,bad)
 
+    def test_outer_identity_maps_propagation_and_aliases_denied_before_raw(self):
+        from contextlib import contextmanager
+        from guest_linux_readonly import LinuxGuestReader, namespace_identity
+        from guest_observation_reader import Budget
+        from test_linux_observation import statline,statusline,links,IDMAP
+        b=adapted()
+        good=b.mountinfo+b"4 1 0:56 / /dev rw,nosuid,noexec - tmpfs tmpfs rw\n"
+        outer_mount=b"1 2 0:29 / / rw shared:1 - ext4 /dev/vda rw\n"
+        own=namespace_identity(statline(OWNER.supervisor.pid,OWNER.supervisor.start_ticks),
+                               statusline(OWNER.supervisor.pid),links(OWNER.mount_ns,OWNER.net_ns,OWNER.pid_ns),
+                               IDMAP,IDMAP)
+        outer=namespace_identity(statline(1,1),statusline(1),
+                                 links(OWNER.outer_mount_ns,OWNER.outer_net_ns,OWNER.pid_ns),IDMAP,IDMAP)
+        class FakePreRaw(LinuxGuestReader):
+            def __init__(self,outer_id=outer,own_id=own,mount=good,out_mount=outer_mount,alias=False,bad_raw=False,age=False):
+                super().__init__(SPEC)
+                self.now=1_000_000_000
+                self.age=age
+                self._active=Budget(lambda:self.now)
+                self._proof=proof(b,self.now-200_000_000 if age else self.now)
+                self.outer_id,self.own_id,self.mount,self.out_mount=outer_id,own_id,mount,out_mount
+                self.alias,self.bad_raw=alias,bad_raw
+                self.raw_calls=0
+            def _pre_raw_topology(self,budget):
+                out=super()._pre_raw_topology(budget)
+                if self.age: self.now+=60_000_000
+                return out
+            def _namespace_identity(self,pid,budget):
+                return self.outer_id if pid==1 else self.own_id
+            def _read(self,components,limit,budget):
+                if components==("proc","1","mountinfo"): return self.out_mount
+                raise AssertionError("unexpected path")
+            def mountinfo(self,budget): return self.mount
+            @contextmanager
+            def _dir(self,components,budget):
+                if components!=("dev",): raise AssertionError("unexpected dir")
+                yield "dev"
+            def _names(self,parent,limit,budget):
+                return ("mounvix-r1-content","mounvix-r1-state")
+            def _lstat_at(self,parent,name,budget):
+                v=b.volumes[0 if name.endswith("state") else 1].raw
+                return replace(v,rdev=b.volumes[0].raw.rdev) if self.bad_raw and name.endswith("content") else v
+            def _uuid_map(self,dev,v,rawmeta,budget):
+                if self.alias and v is SPEC.capture.volumes[1]: raise ValueError("fixture alien UUID")
+                return "",None
+            def _raw_node(self,*args,**kwargs):
+                self.raw_calls+=1
+                raise RuntimeError("raw API reached")
+        cases=(dict(outer_id=replace(outer,namespaces=(OWNER.mount_ns,*outer.namespaces[1:]))),
+               dict(outer_id=replace(outer,namespaces=(outer.namespaces[0],OWNER.net_ns,*outer.namespaces[2:]))),
+               dict(outer_id=replace(outer,namespaces=(*outer.namespaces[:3],999))),
+               dict(outer_id=replace(outer,uid_map=((0,1000,1),))),
+               dict(own_id=replace(own,gid_map=((0,1000,1),))),
+               dict(mount=good.replace(b"/ / rw -",b"/ / rw shared:1 -",1)),
+               dict(out_mount=outer_mount+b"40 1 252:1 / /alias ro - ext4 /dev/vdb ro\n"),
+               dict(alias=True),dict(bad_raw=True),dict(age=True))
+        for kw in cases:
+            r=FakePreRaw(**kw)
+            with self.assertRaises(ValueError): r.volumes(r._active)
+            self.assertEqual(r.raw_calls,0)
+        r=FakePreRaw()
+        with self.assertRaisesRegex(RuntimeError,"raw API reached"): r.volumes(r._active)
+        self.assertEqual(r.raw_calls,1)
+
+
     def test_fake_reader_complete_live_then_retained_final_receipts(self):
         now=[1_000_000_001]
         b=adapted()
@@ -188,7 +253,8 @@ class GuestReaderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             SnapshotCollector(spec=SPEC,reader=reader,clock=lambda:now).collect(1,proof(b,now))
         self.assertEqual(reader.calls,["gate","end"])
-        for field in ("host_admission","nondelegated","migration_blocked","device_acl_exact","raw_child_read_approved"):
+        for field in ("host_admission","nondelegated","migration_blocked","device_acl_exact","raw_child_read_approved",
+                      "namespace_policy_exact","task_inventory_complete","raw_alias_inventory_complete"):
             reader=FakeReader(b)
             with self.assertRaises(ValueError):
                 SnapshotCollector(spec=SPEC,reader=reader,clock=lambda:now).collect(1,replace(proof(b,now),**{field:False}))
