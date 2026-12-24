@@ -32,6 +32,7 @@ const (
 	DeliveryCancelled DeliveryStatus = "cancelled"
 	Expired           DeliveryStatus = "expired"
 	Exhausted         DeliveryStatus = "exhausted"
+	Quarantined       DeliveryStatus = "quarantined"
 )
 
 type DeliveryPolicy struct {
@@ -52,6 +53,10 @@ type Delivery struct {
 	Revision                       uint64
 	Attempts                       int
 	UpdatedAt, ReadyAt, LeaseUntil time.Time
+	ActorID                        string           `json:",omitempty"`
+	TargetRevision                 string           `json:",omitempty"`
+	ReceiptID                      string           `json:",omitempty"`
+	QuarantineReason               QuarantineReason `json:",omitempty"`
 }
 type Claim struct {
 	Intent   Intent
@@ -68,14 +73,15 @@ type envelope struct {
 	Digest string
 }
 type Outbox struct {
-	mu        sync.Mutex
-	dir, lock *os.File
-	state     checkpoint
-	p         Policy
-	rules     []Rule
-	catalog   Catalog
-	delivery  DeliveryPolicy
-	closed    bool
+	mu         sync.Mutex
+	dispatchMu sync.Mutex
+	dir, lock  *os.File
+	state      checkpoint
+	p          Policy
+	rules      []Rule
+	catalog    Catalog
+	delivery   DeliveryPolicy
+	closed     bool
 }
 
 func configDigest(p Policy, r []Rule, c Catalog, d DeliveryPolicy) string {
@@ -198,7 +204,7 @@ func (o *Outbox) Close() error {
 }
 func deadline(i Intent, p Policy) time.Time { return i.NextLineage.RootAt.Add(p.MaxCorrelationAge) }
 func terminal(s DeliveryStatus) bool {
-	return s == Acknowledged || s == DeliveryCancelled || s == Expired || s == Exhausted
+	return s == Acknowledged || s == DeliveryCancelled || s == Expired || s == Exhausted || s == Quarantined
 }
 func (o *Outbox) validate(c checkpoint) error {
 	if c.Version != 1 || c.ConfigDigest != configDigest(o.p, o.rules, o.catalog, o.delivery) || validateState(c.State, o.p) != nil || c.Outbox == nil || len(c.Outbox) != len(c.State.Intents) {
@@ -210,10 +216,17 @@ func (o *Outbox) validate(c checkpoint) error {
 	}
 	for _, d := range c.Outbox {
 		i, ok := ids[d.IntentID]
-		if !ok || d.Revision == 0 || d.Revision > uint64(2*o.delivery.MaxAttempts+3) || d.Attempts < 0 || d.Attempts > o.delivery.MaxAttempts || d.UpdatedAt.Before(i.PlannedAt) || d.UpdatedAt.After(c.State.Watermark) {
+		if !ok || d.Revision == 0 || d.Revision > uint64(3*o.delivery.MaxAttempts+3) || d.Attempts < 0 || d.Attempts > o.delivery.MaxAttempts || d.UpdatedAt.Before(i.PlannedAt) || d.UpdatedAt.After(c.State.Watermark) {
 			return ErrInvalidState
 		}
 		delete(ids, d.IntentID)
+		if (d.ActorID == "") != (d.TargetRevision == "") || d.ActorID != "" && (!token(d.ActorID, 64) || !hexDigest(d.TargetRevision) || d.Attempts == 0) ||
+			d.ReceiptID != "" && (!token(d.ReceiptID, 128) || d.Status != Acknowledged || d.ActorID == "") ||
+			d.Status == Acknowledged && d.ActorID != "" && d.ReceiptID == "" ||
+			(d.Status == Quarantined) != validQuarantine(d.QuarantineReason) ||
+			d.Status != Quarantined && d.QuarantineReason != "" {
+			return ErrInvalidState
+		}
 		switch d.Status {
 		case Pending:
 			if d.Attempts >= o.delivery.MaxAttempts || !d.LeaseUntil.IsZero() || d.ReadyAt.Before(d.UpdatedAt) || !d.ReadyAt.Before(deadline(i, o.p)) {
@@ -223,7 +236,7 @@ func (o *Outbox) validate(c checkpoint) error {
 			if d.Attempts == 0 || !d.ReadyAt.IsZero() || !d.LeaseUntil.After(d.UpdatedAt) || d.LeaseUntil.After(d.UpdatedAt.Add(o.delivery.Lease)) || d.LeaseUntil.After(deadline(i, o.p)) {
 				return ErrInvalidState
 			}
-		case Acknowledged, DeliveryCancelled, Expired, Exhausted:
+		case Acknowledged, DeliveryCancelled, Expired, Exhausted, Quarantined:
 			if !d.ReadyAt.IsZero() || !d.LeaseUntil.IsZero() || d.Status == Acknowledged && d.Attempts == 0 || d.Status == Exhausted && d.Attempts != o.delivery.MaxAttempts {
 				return ErrInvalidState
 			}
@@ -298,7 +311,10 @@ func (o *Outbox) transition(now time.Time) (checkpoint, error) {
 			continue
 		}
 		if !terminal(d.Status) {
-			if !now.Before(deadline(i, o.p)) {
+			if d.Status == Claimed && d.ActorID != "" && (!now.Before(deadline(i, o.p)) || !now.Before(d.LeaseUntil) && d.Attempts >= o.delivery.MaxAttempts) {
+				d = finish(d, Quarantined, now)
+				d.QuarantineReason = OutcomeUnknown
+			} else if !now.Before(deadline(i, o.p)) {
 				d = finish(d, Expired, now)
 			} else if d.Status == Claimed && !now.Before(d.LeaseUntil) {
 				if d.Attempts >= o.delivery.MaxAttempts {
@@ -419,6 +435,9 @@ func (o *Outbox) resolve(now time.Time, id string, revision uint64, status Deliv
 	if d.Revision != revision || terminal(d.Status) || status != DeliveryCancelled && d.Status != Claimed {
 		return Delivery{}, ErrOutboxCAS
 	}
+	if status == Acknowledged && d.ActorID != "" {
+		return Delivery{}, ErrOutboxCAS
+	}
 	if status == Pending {
 		if retry < time.Second || retry > o.delivery.MaxRetry {
 			return Delivery{}, ErrInvalidConfig
@@ -428,6 +447,10 @@ func (o *Outbox) resolve(now time.Time, id string, revision uint64, status Deliv
 		} else if !now.Add(retry).Before(deadline(i, o.p)) {
 			status = Expired
 		}
+	}
+	if status == DeliveryCancelled && d.Status == Claimed && d.ActorID != "" {
+		status = Quarantined
+		d.QuarantineReason = OutcomeUnknown
 	}
 	d = finish(d, status, now)
 	if status == Pending {
