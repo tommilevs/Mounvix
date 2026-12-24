@@ -100,15 +100,16 @@ func (d *requestDiagnostics) record(now time.Time, id, subsystem, method string,
 }
 
 type diagnosticFilter struct {
-	Level, Subsystem, RequestID string
-	Limit                       int
+	Level, Subsystem, RequestID, Code string
+	Limit                             int
 }
 
 var diagnosticLevels = []string{"info", "warn", "error"}
+var diagnosticCodes = []string{"http_4xx", "http_5xx", "slow_request", "mutation"}
 var diagnosticSubsystems = []string{"webdav", "backup", "shares", "auth", "jobs", "notifications", "feeds", "ai", "media", "panel"}
 
 func parseDiagnosticFilter(q url.Values) (diagnosticFilter, error) {
-	f := diagnosticFilter{Level: q.Get("level"), Subsystem: q.Get("subsystem"), RequestID: q.Get("request_id"), Limit: 100}
+	f := diagnosticFilter{Level: q.Get("level"), Subsystem: q.Get("subsystem"), RequestID: q.Get("request_id"), Code: q.Get("code"), Limit: 100}
 	has := func(values []string, value string) bool {
 		for _, v := range values {
 			if v == value {
@@ -117,7 +118,7 @@ func parseDiagnosticFilter(q url.Values) (diagnosticFilter, error) {
 		}
 		return false
 	}
-	if f.Level != "" && !has(diagnosticLevels, f.Level) || f.Subsystem != "" && !has(diagnosticSubsystems, f.Subsystem) {
+	if f.Level != "" && !has(diagnosticLevels, f.Level) || f.Subsystem != "" && !has(diagnosticSubsystems, f.Subsystem) || f.Code != "" && !has(diagnosticCodes, f.Code) || len(q["code"]) > 1 {
 		return f, fmt.Errorf("invalid diagnostic filter")
 	}
 	if f.RequestID != "" {
@@ -141,26 +142,35 @@ func parseDiagnosticFilter(q url.Values) (diagnosticFilter, error) {
 }
 
 type diagnosticView struct {
-	Entries            []diagnosticEntry `json:"entries"`
-	Retained           int               `json:"retained"`
-	Overwritten        uint64            `json:"overwritten"`
-	Capacity           int               `json:"capacity"`
-	Filter             diagnosticFilter  `json:"-"`
-	Levels, Subsystems []string          `json:"-"`
-	ExportURL          string            `json:"-"`
+	Entries                   []diagnosticEntry `json:"entries"`
+	Retained                  int               `json:"retained"`
+	Overwritten               uint64            `json:"overwritten"`
+	Capacity                  int               `json:"capacity"`
+	MatchedRetained           int               `json:"matched_retained"`
+	Shown                     int               `json:"shown"`
+	Truncated                 bool              `json:"truncated"`
+	Filter                    diagnosticFilter  `json:"-"`
+	Levels, Subsystems, Codes []string          `json:"-"`
+	ExportURL                 string            `json:"-"`
 }
 
 func (d *requestDiagnostics) snapshot(f diagnosticFilter) diagnosticView {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	v := diagnosticView{Entries: make([]diagnosticEntry, 0, min(f.Limit, d.count)), Retained: d.count, Overwritten: d.overwritten, Capacity: diagnosticCapacity, Filter: f, Levels: diagnosticLevels, Subsystems: diagnosticSubsystems}
-	for i := 0; i < d.count && len(v.Entries) < f.Limit; i++ {
+	v := diagnosticView{Entries: make([]diagnosticEntry, 0, min(f.Limit, d.count)), Retained: d.count, Overwritten: d.overwritten, Capacity: diagnosticCapacity, Filter: f, Levels: diagnosticLevels, Subsystems: diagnosticSubsystems, Codes: diagnosticCodes}
+	// Count matches only in the existing fixed ring, even after the displayed limit.
+	for i := 0; i < d.count; i++ {
 		e := d.entries[(d.next-1-i+diagnosticCapacity)%diagnosticCapacity]
-		if f.Level != "" && e.Level != f.Level || f.Subsystem != "" && e.Subsystem != f.Subsystem || f.RequestID != "" && e.RequestID != f.RequestID {
+		if f.Level != "" && e.Level != f.Level || f.Subsystem != "" && e.Subsystem != f.Subsystem || f.RequestID != "" && e.RequestID != f.RequestID || f.Code != "" && e.Code != f.Code {
 			continue
 		}
-		v.Entries = append(v.Entries, e)
+		v.MatchedRetained++
+		if len(v.Entries) < f.Limit {
+			v.Entries = append(v.Entries, e)
+		}
 	}
+	v.Shown = len(v.Entries)
+	v.Truncated = v.Shown < v.MatchedRetained
 	return v
 }
 
@@ -179,6 +189,9 @@ func (a *App) diagnosticSnapshot(r *http.Request) (diagnosticView, error) {
 	}
 	if f.RequestID != "" {
 		params.Set("request_id", f.RequestID)
+	}
+	if f.Code != "" {
+		params.Set("code", f.Code)
 	}
 	v.ExportURL = a.routePath("/api/v1/diagnostics/http") + "?" + params.Encode()
 	return v, nil
