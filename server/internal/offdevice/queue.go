@@ -97,9 +97,11 @@ const (
 )
 
 type Receipt struct {
-	Code       ReceiptCode
-	ResultRef  string // opaque result object ID, not content/path/token
-	FinishedAt time.Time
+	Code         ReceiptCode
+	ResultRef    string // opaque result object ID, not content/path/token
+	ResultSHA256 string `json:",omitempty"`
+	ResultBytes  int64  `json:",omitempty"`
+	FinishedAt   time.Time
 }
 type Job struct {
 	ID            string
@@ -142,23 +144,26 @@ type Completion struct {
 type Operation string
 
 const (
-	OpEnqueue  Operation = "enqueue"
-	OpClaim    Operation = "claim"
-	OpComplete Operation = "complete"
-	OpInspect  Operation = "inspect"
-	OpCancel   Operation = "cancel"
-	OpSweep    Operation = "sweep"
+	OpEnqueue   Operation = "enqueue"
+	OpClaim     Operation = "claim"
+	OpHeartbeat Operation = "heartbeat"
+	OpComplete  Operation = "complete"
+	OpInspect   Operation = "inspect"
+	OpCancel    Operation = "cancel"
+	OpSweep     Operation = "sweep"
 )
 
 type Access struct {
-	Operation  Operation
-	OwnerID    string
-	WorkerID   string
-	EndpointID string
-	Capability Capability
-	InputRef   string
-	ResultRef  string
-	JobID      string
+	Operation    Operation
+	OwnerID      string
+	WorkerID     string
+	EndpointID   string
+	Capability   Capability
+	InputRef     string
+	ResultRef    string
+	ResultSHA256 string
+	ResultBytes  int64
+	JobID        string
 }
 type Limits struct {
 	MaxRecords         int
@@ -182,13 +187,17 @@ type Options struct {
 	Authorize func(context.Context, Access) error
 }
 type record struct {
-	Seq         uint64
-	Job         Job
-	RequestHash string
-	LeaseHash   string
-	AckHash     string
-	AckOutcome  Outcome
-	AckResult   string
+	Seq          uint64
+	Job          Job
+	RequestHash  string
+	LeaseHash    string
+	AckHash      string
+	AckOutcome   Outcome
+	AckResult    string
+	AckSHA256    string   `json:",omitempty"`
+	AckBytes     int64    `json:",omitempty"`
+	ClaimHashes  []string `json:",omitempty"`
+	HeartbeatSeq uint32   `json:",omitempty"`
 }
 type diskState struct {
 	Version int
@@ -376,6 +385,7 @@ func validState(ds diskState) bool {
 	seen := map[string]bool{}
 	keys := map[string]bool{}
 	seqs := map[uint64]bool{}
+	claims := map[string]bool{}
 	for _, r := range ds.Records {
 		j := r.Job
 		if !hexString(j.ID, 16) || seen[j.ID] || !hexString(r.RequestHash, 32) || keys[r.RequestHash] ||
@@ -387,11 +397,23 @@ func validState(ds diskState) bool {
 		seen[j.ID] = true
 		keys[r.RequestHash] = true
 		seqs[r.Seq] = true
+		if len(r.ClaimHashes) > j.Attempts || r.HeartbeatSeq > maxHeartbeatSeq || (j.Status != Leased && r.HeartbeatSeq != 0) {
+			return false
+		}
+		for _, h := range r.ClaimHashes {
+			if !hexString(h, 32) || claims[h] {
+				return false
+			}
+			claims[h] = true
+		}
+		if !validResultDigest(r.AckOutcome, r.AckSHA256, r.AckBytes) {
+			return false
+		}
 		if r.AckHash != "" {
 			if !hexString(r.AckHash, 32) || !validOutcome(Completion{r.AckOutcome, r.AckResult}) {
 				return false
 			}
-		} else if r.AckOutcome != "" || r.AckResult != "" {
+		} else if r.AckOutcome != "" || r.AckResult != "" || r.AckSHA256 != "" || r.AckBytes != 0 {
 			return false
 		}
 		switch j.Status {
@@ -408,11 +430,11 @@ func validState(ds diskState) bool {
 				return false
 			}
 			if j.Status == Succeeded {
-				if j.Receipt.Code != CodeOK || !validOpaque(j.Receipt.ResultRef) || r.AckHash == "" || r.AckOutcome != Success || r.AckResult != j.Receipt.ResultRef {
+				if j.Receipt.Code != CodeOK || !validOpaque(j.Receipt.ResultRef) || r.AckHash == "" || r.AckOutcome != Success || r.AckResult != j.Receipt.ResultRef || r.AckSHA256 != j.Receipt.ResultSHA256 || r.AckBytes != j.Receipt.ResultBytes {
 					return false
 				}
 			} else {
-				if j.Receipt.ResultRef != "" {
+				if j.Receipt.ResultRef != "" || j.Receipt.ResultSHA256 != "" || j.Receipt.ResultBytes != 0 {
 					return false
 				}
 				if j.Status == Failed {
@@ -507,6 +529,9 @@ func terminal(r *record, status Status, code ReceiptCode, out string, now time.T
 	r.AckHash = ""
 	r.AckOutcome = ""
 	r.AckResult = ""
+	r.AckSHA256 = ""
+	r.AckBytes = 0
+	r.HeartbeatSeq = 0
 }
 func (q *Queue) now() time.Time { return q.opts.Now().UTC() }
 func (q *Queue) backoff(j Job) time.Duration {
@@ -540,6 +565,9 @@ func (q *Queue) requeue(r *record, base time.Time) {
 	r.AckHash = ""
 	r.AckOutcome = ""
 	r.AckResult = ""
+	r.AckSHA256 = ""
+	r.AckBytes = 0
+	r.HeartbeatSeq = 0
 }
 func isActive(j Job) bool { return j.Status == Queued || j.Status == Leased }
 func (q *Queue) advance(r *record, now time.Time) bool {
@@ -631,6 +659,9 @@ func matches(j Job, w WorkerIdentity, c Capability) bool {
 // Claim leases one FIFO job to the exact authenticated worker and capability.
 // A lease expiry only schedules bounded retry; no execution occurs here.
 func (q *Queue) Claim(ctx context.Context, w WorkerIdentity, c Capability) (Lease, error) {
+	return q.claim(ctx, w, c, "")
+}
+func (q *Queue) claim(ctx context.Context, w WorkerIdentity, c Capability, key string) (Lease, error) {
 	if !q.validBinding(w.OwnerID, w.WorkerID, w.EndpointID, c) {
 		return Lease{}, ErrForbidden
 	}
@@ -644,6 +675,20 @@ func (q *Queue) Claim(ctx context.Context, w WorkerIdentity, c Capability) (Leas
 	ds, e := q.load()
 	if e != nil {
 		return Lease{}, e
+	}
+	claimHash := ""
+	if key != "" {
+		if !validOpaque(key) {
+			return Lease{}, ErrInvalid
+		}
+		claimHash = digest(w.OwnerID + "\x00" + w.WorkerID + "\x00" + w.EndpointID + "\x00" + key)
+		for _, rec := range ds.Records {
+			for _, h := range rec.ClaimHashes {
+				if sameDigest(h, claimHash) {
+					return Lease{}, ErrConflict
+				}
+			}
+		}
 	}
 	now := q.now()
 	changed := false
@@ -695,6 +740,9 @@ func (q *Queue) Claim(ctx context.Context, w WorkerIdentity, c Capability) (Leas
 	token := hex.EncodeToString(raw[:])
 	r.Job.Status = Leased
 	r.Job.Attempts++
+	if claimHash != "" {
+		r.ClaimHashes = append(r.ClaimHashes, claimHash)
+	}
 	r.Job.NextAttemptAt = time.Time{}
 	r.Job.LeaseUntil = now.Add(q.opts.Limits.LeaseTTL)
 	if r.Job.LeaseUntil.After(r.Job.ExpiresAt) {
@@ -704,6 +752,9 @@ func (q *Queue) Claim(ctx context.Context, w WorkerIdentity, c Capability) (Leas
 	r.AckHash = ""
 	r.AckOutcome = ""
 	r.AckResult = ""
+	r.AckSHA256 = ""
+	r.AckBytes = 0
+	r.HeartbeatSeq = 0
 	if e = q.save(ds); e != nil {
 		return Lease{}, e
 	}
@@ -714,6 +765,12 @@ func (q *Queue) Claim(ctx context.Context, w WorkerIdentity, c Capability) (Leas
 // unexpired lease. A matching duplicate acknowledgement is idempotent until
 // the next lease or receipt expiry. No raw diagnostics, content or URL is stored.
 func (q *Queue) Complete(ctx context.Context, w WorkerIdentity, id, token string, c Capability, result Completion) (Job, error) {
+	return q.complete(ctx, w, id, token, c, result, "", 0, nil)
+}
+func (q *Queue) complete(ctx context.Context, w WorkerIdentity, id, token string, c Capability, result Completion, sha string, size int64, verify func(context.Context, Access) error) (Job, error) {
+	if !validResultDigest(result.Outcome, sha, size) {
+		return Job{}, ErrInvalid
+	}
 	if !hexString(id, 16) || !hexString(token, 32) || !validOutcome(result) {
 		return Job{}, ErrInvalid
 	}
@@ -738,12 +795,14 @@ func (q *Queue) Complete(ctx context.Context, w WorkerIdentity, id, token string
 		}
 		a := access(r.Job, OpComplete)
 		a.ResultRef = result.ResultRef
+		a.ResultSHA256 = sha
+		a.ResultBytes = size
 		if e = q.authorize(ctx, a); e != nil {
 			return Job{}, e
 		}
 		hash := digest(token)
 		if sameDigest(r.AckHash, hash) {
-			if r.AckOutcome != result.Outcome || r.AckResult != result.ResultRef {
+			if r.AckOutcome != result.Outcome || r.AckResult != result.ResultRef || r.AckSHA256 != sha || r.AckBytes != size {
 				return Job{}, ErrConflict
 			}
 			return copyJob(r.Job), nil
@@ -755,9 +814,16 @@ func (q *Queue) Complete(ctx context.Context, w WorkerIdentity, id, token string
 		if !now.Before(r.Job.LeaseUntil) || !now.Before(r.Job.ExpiresAt) {
 			return Job{}, ErrLeaseExpired
 		}
+		if result.Outcome == Success && verify != nil {
+			if e = verify(ctx, a); e != nil {
+				return Job{}, ErrForbidden
+			}
+		}
 		switch result.Outcome {
 		case Success:
 			terminal(r, Succeeded, CodeOK, result.ResultRef, now)
+			r.Job.Receipt.ResultSHA256 = sha
+			r.Job.Receipt.ResultBytes = size
 		case Failure:
 			terminal(r, Failed, CodeWorkerFailed, "", now)
 		case Retry:
@@ -770,6 +836,8 @@ func (q *Queue) Complete(ctx context.Context, w WorkerIdentity, id, token string
 		r.AckHash = hash
 		r.AckOutcome = result.Outcome
 		r.AckResult = result.ResultRef
+		r.AckSHA256 = sha
+		r.AckBytes = size
 		if e = q.save(ds); e != nil {
 			return Job{}, e
 		}
