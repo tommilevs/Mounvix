@@ -9,18 +9,105 @@ LOG=/opt/var/log/mounvix.log
 ADDR=${MOUNVIX_ADDR:-:48100}
 CONFIG=${MOUNVIX_CONFIG:-/opt/etc/mounvix/config.json}
 LOCK=$PID.lock
+PROC_ROOT=/proc
 
 # Match the executable, not an arbitrary command line. Also finds the old
 # inode after opkg replaced the binary, even if a stale start lost PID.
 server_pids() {
-    for proc in /proc/[0-9]*/exe; do
+    for proc in "$PROC_ROOT"/[0-9]*/exe; do
         exe=$(readlink "$proc" 2>/dev/null) || continue
         case "$exe" in
             "$BIN"|"$BIN (deleted)")
-                n=${proc#/proc/}; echo "${n%/exe}" ;;
+                n=${proc#"$PROC_ROOT"/}; echo "${n%/exe}" ;;
         esac
     done
 }
+
+
+# Linux /proc/PID/stat field 22 is the process start tick. The comm field
+# can itself contain spaces or ')' characters: strip through the final ') '.
+process_starttime() (
+    case "$1" in ''|0|*[!0-9]*) exit 1 ;; esac
+    line=$(cat "$PROC_ROOT/$1/stat" 2>/dev/null) || exit 1
+    case "$line" in "$1 ("*) ;; *) exit 1 ;; esac
+    fields=${line##*) }
+    [ "$fields" != "$line" ] || exit 1
+    set -f
+    set -- $fields
+    [ "$#" -ge 20 ] || exit 1
+    case "${20}" in ''|*[!0-9]*) exit 1 ;; esac
+    printf '%s\n' "${20}"
+)
+
+# Observational revalidation only: Linux 4.9 has no assumed pidfd support.
+# Recheck start tick and exe around the observation; a final signal race
+# cannot be removed by this shell script.
+process_identity() (
+    first=$(process_starttime "$1") || exit 1
+    exe=$(readlink "$PROC_ROOT/$1/exe" 2>/dev/null) || exit 1
+    again=$(readlink "$PROC_ROOT/$1/exe" 2>/dev/null) || exit 1
+    last=$(process_starttime "$1") || exit 1
+    [ "$first" = "$last" ] && [ "$exe" = "$again" ] || exit 1
+    printf '%s %s\n' "$first" "$exe"
+)
+
+server_identities() (
+    for proc in "$PROC_ROOT"/[0-9]*/exe; do
+        exe=$(readlink "$proc" 2>/dev/null) || continue
+        case "$exe" in
+            "$BIN"|"$BIN (deleted)")
+                n=${proc#"$PROC_ROOT"/}; n=${n%/exe}
+                identity=$(process_identity "$n") || {
+                    [ ! -d "$PROC_ROOT/$n" ] && continue
+                    echo 'server identity unavailable' >&2
+                    exit 1
+                }
+                [ "${identity#* }" = "$exe" ] || {
+                    echo 'server identity changed during scan' >&2
+                    exit 1
+                }
+                printf '%s %s\n' "$n" "$identity" ;;
+        esac
+    done
+)
+
+# Pending (1) includes unreadable observations; changed/unexpected identity
+# (2) is a hard failure. A known PID must vanish, not merely cease matching
+# the executable scan. No new or reused PID is signalled in this wait.
+stopping_servers() (
+    targets=$1
+    pending=0
+    while IFS=' ' read -r n identity; do
+        [ -n "$n" ] || continue
+        [ -d "$PROC_ROOT/$n" ] || continue
+        current=$(process_identity "$n") || {
+            [ ! -d "$PROC_ROOT/$n" ] || pending=1
+            continue
+        }
+        [ "$current" = "$identity" ] || {
+            echo 'server identity changed during wait' >&2
+            exit 2
+        }
+        pending=1
+    done <<EOF
+$targets
+EOF
+    current=$(server_identities) || exit 1
+    while IFS=' ' read -r n identity; do
+        [ -n "$n" ] || continue
+        case "
+$targets
+" in
+            *"
+$n $identity
+"*) pending=1 ;;
+            *) echo 'server identity changed or unexpected server during wait' >&2; exit 2 ;;
+        esac
+    done <<EOF
+$current
+EOF
+    [ "$pending" -eq 0 ]
+)
 
 start() {
     [ -x "$BIN" ] || { echo "$BIN not executable"; return 1; }
@@ -68,10 +155,62 @@ start() {
 }
 
 stop() {
-    [ ! -d "$LOCK" ] || : > "$LOCK/stopping"
-    for n in $(server_pids); do kill -TERM "$n" 2>/dev/null || true; done
+    owner=
+    owner_identity=
+    if [ -d "$LOCK" ]; then
+        owner=$(cat "$LOCK/supervisor" 2>/dev/null) || {
+            echo 'supervisor identity unavailable; refusing stop' >&2
+            return 1
+        }
+        case "$owner" in ''|0|*[!0-9]*)
+            echo 'supervisor identity unavailable; refusing stop' >&2; return 1 ;;
+        esac
+        if [ -d "$PROC_ROOT/$owner" ]; then
+            owner_identity=$(process_identity "$owner") || {
+                echo 'supervisor identity unavailable; refusing stop' >&2
+                return 1
+            }
+        fi
+        [ "$(cat "$LOCK/supervisor" 2>/dev/null)" = "$owner" ] || {
+            echo 'supervisor identity changed; refusing stop' >&2
+            return 1
+        }
+        if [ -d "$PROC_ROOT/$owner" ]; then
+            current=$(process_identity "$owner") || {
+                echo 'supervisor identity unavailable; refusing stop' >&2
+                return 1
+            }
+            [ "$current" = "$owner_identity" ] || {
+                echo 'supervisor identity changed; refusing stop' >&2
+                return 1
+            }
+        fi
+        : > "$LOCK/stopping" || return 1
+    fi
+
+    targets=$(server_identities) || return 1
+    while IFS=' ' read -r n identity; do
+        [ -n "$n" ] || continue
+        [ -d "$PROC_ROOT/$n" ] || continue
+        current=$(process_identity "$n") || {
+            [ ! -d "$PROC_ROOT/$n" ] && continue
+            echo 'server identity unavailable; refusing TERM' >&2
+            return 1
+        }
+        [ "$current" = "$identity" ] || {
+            echo 'server identity changed; refusing TERM' >&2
+            return 1
+        }
+        if ! kill -TERM "$n" 2>/dev/null; then
+            [ ! -d "$PROC_ROOT/$n" ] || return 1
+        fi
+    done <<EOF
+$targets
+EOF
     count=0
-    while [ -n "$(server_pids)" ]; do
+    while :; do
+        if stopping_servers "$targets"; then break; else status=$?; fi
+        [ "$status" -ne 2 ] || return 1
         count=$((count + 1))
         if [ "$count" -ge 10 ]; then
             echo 'server did not stop; refusing restart' >&2
@@ -79,19 +218,44 @@ stop() {
         fi
         sleep 1
     done
-    # Let the supervisor finish before a new start acquires its lock.
+    # Let the observed supervisor finish before a new start acquires its
+    # lock. Never remove a lock whose identity changed or is uncertain.
     count=0
     while [ -d "$LOCK" ]; do
-        owner=$(cat "$LOCK/supervisor" 2>/dev/null)
-        if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then
-            rm -f "$LOCK/supervisor" "$LOCK/stopping"
-            rmdir "$LOCK" 2>/dev/null || return 1
-            break
+        [ -n "$owner" ] || {
+            echo 'unexpected supervisor lock; refusing restart' >&2
+            return 1
+        }
+        current_owner=$(cat "$LOCK/supervisor" 2>/dev/null) || current_owner=
+        [ -d "$LOCK" ] || break
+        if [ -n "$current_owner" ] && [ "$current_owner" != "$owner" ]; then
+            echo 'supervisor identity changed during wait' >&2
+            return 1
+        fi
+        if [ -d "$PROC_ROOT/$owner" ]; then
+            current=$(process_identity "$owner") || current=
+            if [ -n "$current" ] && [ "$current" != "$owner_identity" ]; then
+                echo 'supervisor identity changed during wait' >&2
+                return 1
+            fi
+        elif [ "$current_owner" = "$owner" ]; then
+            if [ "$(cat "$LOCK/supervisor" 2>/dev/null)" = "$owner" ] &&
+               [ ! -d "$PROC_ROOT/$owner" ]; then
+                rm -f "$LOCK/supervisor" "$LOCK/stopping"
+                rmdir "$LOCK" 2>/dev/null || return 1
+                break
+            fi
         fi
         count=$((count + 1))
         [ "$count" -lt 10 ] || return 1
         sleep 1
     done
+    # A supervisor or concurrent start may have changed state during the
+    # lock wait. Do not report a stop without a final observed server check.
+    stopping_servers "$targets" || {
+        echo 'server identity unavailable or active; refusing restart' >&2
+        return 1
+    }
     rm -f "$PID"
     echo stopped
 }
