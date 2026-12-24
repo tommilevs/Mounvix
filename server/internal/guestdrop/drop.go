@@ -349,6 +349,9 @@ func (m *Manager) Create(ctx context.Context, target Target, ttl time.Duration, 
 	id, _ := tokenID(token)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if e := ctx.Err(); e != nil {
+		return Created{}, e
+	}
 	if !m.usableLocked() {
 		return Created{}, ErrUnavailable
 	}
