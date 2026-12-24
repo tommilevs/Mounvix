@@ -55,6 +55,7 @@ fun FeedProfileSection(
     modifier: Modifier = Modifier,
     onOpenAdvancedMode: (FeedProfile) -> Unit = {},
     onProfileDisabled: () -> Unit = {},
+    onProfileChanged: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val preferences = remember {
@@ -230,6 +231,7 @@ fun FeedProfileSection(
                 serverEventAccess = ServerEventAccessStatus.UNVERIFIED
                 serverHistoryGap = false
                 onProfileDisabled()
+                onProfileChanged()
                 message = if (cookieExpired) {
                     "Профиль Mounvix, его секрет и курсоры отключены"
                 } else {
@@ -319,6 +321,7 @@ fun FeedProfileSection(
                         if (saveResult.isSuccess) {
                             password = ""
                             hasProfile = true
+                            onProfileChanged()
                             needsReauthentication = false
                             serverEventsEnabled = serverEventStatusStore.isEnabled(profile)
                             serverEventAccess = serverEventStatusStore.status(profile).access

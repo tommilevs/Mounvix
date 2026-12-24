@@ -461,10 +461,13 @@ fun WebDavScreen(
             Text("Доступы: используйте учётные данные, выданные администратором Mounvix. Новый сервер создаёт случайный пароль администратора; замените его в панели.",
                 style = MaterialTheme.typography.bodySmall)
 
+            var folderPairProfileRevision by remember { mutableStateOf(0) }
             FeedProfileSection(
                 onOpenAdvancedMode = onOpenAdvancedMode,
                 onProfileDisabled = onProfileDisabled,
+                onProfileChanged = { folderPairProfileRevision += 1 },
             )
+            FolderPairDemoSection(profileRevision = folderPairProfileRevision)
         }
     }
 }
