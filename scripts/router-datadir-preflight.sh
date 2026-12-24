@@ -2,6 +2,7 @@
 # Read-only DataDir gate for Entware deployment. The caller supplies the fixed
 # production paths; explicit arguments also allow isolated synthetic tests.
 set -eu
+export LC_ALL=C
 [ "$#" -eq 4 ] || exit 2
 data=$1
 config=$2
@@ -11,17 +12,51 @@ storage=$4
 fail() { printf '%s\n' "DataDir preflight refused: $1" >&2; exit 2; }
 
 # Only Mounvix-owned paths below the Entware storage root are eligible.
-# Canonical spelling disallows dot segments, doubled/trailing separators and
-# symlink aliases (including ancestors). The mountinfo path comparison then
-# uses ASCII paths with no whitespace or escape characters.
+# Check spelling with string operations only; do not resolve/stat any data or
+# config path until mountinfo has excluded protected mounts on those paths.
+for path in "$storage" "$data" "$config"; do
+    case "$path" in /*) ;; *) fail 'nonabsolute path' ;; esac
+    case "$path" in *[!A-Za-z0-9._/-]*|/|*/|*//*|*/./*|*/.|*/../*|*/..) fail 'unsupported or noncanonical path spelling' ;; esac
+done
 case "$data" in "$storage"/var/mounvix/*) ;; *) fail 'outside Mounvix storage' ;; esac
-case "$data:$storage:$config" in *[!A-Za-z0-9._/:-]*) fail 'unsupported path spelling' ;; esac
+case "$config" in "$storage"/*) ;; *) fail 'config outside Entware storage' ;; esac
+[ -r "$mountinfo" ] || fail 'mountinfo unavailable'
+
+# mountinfo field 5 is the escaped mountpoint. Since storage, data and config
+# have canonical ASCII spelling without escapes, exact matches and slash-
+# delimited prefixes detect nested mountpoints with escaped whitespace too.
+# Require one storage mount; reject any mount on either path below it and all
+# descendants of DataDir, including same-filesystem bind mountpoints.
+if ! awk -v root="$storage" -v data="$data" -v config="$config" '
+    NF < 10 { bad=1; next }
+    $5 == root { count++; if ($4 != "/") bad=1; next }
+    index($5, root "/")==1 &&
+        ($5==data || index(data,$5 "/")==1 || index($5,data "/")==1 ||
+         $5==config || index(config,$5 "/")==1) { bad=1 }
+    END { exit !(count==1 && !bad) }
+' "$mountinfo"; then
+    fail 'storage mount missing, ambiguous or nested'
+fi
+
+# lstat each lexical prefix before following the next component. Check every
+# path this way before canonical resolution or opening the config; this is a
+# snapshot guard, not a mount lease or protection against concurrent changes.
+for path in "$storage" "$data" "$config"; do
+    remaining=$path
+    remaining="${remaining#/}"
+    prefix=
+    while [ -n "$remaining" ]; do
+        component="${remaining%%/*}"
+        prefix=$prefix/$component
+        [ ! -L "$prefix" ] || fail 'symlink path component'
+        case "$remaining" in */*) remaining="${remaining#*/}" ;; *) remaining= ;; esac
+    done
+done
 for path in "$storage" "$data" "$config"; do
     canonical=$(readlink -f "$path" 2>/dev/null) || fail 'cannot resolve path'
     [ "$canonical" = "$path" ] || fail 'noncanonical or symlink path'
 done
 [ -d "$data" ] && [ -f "$config" ] && [ -s "$config" ] || fail 'missing directory or config'
-[ -r "$mountinfo" ] || fail 'mountinfo unavailable'
 
 # Go's json.Unmarshal accepts case-insensitive struct keys and duplicate
 # keys; reject ambiguity instead of selecting jq's final object value.
@@ -44,19 +79,4 @@ if ! jq -ne --stream --arg expected "$data" '
   | .docs==1 and .seen==1 and .exact==1
 ' "$config" >/dev/null 2>&1; then
     fail 'config does not specify one exact unambiguous data_dir'
-fi
-
-# mountinfo field 5 is the escaped mountpoint. Since storage and data are
-# canonical ASCII without escapes, exact matches and slash-delimited prefixes
-# also detect nested mountpoints containing escaped whitespace/backslashes.
-# Require one storage mount; reject any mount on the path below it and all
-# descendants of DataDir, including same-filesystem bind mountpoints.
-if ! awk -v root="$storage" -v data="$data" '
-    NF < 10 { bad=1; next }
-    $5 == root { count++; if ($4 != "/") bad=1; next }
-    index($5, root "/")==1 &&
-        ($5==data || index(data,$5 "/")==1 || index($5,data "/")==1) { bad=1 }
-    END { exit !(count==1 && !bad) }
-' "$mountinfo"; then
-    fail 'storage mount missing, ambiguous or nested'
 fi
