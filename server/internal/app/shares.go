@@ -362,10 +362,20 @@ func (a *App) handlePublicShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	if ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(target))); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	name := filepath.Base(target)
+	ct := mimeByExt(name)
+	disposition := "inline"
+	if ct == "" {
+		ct = "application/octet-stream"
+		disposition = "attachment"
 	}
-	w.Header().Set("Content-Disposition", "inline; filename=\""+filepath.Base(target)+"\"")
+	d := mime.FormatMediaType(disposition, map[string]string{"filename": name})
+	if d == "" || strings.ContainsAny(d, "\r\n") {
+		d = disposition
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Disposition", d)
 	http.ServeContent(w, r, filepath.Base(target), st.ModTime(), f)
 }
 
