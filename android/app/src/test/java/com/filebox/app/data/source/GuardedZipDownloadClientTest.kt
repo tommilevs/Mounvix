@@ -12,6 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
 import java.net.InetAddress
+import java.net.Proxy
 import java.nio.channels.FileChannel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -40,12 +41,18 @@ class GuardedZipDownloadClientTest {
         try {
             MockWebServer().use { server ->
                 server.start(InetAddress.getByName("127.0.0.1"), 0)
-                val request = Request.Builder().url(server.url("/api/v1/archive/zip"))
+                // MockWebServer.url() canonicalizes the bound address to a hostname.
+                // Keep the literal IPv4 bind when cancellation forces a fresh socket;
+                // localhost resolution may otherwise select an unbound IPv6 route.
+                val request = Request.Builder().url("http://127.0.0.1:${server.port}/api/v1/archive/zip")
                     .post("{}".toRequestBody("application/json".toMediaType())).build()
                 block(server, dir, request)
             }
         } finally { dir.toFile().deleteRecursively() }
     }
+
+    private fun loopbackClient(): OkHttpClient = OkHttpClient.Builder()
+        .proxy(Proxy.NO_PROXY).build()
 
     private fun rejects(block: () -> Unit) {
         try { block(); fail("expected rejection") } catch (_: IOException) {}
@@ -64,13 +71,13 @@ class GuardedZipDownloadClientTest {
     @Test fun genuineGoFixtureAndActualTrailerTransport() = fixture { server, dir, request ->
         server.enqueue(response(zip, "complete"))
         val stage = dir.resolve("synthetic.partial")
-        receive(GuardedZipDownloadClient(OkHttpClient()), request, stage)
+        receive(GuardedZipDownloadClient(loopbackClient()), request, stage)
         assertArrayEquals(zip, Files.readAllBytes(stage))
         assertEquals(listOf("synthetic.partial"), dir.toFile().list()!!.toList())
     }
 
     @Test fun missingDuplicatePrematureOrInvalidTrailerRejected() = fixture { server, dir, request ->
-        val client = GuardedZipDownloadClient(OkHttpClient())
+        val client = GuardedZipDownloadClient(loopbackClient())
         val responses = listOf(response(zip), response(zip, "complete", "complete"),
             response(zip, "failed"), response(zip, "complete").addHeader("X-Mounvix-Archive-Status", "complete"))
         for ((i, res) in responses.withIndex()) {
@@ -101,7 +108,7 @@ class GuardedZipDownloadClientTest {
                 it[it.size - 6] = 0x18; it[it.size - 5] = 0x01 // central offset 280
             }
         )
-        val client = GuardedZipDownloadClient(OkHttpClient())
+        val client = GuardedZipDownloadClient(loopbackClient())
         for ((i, bytes) in bad.withIndex()) {
             server.enqueue(response(bytes, "complete"))
             val stage = dir.resolve("bad-$i.partial")
@@ -109,7 +116,7 @@ class GuardedZipDownloadClientTest {
             Files.deleteIfExists(stage)
         }
         server.enqueue(response(zip, "complete"))
-        rejects { receive(GuardedZipDownloadClient(OkHttpClient(), 64), request, dir.resolve("cap.partial")) }
+        rejects { receive(GuardedZipDownloadClient(loopbackClient(), 64), request, dir.resolve("cap.partial")) }
         assertFalse(Files.exists(dir.resolve("selection.zip")))
         for (name in listOf("a:b", "a. ", "a.", "a /b", "a/../b", "/a", "a\\b")) {
             assertFalse(name, GuardedZipFormat.safeEntry(name))
@@ -119,7 +126,7 @@ class GuardedZipDownloadClientTest {
     @Test fun cancellationActuallyAbortsAndReleasesTransportSlot() = fixture { server, dir, request ->
         // Throttle genuine bytes to hold a request after some body bytes.
         server.enqueue(response(zip, "complete").throttleBody(16, 200, TimeUnit.MILLISECONDS))
-        val client = GuardedZipDownloadClient(OkHttpClient())
+        val client = GuardedZipDownloadClient(loopbackClient())
         val cancellation = GuardedZipDownloadClient.Cancellation()
         val executor = Executors.newSingleThreadExecutor()
         val stage = dir.resolve("cancel.partial")
@@ -131,12 +138,16 @@ class GuardedZipDownloadClientTest {
             assertNotNull(server.takeRequest(3, TimeUnit.SECONDS))
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             while ((!Files.exists(stage) || Files.size(stage) == 0L) && System.nanoTime() < deadline) Thread.sleep(10)
-            assertTrue(Files.size(stage) > 0)
+            assertTrue("Cancellation must interrupt a partially received archive",
+                Files.size(stage) in 1 until zip.size.toLong())
             cancellation.cancel()
             assertTrue(result.get(3, TimeUnit.SECONDS))
             Files.delete(stage)
             server.enqueue(response(zip, "complete"))
-            receive(client, request, dir.resolve("next.partial"))
+            val next = dir.resolve("next.partial")
+            receive(client, request, next)
+            assertArrayEquals(zip, Files.readAllBytes(next))
+            assertEquals("/api/v1/archive/zip", server.takeRequest(3, TimeUnit.SECONDS)?.path)
             assertFalse(Files.exists(dir.resolve("selection.zip")))
         } finally { cancellation.cancel(); executor.shutdownNow() }
     }
@@ -161,7 +172,7 @@ class GuardedZipDownloadClientTest {
         Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"))
         val root = PrivateZipRoot.admit(anchor)
         server.enqueue(response(zip, "complete"))
-        val client = GuardedZipDownloadClient(OkHttpClient())
+        val client = GuardedZipDownloadClient(loopbackClient())
         val publication = client.download(request, entries, root, "selection.zip", GuardedZipDownloadClient.Cancellation())
         val target = publication.path
         assertTrue(publication.durability in PrivateZipRoot.Durability.values())
