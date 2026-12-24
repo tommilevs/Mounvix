@@ -158,6 +158,95 @@ class LiveFolderPairPreviewRunnerTest {
             run(c, admit(c), { endpoints(c) }, saved = { if (++states < 3) LiveConfigRead.Saved(c) else LiveConfigRead.Missing }))
     }
 
+    @Test fun liveDisplayBindsActualResultToExactProfileEnrollmentGrantHistoryAndExpiry() {
+        val c = config()
+        val r = run(c, admit(c), { endpoints(c) }) as LiveFolderPairResult.Ready
+        val history = FolderPairState(c.identity, 0, emptyMap(), null)
+        fun display(result: LiveFolderPairResult = r, p: LiveProfileIdentity? = profile,
+                    saved: LiveConfigRead = LiveConfigRead.Saved(c), grant: Boolean = true,
+                    state: FolderPairState? = history, now: Long = 1000, limit: Int = PREVIEW_DISPLAY_MAX_ROWS) =
+            LivePreviewDisplay.project(result, p, saved, grant, state, now, limit)
+        fun blocked(reason: LivePreviewDisplayBlock, outcome: LivePreviewDisplayResult) =
+            assertEquals(LivePreviewDisplayResult.Unavailable(reason), outcome)
+        val ready = display() as LivePreviewDisplayResult.Ready
+        assertEquals(3, ready.overview.rowCount)
+        assertEquals(1, ready.overview.count(PairAction.CREATE_RIGHT))
+        assertEquals(1, ready.overview.count(PreviewCategory.CONFLICT))
+        assertEquals(1, ready.overview.count(PreviewCategory.BLOCKED))
+        assertEquals(0, ready.overview.count(PreviewCategory.TRASH_CANDIDATE))
+        assertEquals(9L, ready.overview.estimatedTransferBytes)
+        assertEquals(0, ready.overview.candidatesNeedingStrongEvidence)
+        assertEquals(r.preview.createdAtMs, ready.observedAtMs)
+        assertEquals(r.preview.expiresAtMs, ready.expiresAtMs)
+        blocked(LivePreviewDisplayBlock.BINDING_REQUIRED, display(result = LiveFolderPairResult.Ready(r.preview)))
+        blocked(LivePreviewDisplayBlock.PROFILE_CHANGED, display(p = null))
+        blocked(LivePreviewDisplayBlock.PROFILE_CHANGED, display(p = profile.copy(normalizedBaseUrl = "https://fixture.invalid/")))
+        blocked(LivePreviewDisplayBlock.ENROLLMENT_CHANGED, display(saved = LiveConfigRead.Unavailable))
+        for (changed in listOf(c.copy(remoteRootUri = "https://fixture.invalid/app/dav/changed/"),
+            c.copy(publicPinBase64 = Base64.getEncoder().encodeToString(otherKey.public.encoded)))) {
+            assertEquals(c.identity, changed.identity)
+            blocked(LivePreviewDisplayBlock.ENROLLMENT_CHANGED, display(saved = LiveConfigRead.Saved(changed)))
+        }
+        blocked(LivePreviewDisplayBlock.LOCAL_GRANT_UNVERIFIED, display(grant = false))
+        blocked(LivePreviewDisplayBlock.HISTORY_UNVERIFIED, display(state = null))
+        blocked(LivePreviewDisplayBlock.HISTORY_CHANGED, display(state = history.copy(revision = 1)))
+        blocked(LivePreviewDisplayBlock.HISTORY_CHANGED, display(state = history.copy(identity = c.identity.copy(rightRootId = "other"))))
+        blocked(LivePreviewDisplayBlock.EXPIRED, display(now = 999))
+        blocked(LivePreviewDisplayBlock.EXPIRED, display(now = r.preview.expiresAtMs))
+        blocked(LivePreviewDisplayBlock.DISPLAY_LIMIT, display(limit = 2))
+        blocked(LivePreviewDisplayBlock.DISPLAY_LIMIT, display(limit = PREVIEW_DISPLAY_MAX_ROWS + 1))
+        val another = run(c, admit(c), { endpoints(c) }) as LiveFolderPairResult.Ready
+        blocked(LivePreviewDisplayBlock.PREVIEW_MISMATCH, display(result = r.copy(preview = another.preview)))
+        assertEquals(LivePreviewDisplayResult.Unavailable(LivePreviewDisplayBlock.RESULT_UNAVAILABLE, LivePreviewFailure.ADMISSION_REQUIRED),
+            display(result = LiveFolderPairResult.Blocked(LivePreviewFailure.ADMISSION_REQUIRED)))
+    }
+
+    @Test fun exactProfileSnapshotCannotChangeWithinAdmittedRunEvenWithSameKey() {
+        val c = config()
+        var reads = 0
+        val changed = profile.copy(normalizedBaseUrl = "https://fixture.invalid/")
+        assertTrue(c.matchesProfile(changed)) // old broad scope comparison alone passed
+        val result = run(c, admit(c), { endpoints(c) },
+            active = { if (++reads == 1) profile else changed })
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.PROFILE_CHANGED), result)
+    }
+
+    @Test fun completeMultiPageDisplayUsesOnlyImmutableResultAndHardCap() {
+        val c = config()
+        val history = FolderPairState(c.identity, 0, emptyMap(), null)
+        val files = (1..65).associate { "fixture-$it.txt" to FileVersion(1, sha256 = "a".repeat(64)) }
+        val left = Endpoint(c.identity.leftRootId, files)
+        val right = Endpoint(c.identity.rightRootId, emptyMap(), files.keys)
+        val r = run(c, admit(c), { LivePreviewEndpoints(left, right) }) as LiveFolderPairResult.Ready
+        val before = left.opens to right.opens
+        val ready = LivePreviewDisplay.project(r, profile, LiveConfigRead.Saved(c), true, history, 1000)
+            as LivePreviewDisplayResult.Ready
+        assertEquals(65, ready.overview.rowCount)
+        assertEquals(65, ready.overview.count(PairAction.CREATE_RIGHT))
+        assertEquals(65L, ready.overview.estimatedTransferBytes)
+        assertEquals(before, left.opens to right.opens) // projection has no endpoint access
+        assertEquals(LivePreviewDisplayResult.Unavailable(LivePreviewDisplayBlock.DISPLAY_LIMIT),
+            LivePreviewDisplay.project(r, profile, LiveConfigRead.Saved(c), true, history, 1000, maxRows = 64))
+        assertEquals(before, left.opens to right.opens)
+    }
+
+    @Test fun liveDisplayRejectsCorruptSummaryAndUnverifiedNonzeroHistory() {
+        val c = config()
+        val state = FolderPairState(c.identity, 2, emptyMap(), null)
+        val result = LiveFolderPairPreviewRunner.run(c, admit(c), { profile }, { LiveConfigRead.Saved(c) },
+            { endpoints(c) }, history = state, clock = { 1000 }) as LiveFolderPairResult.Ready
+        assertTrue(LivePreviewDisplay.project(result, profile, LiveConfigRead.Saved(c), true, state, 1000)
+            is LivePreviewDisplayResult.Ready)
+        assertEquals(LivePreviewDisplayResult.Unavailable(LivePreviewDisplayBlock.HISTORY_CHANGED),
+            LivePreviewDisplay.project(result, profile, LiveConfigRead.Saved(c), true, state.copy(revision = 0), 1000))
+        val p = result.preview
+        val corrupt = FolderPairPreview(p.policy, p.limits, p.historyRevision, p.createdAtMs, p.expiresAtMs,
+            p.summary.copy(estimatedTransferBytes = 1), p.page().rows.map { PreviewRecord(it, null) })
+        val binding = LivePreviewDisplayBinding.capture(c, profile, corrupt, state)!!
+        assertEquals(LivePreviewDisplayResult.Unavailable(LivePreviewDisplayBlock.INCONSISTENT),
+            LivePreviewDisplay.project(LiveFolderPairResult.Ready(corrupt, binding), profile, LiveConfigRead.Saved(c), true, state, 1000))
+    }
+
     companion object {
         private fun generate(bits: Int): KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(bits) }.generateKeyPair()
         private val key by lazy { generate(2048) }

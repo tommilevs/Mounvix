@@ -29,7 +29,7 @@ internal class LivePreviewAdmission private constructor(
 internal data class LivePreviewEndpoints(val local: FolderPairInventoryEndpoint, val remote: FolderPairInventoryEndpoint)
 internal enum class LivePreviewFailure { ADMISSION_REQUIRED, PROFILE_CHANGED, CONFIG_CHANGED, ENDPOINT_UNAVAILABLE, EXPIRED, CANCELLED, INVENTORY_BLOCKED }
 internal sealed interface LiveFolderPairResult {
-    data class Ready(val preview: FolderPairPreview) : LiveFolderPairResult
+    data class Ready(val preview: FolderPairPreview, val displayBinding: LivePreviewDisplayBinding? = null) : LiveFolderPairResult
     data class Blocked(val reason: LivePreviewFailure, val inventoryFailure: PreviewFailure? = null) : LiveFolderPairResult
 }
 
@@ -51,12 +51,16 @@ internal object LiveFolderPairPreviewRunner {
         cancellation: InventoryCancellation = InventoryCancellation.NONE
     ): LiveFolderPairResult {
         fun blocked(reason: LivePreviewFailure) = LiveFolderPairResult.Blocked(reason)
-        fun check(): LivePreviewFailure? = when {
-            cancellation.isCancelled() -> LivePreviewFailure.CANCELLED
-            currentProfile()?.let(config::matchesProfile) != true -> LivePreviewFailure.PROFILE_CHANGED
-            currentConfig() != LiveConfigRead.Saved(config) -> LivePreviewFailure.CONFIG_CHANGED
-            admission?.valid(config, clock()) != true -> LivePreviewFailure.EXPIRED
-            else -> null
+        var requestProfile: LiveProfileIdentity? = null
+        fun check(): LivePreviewFailure? {
+            if (cancellation.isCancelled()) return LivePreviewFailure.CANCELLED
+            val profile = currentProfile() ?: return LivePreviewFailure.PROFILE_CHANGED
+            if (!config.matchesProfile(profile) || requestProfile?.let { it != profile } == true)
+                return LivePreviewFailure.PROFILE_CHANGED
+            if (requestProfile == null) requestProfile = profile
+            if (currentConfig() != LiveConfigRead.Saved(config)) return LivePreviewFailure.CONFIG_CHANGED
+            if (admission?.valid(config, clock()) != true) return LivePreviewFailure.EXPIRED
+            return null
         }
         return try {
             if (admission?.consume(config, clock()) != true) return blocked(LivePreviewFailure.ADMISSION_REQUIRED)
@@ -69,7 +73,8 @@ internal object LiveFolderPairPreviewRunner {
                 InventoryCancellation { cancellation.isCancelled() || admission.valid(config, clock()) != true })
             check()?.let { return blocked(it) }
             when (preview) {
-                is PreviewBuildResult.Ready -> LiveFolderPairResult.Ready(preview.preview)
+                is PreviewBuildResult.Ready -> LiveFolderPairResult.Ready(preview.preview,
+                    requestProfile?.let { LivePreviewDisplayBinding.capture(config, it, preview.preview, history) })
                 is PreviewBuildResult.Blocked -> LiveFolderPairResult.Blocked(LivePreviewFailure.INVENTORY_BLOCKED, preview.reason)
             }
         } catch (_: Exception) { blocked(LivePreviewFailure.ENDPOINT_UNAVAILABLE) }

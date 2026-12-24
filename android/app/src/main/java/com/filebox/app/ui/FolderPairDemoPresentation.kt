@@ -9,14 +9,13 @@ import com.mounvix.app.data.folderpair.DEMO_MAX_PREVIEW_ROWS
 import com.mounvix.app.data.folderpair.DemoHistoryExample
 import com.mounvix.app.data.folderpair.DemoPreviewFailure
 import com.mounvix.app.data.folderpair.DemoPreviewResult
-import com.mounvix.app.data.folderpair.FolderPairPlanner
-import com.mounvix.app.data.folderpair.PairDirection
 import com.mounvix.app.data.folderpair.InventoryIssue
 import com.mounvix.app.data.folderpair.PairAction
 import com.mounvix.app.data.folderpair.PairReason
 import com.mounvix.app.data.folderpair.PreviewCategory
 import com.mounvix.app.data.folderpair.PreviewRow
 import com.mounvix.app.data.folderpair.PreviewSummary
+import com.mounvix.app.data.folderpair.verifiedPreviewActionOverview
 
 /** Presentation only: does not collect evidence or authorize any operation. */
 internal fun demoRowExplanation(row: PreviewRow): String = buildString {
@@ -95,60 +94,11 @@ internal sealed interface DemoDryRunOverview {
  * before rendering any totals or candidate rows. No execution/approval.
  */
 internal fun demoDryRunOverview(demo: DemoPreviewResult.Ready): DemoDryRunOverview {
-    val unavailable = DemoDryRunOverview.Unavailable
-    val rows = demo.rows
-    val summary = demo.summary
-    if (rows.size > DEMO_MAX_PREVIEW_ROWS || rows.map { it.relativePath }.distinct().size != rows.size ||
-        demo.historyExample && demo.grouping != PairDateGrouping.NONE) return unavailable
-    val counts = mutableMapOf<PreviewCategory, Int>()
-    val actions = mutableMapOf<PairAction, Int>()
-    var bytes = 0L
-    var saturated = false
-    var needsStrong = 0
-    for (row in rows) {
-        if (!FolderPairPlanner.isRelativePath(row.relativePath)) return unavailable
-        val expected = when (row.action) {
-            PairAction.CREATE_LEFT, PairAction.CREATE_RIGHT, PairAction.UPDATE_LEFT, PairAction.UPDATE_RIGHT ->
-                PreviewCategory.TRANSFER_CANDIDATE
-            PairAction.PREVIEW_TRASH_LEFT, PairAction.PREVIEW_TRASH_RIGHT -> PreviewCategory.TRASH_CANDIDATE
-            PairAction.PRESERVE_CONFLICT -> PreviewCategory.CONFLICT
-            PairAction.NONE -> PreviewCategory.NO_CHANGE
-            PairAction.FILTERED -> PreviewCategory.FILTERED
-            PairAction.KEEP_PRESENT -> PreviewCategory.KEEP_PRESENT
-            PairAction.BLOCKED, null -> PreviewCategory.BLOCKED
-        }
-        if (row.category != expected || row.issues.isNotEmpty() && expected != PreviewCategory.BLOCKED ||
-            row.estimatedTransferBytes < 0 || expected != PreviewCategory.TRANSFER_CANDIDATE && row.estimatedTransferBytes != 0L)
-            return unavailable
-        if (row.needsStrongEvidence) {
-            if (expected !in setOf(PreviewCategory.TRANSFER_CANDIDATE, PreviewCategory.TRASH_CANDIDATE)) return unavailable
-            needsStrong++
-        }
-        when (row.action) {
-            PairAction.CREATE_LEFT, PairAction.UPDATE_LEFT, PairAction.PREVIEW_TRASH_LEFT ->
-                if (demo.config.direction == PairDirection.LEFT_TO_RIGHT) return unavailable
-            PairAction.CREATE_RIGHT, PairAction.UPDATE_RIGHT, PairAction.PREVIEW_TRASH_RIGHT ->
-                if (demo.config.direction == PairDirection.RIGHT_TO_LEFT) return unavailable
-            else -> Unit
-        }
-        when (row.action) {
-            PairAction.CREATE_LEFT, PairAction.CREATE_RIGHT -> if (row.reason != PairReason.NEW_SOURCE) return unavailable
-            PairAction.UPDATE_LEFT, PairAction.UPDATE_RIGHT -> if (row.reason != PairReason.SOURCE_CHANGED) return unavailable
-            PairAction.PREVIEW_TRASH_LEFT, PairAction.PREVIEW_TRASH_RIGHT ->
-                if (!demo.historyExample || row.reason != PairReason.EXPLICIT_TRASH_PREVIEW) return unavailable
-            else -> Unit
-        }
-        counts[row.category] = (counts[row.category] ?: 0) + 1
-        row.action?.let { actions[it] = (actions[it] ?: 0) + 1 }
-        if (row.estimatedTransferBytes > Long.MAX_VALUE - bytes) {
-            saturated = true
-            bytes = Long.MAX_VALUE
-        } else bytes += row.estimatedTransferBytes
-    }
-    if (PreviewCategory.values().any { summary.count(it) != (counts[it] ?: 0) } ||
-        summary.candidatesNeedingStrongEvidence != needsStrong ||
-        summary.estimatedTransferBytes != bytes || summary.byteEstimateSaturated != saturated) return unavailable
-    fun count(action: PairAction) = actions[action] ?: 0
+    if (demo.historyExample && demo.grouping != PairDateGrouping.NONE) return DemoDryRunOverview.Unavailable
+    val overview = verifiedPreviewActionOverview(demo.rows, demo.summary, demo.config.direction,
+        allowPreviewTrash = demo.historyExample, maxRows = DEMO_MAX_PREVIEW_ROWS) ?: return DemoDryRunOverview.Unavailable
+    fun count(action: PairAction) = overview.count(action)
+    val needsStrong = overview.candidatesNeedingStrongEvidence
     return DemoDryRunOverview.Ready(listOf(
         "Новые файлы (кандидаты): локальная → серверная: ${count(PairAction.CREATE_RIGHT)}; серверная → локальная: ${count(PairAction.CREATE_LEFT)}.",
         "Обновление существующих (кандидаты): локальная → серверная: ${count(PairAction.UPDATE_RIGHT)}; серверная → локальная: ${count(PairAction.UPDATE_LEFT)}.",
