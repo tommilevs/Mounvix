@@ -270,6 +270,8 @@ async function main() {
   const search=await submit("search",{subdir:"docs",kind:"file",extension:"txt"});
   const found=JSON.parse(search.raw);
   assert.match(search.status,/Partial \/ unknown/);
+  assert.match(search.status,/Observed matches: 2\./);
+  assert.match(search.status,/metadata unavailable/);
   assert.equal(found.traversal_complete,false);
   assert.ok(found.items.some(i=>i.name==="hostile.txt"));
   assert.ok(!found.items.some(i=>i.name==="partial-link.txt"));

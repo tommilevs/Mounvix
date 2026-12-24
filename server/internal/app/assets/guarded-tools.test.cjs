@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const path = require("node:path");
 const source = fs.readFileSync(path.join(__dirname, "guarded-tools.js"), "utf8");
 
-function fixture(kind, fields, response, endpoint = "/mounvix/api/v1/rename/preview") {
+function fixture(kind, fields, response, endpoint = "/mounvix/api/v1/rename/preview", lang = "en") {
   let submit, change;
   const calls = [];
   const status = {textContent: ""};
@@ -25,7 +25,7 @@ function fixture(kind, fields, response, endpoint = "/mounvix/api/v1/rename/prev
     addEventListener(name, fn) { if (name === "submit") submit = fn; }
   };
   const root = {value: 'root "<img', disabled: false, addEventListener(name, fn) { if (name === "change") change = fn; }};
-  const page = {dataset: {lang: "en"}, querySelectorAll: () => [form]};
+  const page = {dataset: {lang}, querySelectorAll: () => [form]};
   const document = {
     getElementById(id) { return id === "guarded-tools" ? page : root; },
     querySelector() { return {content: "fixture-csrf-token"}; }
@@ -113,4 +113,50 @@ test("invalid paths, unsafe JS numbers, cross-origin and oversized bodies are re
   await tooLarge.run();
   assert.match(tooLarge.status.textContent, /unknown/);
   assert.equal(tooLarge.output.textContent, "");
+});
+
+test("metadata search reports observed matches and only allowlisted partial reasons", async () => {
+  const endpoint = "/mounvix/api/v1/search/metadata";
+  const fields = {subdir: "docs", kind: "file"};
+  const partial = '{"traversal_complete":false,"partial_reasons":["result_limit","entry_limit","time_limit","unknown_metadata","unsupported_entry","directory_read","<img src=x onerror=alert(1)>"],"items":[{"name":"a.txt"},{"name":"<img src=x>"}]}';
+  const f = fixture("search", fields, json(partial), endpoint);
+  await f.run();
+  assert.match(f.status.textContent, /Partial \/ unknown/);
+  assert.match(f.status.textContent, /Observed matches: 2\./);
+  for (const reason of ["result limit", "entry limit", "time limit", "metadata unavailable", "unsupported entry", "directory read incomplete", "other or unknown reason"]) {
+    assert.ok(f.status.textContent.includes(reason), "missing safe reason " + reason);
+  }
+  assert.doesNotMatch(f.status.textContent, /<img|onerror/);
+  assert.equal(f.output.textContent, partial);
+  assert.equal(f.calls.length, 1);
+  const empty = '{"traversal_complete":false,"partial_reasons":[],"items":[]}';
+  const e = fixture("search", fields, json(empty), endpoint);
+  await e.run();
+  assert.match(e.status.textContent, /Partial \/ unknown.*Observed matches: 0\..*other or unknown reason/);
+  assert.equal(e.output.textContent, empty);
+  const complete = '{"traversal_complete":true,"partial_reasons":[],"items":[{"name":"one.txt"}]}';
+  const c = fixture("search", fields, json(complete), endpoint);
+  await c.run();
+  assert.match(c.status.textContent, /Observed traversal complete.*Observed matches: 1\./);
+  assert.doesNotMatch(c.status.textContent, /Reasons:/);
+  assert.equal(c.output.textContent, complete);
+  c.change();
+  assert.equal(c.status.textContent, "");
+  assert.equal(c.output.textContent, "");
+});
+test("metadata search reasons are bounded and localized", async () => {
+  const endpoint = "/mounvix/api/v1/search/metadata";
+  const fields = {subdir: "docs", kind: "file"};
+  const oversized = JSON.stringify({traversal_complete:false, partial_reasons:Array(17).fill("result_limit"), items:[]});
+  const f = fixture("search", fields, json(oversized), endpoint);
+  await f.run();
+  assert.match(f.status.textContent, /Reasons: other or unknown reason\./);
+  assert.doesNotMatch(f.status.textContent, /Reasons: result limit/);
+  assert.equal(f.output.textContent, oversized);
+  const raw = '{"traversal_complete":false,"partial_reasons":["entry_limit"],"items":[{"name":"a.txt"}]}';
+  const ru = fixture("search", fields, json(raw), endpoint, "ru");
+  await ru.run();
+  assert.match(ru.status.textContent, /\u041d\u0430\u0431\u043b\u044e\u0434\u0430\u0435\u043c\u044b\u0435 \u0441\u043e\u0432\u043f\u0430\u0434\u0435\u043d\u0438\u044f: 1\./);
+  assert.match(ru.status.textContent, /\u043b\u0438\u043c\u0438\u0442 \u0437\u0430\u043f\u0438\u0441\u0435\u0439/);
+  assert.equal(ru.output.textContent, raw);
 });

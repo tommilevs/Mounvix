@@ -121,9 +121,31 @@
       Array.isArray(report.partial_reasons) && ((kind === "usage" && report.basis === "logical_namespace_bytes_per_path_not_physical" &&
       Array.isArray(report.groups) && report.groups.length <= 25) ||
       (kind === "search" && Array.isArray(report.items) && report.items.length <= 64))) {
-      return report.traversal_complete ?
+      const summary = report.traversal_complete ?
         label("Observed traversal complete (not a snapshot).", "Обход завершён по наблюдениям (не снимок диска).") :
         label("Partial / unknown: observed data only, missing is not zero.", "Частично / неизвестно: только наблюдения, отсутствие данных не равно нулю.");
+      if (kind !== "search") return summary;
+      // This is the size of the already bounded response, never a total or
+      // an estimate of unseen matches. No additional search is performed.
+      const count = label("Observed matches", "Наблюдаемые совпадения") + ": " + report.items.length + ".";
+      if (report.traversal_complete) return summary + " " + count;
+      const reasons = [
+        ["entry_limit", label("entry limit", "лимит записей")],
+        ["result_limit", label("result limit", "лимит результатов")],
+        ["time_limit", label("time limit", "лимит времени")],
+        ["directory_read", label("directory read incomplete", "чтение каталога не завершено")],
+        ["unsupported_entry", label("unsupported entry", "неподдерживаемая запись")],
+        ["unknown_metadata", label("metadata unavailable", "метаданные недоступны")]
+      ];
+      // Only fixed localized reason labels may appear in the status. Keep
+      // the original raw payload as inert diagnostic text, as before.
+      const keys = report.partial_reasons;
+      const bounded = keys.length <= 16;
+      const observed = bounded ? reasons.filter(([key]) => keys.includes(key)).map(([, text]) => text) : [];
+      if (!bounded || !keys.length || keys.some(key => !reasons.some(([known]) => key === known))) {
+        observed.push(label("other or unknown reason", "другая или неизвестная причина"));
+      }
+      return summary + " " + count + " " + label("Reasons", "Причины") + ": " + observed.join(", ") + ".";
     }
     throw Error(unknown);
   }
