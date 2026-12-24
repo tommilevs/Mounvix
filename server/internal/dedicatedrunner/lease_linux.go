@@ -101,6 +101,14 @@ func strictObjectJSON(raw []byte) bool {
 			for d.More() {
 				k, e := d.Token()
 				key, ok := k.(string)
+				// All schema field names are ASCII. Go's JSON decoder
+				// also folds Unicode SimpleFold aliases (e.g. long s),
+				// so reject non-ASCII before ASCII case duplicate tracking.
+				for _, ch := range key {
+					if ch > 127 {
+						return false
+					}
+				}
 				key = strings.ToLower(key)
 				if e != nil || !ok || seen[key] || len(seen) >= 64 {
 					return false

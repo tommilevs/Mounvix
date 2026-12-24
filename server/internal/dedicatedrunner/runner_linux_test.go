@@ -272,6 +272,13 @@ func TestConservativeLeaseTTLAndAbortSticky(t *testing.T) {
 	}
 }
 func TestStrictInheritedJSON(t *testing.T) {
+	// encoding/json's Unicode SimpleFold accepts long-s as an alias
+	// of ASCII s; lowercasing alone fails to detect this duplicate.
+	for _, raw := range []string{`{"state":1,"\u017ftate":2}`, `{"binding":{"\u017ftate":1}}`, `{"\u212aind":"verify"}`} {
+		if strictObjectJSON([]byte(raw)) {
+			t.Fatal("Unicode alias field accepted")
+		}
+	}
 	for _, raw := range []string{" ", "[]", `{"version":1,"version":2}`, `{"version":1,"Version":2}`, `{"binding":{"state":1,"state":2}}`, `{}{}`} {
 		if strictObjectJSON([]byte(raw)) {
 			t.Fatal("invalid/duplicate JSON accepted")
