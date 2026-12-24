@@ -1,0 +1,167 @@
+package com.mounvix.app.data.folderpair
+
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.util.Base64
+
+class LiveFolderPairPreviewRunnerTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val profile = LiveProfileIdentity("a".repeat(64), "https://fixture.invalid/app/")
+    private val tree = "content://com.android.externalstorage.documents/tree/primary%3AGranted"
+    private val remote = "https://fixture.invalid/app/dav/share/"
+    private val root = "verified-remote-root"
+    private val pin get() = Base64.getEncoder().encodeToString(key.public.encoded)
+    private fun config(pinValue: String = pin, uri: String = remote, saf: String = tree,
+                       active: LiveProfileIdentity = profile) =
+        LiveFolderPairConfig.enroll(active, saf, uri, root, pinValue, PairDirection.BIDIRECTIONAL)
+    private fun admit(c: LiveFolderPairConfig, now: Long = 1000) =
+        LivePreviewAdmission.issue(c, true, true, now)!!
+
+    @Test fun explicitPublicPinPemDerAndExactScope() {
+        val c = config()
+        val pem = "-----BEGIN PUBLIC KEY-----\n" + pin.chunked(64).joinToString("\n") + "\n-----END PUBLIC KEY-----"
+        assertEquals(pin, config(pem).publicPinBase64)
+        assertArrayEquals(key.public.encoded, c.pinBytes())
+        assertEquals("primary:Granted", c.localBinding.rootDocumentId)
+        assertEquals(root, c.identity.rightRootId)
+        assertFalse(c.policy.allowPreviewTrash)
+        assertFalse(c.matchesProfile(profile.copy(key = "b".repeat(64))))
+        assertFalse(c.matchesProfile(profile.copy(normalizedBaseUrl = "http://fixture.invalid/app/")))
+        assertFalse(c.matchesProfile(profile.copy(normalizedBaseUrl = "https://fixture.invalid/another/")))
+        for (uri in listOf("http://fixture.invalid/app/dav/share/","https://foreign.invalid/app/dav/share/",
+            "https://fixture.invalid/app2/dav/share/","https://fixture.invalid/app/dav/share",
+            "https://fixture.invalid/app/dav/%73hare/","https://fixture.invalid/app/dav/share/?x=1",
+            "https://user@fixture.invalid/app/dav/share/","https://fixture.invalid/app/../dav/share/",
+            "https://fixture.invalid/app/dav/a%252Fb/")) {
+            assertThrows(Exception::class.java) { config(uri = uri) }
+        }
+        for (uri in listOf("content://foreign/tree/primary%3AGranted",
+            "content://com.android.externalstorage.documents/tree/primary%3aGranted",
+            tree+"/document/primary%3AGranted",tree+"?x=1","file:///tmp/x")) {
+            assertThrows(Exception::class.java) { config(saf = uri) }
+        }
+    }
+
+    @Test fun malformedWeakAndPrivatePinsRejectedWithoutNetwork() {
+        val invalid = listOf("", "not-a-public-key", pin + "=", pin + "\n" + pin,
+            "-----BEGIN PRIVATE KEY-----\n" + pin + "\n-----END PRIVATE KEY-----",
+            Base64.getEncoder().encodeToString(key.private.encoded),
+            Base64.getEncoder().encodeToString(key.public.encoded + byteArrayOf(1)),
+            Base64.getEncoder().encodeToString(weakKey.public.encoded))
+        invalid.forEach { value -> assertThrows(Exception::class.java) { config(pinValue = value) } }
+    }
+
+    @Test fun privateStoreRestartCasAndExplicitReenrollmentNewPair() {
+        val dir = temp.newFolder()
+        val s = LiveFolderPairConfigStore(dir)
+        val c = config()
+        assertTrue(s.save(c, profile, LiveConfigRead.Missing))
+        assertEquals(LiveConfigRead.Saved(c), LiveFolderPairConfigStore(dir).load(profile.key))
+        assertEquals(LiveConfigRead.Missing, s.load("b".repeat(64)))
+        assertFalse(s.save(c, profile.copy(key = "b".repeat(64)), LiveConfigRead.Saved(c)))
+        val rekey = config(Base64.getEncoder().encodeToString(otherKey.public.encoded))
+        assertFalse(s.save(rekey, profile, LiveConfigRead.Saved(c)))
+        assertFalse(s.save(rekey.copy(pairId = c.pairId), profile, LiveConfigRead.Saved(c), replaceEnrollment = true))
+        assertTrue(s.save(rekey, profile, LiveConfigRead.Saved(c), replaceEnrollment = true))
+        assertNotEquals(c.identity.pairId, rekey.identity.pairId)
+        val bytes = dir.listFiles()!!.single().readBytes()
+        assertFalse(bytes.toString(Charsets.ISO_8859_1).contains("PRIVATE KEY"))
+        val file = dir.listFiles()!!.single()
+        bytes[10] = (bytes[10].toInt() xor 1).toByte()
+        file.writeBytes(bytes)
+        assertEquals(LiveConfigRead.Unavailable, s.load(profile.key))
+        assertFalse(s.save(rekey, profile, LiveConfigRead.Unavailable, replaceEnrollment = true))
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
+    private class Endpoint(override val rootId: String, private val rows: Map<String, FileVersion>,
+                           private val missing: Set<String> = emptySet()) : FolderPairInventoryEndpoint {
+        var opens = 0
+        override fun openInventory(cancellation: InventoryCancellation): FolderPairInventoryCursor {
+            opens++
+            var remaining = rows.keys.sorted()
+            return object : FolderPairInventoryCursor {
+                override fun nextPage(maxEntries: Int, cancellation: InventoryCancellation): InventoryListingPage {
+                    val page = remaining.take(maxEntries)
+                    remaining = remaining.drop(page.size)
+                    return InventoryListingPage(rootId, page.map { InventoryListedEntry(it, PairEntryKind.FILE) },
+                        if (remaining.isEmpty()) InventoryListingStatus.COMPLETE else InventoryListingStatus.MORE)
+                }
+                override fun close() = Unit
+            }
+        }
+        override fun observe(relativePath: String, cancellation: InventoryCancellation): InventoryPathObservation {
+            val state = rows[relativePath]?.let { PathObservation.Present(PairEntryKind.FILE, it) }
+                ?: if (relativePath in missing) PathObservation.Missing else PathObservation.Unknown
+            return InventoryPathObservation(relativePath,
+                SideEvidence(rootId, if (state == PathObservation.Unknown) EvidenceQuality.UNAVAILABLE else EvidenceQuality.VERIFIED, state))
+        }
+    }
+
+    private fun endpoints(c: LiveFolderPairConfig): LivePreviewEndpoints {
+        val a = FileVersion(9, sha256 = "a".repeat(64))
+        val b = FileVersion(9, sha256 = "b".repeat(64))
+        return LivePreviewEndpoints(Endpoint(c.identity.leftRootId, mapOf("conflict.txt" to a, "unknown.txt" to a, "upload.zip" to a)),
+            Endpoint(c.remoteRootId, mapOf("conflict.txt" to b), setOf("upload.zip")))
+    }
+
+    private fun run(c: LiveFolderPairConfig, admission: LivePreviewAdmission?, factory: () -> LivePreviewEndpoints?,
+                    active: () -> LiveProfileIdentity? = { profile },
+                    saved: () -> LiveConfigRead = { LiveConfigRead.Saved(c) },
+                    clock: () -> Long = { 1000 },
+                    cancel: InventoryCancellation = InventoryCancellation.NONE) =
+        LiveFolderPairPreviewRunner.run(c, admission, active, saved, factory, clock = clock, cancellation = cancel)
+
+    @Test fun noEndpointFactoryWithoutExplicitBothConditionsCurrentProfileAndConfig() {
+        val c = config()
+        var calls = 0
+        val factory = { calls++; endpoints(c) }
+        assertNull(LivePreviewAdmission.issue(c, false, true, 1000))
+        assertNull(LivePreviewAdmission.issue(c, true, false, 1000))
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.ADMISSION_REQUIRED), run(c, null, factory))
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.PROFILE_CHANGED), run(c, admit(c), factory, active = { null }))
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.CONFIG_CHANGED), run(c, admit(c), factory, saved = { LiveConfigRead.Missing }))
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.ADMISSION_REQUIRED), run(c, admit(c), factory, clock = { 121001 }))
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.CANCELLED), run(c, admit(c), factory, cancel = InventoryCancellation { true }))
+        val changed = c.copy(direction = PairDirection.LEFT_TO_RIGHT)
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.ADMISSION_REQUIRED), run(changed, admit(c), factory))
+        assertEquals(0, calls)
+    }
+
+    @Test fun admittedDryRunUsesExistingPlannerAndGateIsSingleUse() {
+        val c = config()
+        val token = admit(c)
+        val e = endpoints(c)
+        val result = run(c, token, { e }) as LiveFolderPairResult.Ready
+        assertEquals(1, result.preview.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+        assertEquals(1, result.preview.summary.count(PreviewCategory.CONFLICT))
+        assertEquals(1, result.preview.summary.count(PreviewCategory.BLOCKED))
+        assertEquals(0, result.preview.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.ADMISSION_REQUIRED), run(c, token, { error("reused gate") }))
+        val wrong = Endpoint("wrong", emptyMap())
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.ENDPOINT_UNAVAILABLE),
+            run(c, admit(c), { LivePreviewEndpoints(e.local, wrong) }))
+        assertEquals(0, wrong.opens)
+    }
+
+    @Test fun staleProfileOrConfigAfterInventoryDiscardsResult() {
+        val c = config()
+        var reads = 0
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.PROFILE_CHANGED),
+            run(c, admit(c), { endpoints(c) }, active = { if (++reads < 3) profile else null }))
+        var states = 0
+        assertEquals(LiveFolderPairResult.Blocked(LivePreviewFailure.CONFIG_CHANGED),
+            run(c, admit(c), { endpoints(c) }, saved = { if (++states < 3) LiveConfigRead.Saved(c) else LiveConfigRead.Missing }))
+    }
+
+    companion object {
+        private fun generate(bits: Int): KeyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(bits) }.generateKeyPair()
+        private val key by lazy { generate(2048) }
+        private val otherKey by lazy { generate(2048) }
+        private val weakKey by lazy { generate(1024) }
+    }
+}
