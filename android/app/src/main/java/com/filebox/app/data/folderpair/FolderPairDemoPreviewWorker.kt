@@ -24,6 +24,8 @@ internal enum class DemoHistoryExample(val relativePath: String) {
     TOMBSTONE_REAPPEARED("history-tombstone-reappeared.txt")
 }
 
+internal const val DEMO_MAX_PREVIEW_ROWS = 16
+
 internal object FolderPairDemoPreviewWorker {
     fun run(
         config: FolderPairDemoConfig,
@@ -68,7 +70,7 @@ internal object FolderPairDemoPreviewWorker {
         // candidates through the existing planner; unknown evidence still blocks.
         val rules = FolderPairRuleSettings.create(id, includeTypes = setOfNotNull(fileType), grouping = grouping)
         val limits = PreviewLimits(inventory = InventoryLimits(pageSize = 4, maxPagesPerEndpoint = 4,
-            maxEntriesPerEndpoint = 16, maxJoinedEntries = 24), probePageSize = 4, maxRows = 16)
+            maxEntriesPerEndpoint = 16, maxJoinedEntries = 24), probePageSize = 4, maxRows = DEMO_MAX_PREVIEW_ROWS)
         // Only the explicit in-memory fixture may preview a trash candidate.
         // config.policy, real-pair rules and all persistence remain unchanged.
         val policy = rules.policyFor(config.policy).copy(allowPreviewTrash = historyExample)
@@ -79,7 +81,7 @@ internal object FolderPairDemoPreviewWorker {
                 val preview = result.preview
                 val dateRows = if (fixture == null) emptyList() else {
                     val planned = FolderPairDateGrouping.plan(preview, rules, fixture.metadata,
-                        fixture.destinations, nowMs, DateGroupingLimits(maxPreviewRows = 16,
+                        fixture.destinations, nowMs, DateGroupingLimits(maxPreviewRows = DEMO_MAX_PREVIEW_ROWS,
                             maxMetadataItems = 8, maxDestinationEvidence = 24, maxHeaderBytesTotal = 8192), cancellation)
                     check()?.let { return DemoPreviewResult.Blocked(it) }
                     when (planned) {
@@ -91,7 +93,10 @@ internal object FolderPairDemoPreviewWorker {
                             else DemoPreviewFailure.GROUPING_BLOCKED)
                     }
                 }
-                DemoPreviewResult.Ready(config, preview.summary, preview.page(limit = 16).rows, grouping, dateRows, fileType, historyExample)
+                val page = preview.page(limit = DEMO_MAX_PREVIEW_ROWS)
+                if (page.next != null || page.rows.size != preview.size)
+                    return DemoPreviewResult.Blocked(DemoPreviewFailure.INVENTORY_BLOCKED)
+                DemoPreviewResult.Ready(config, preview.summary, page.rows, grouping, dateRows, fileType, historyExample)
             }
             is PreviewBuildResult.Blocked -> DemoPreviewResult.Blocked(
                 if (result.reason == PreviewFailure.CANCELLED) DemoPreviewFailure.CANCELLED else DemoPreviewFailure.INVENTORY_BLOCKED)

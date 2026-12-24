@@ -227,10 +227,17 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
                 Text("ДЕМО: " + demo.config.leftLabel + " ↔ " + demo.config.rightLabel,
                     style = MaterialTheme.typography.titleSmall)
                 Text("Фильтр: " + demoFileTypeLabel(demo.fileType), style = MaterialTheme.typography.bodySmall)
+                val overview = demoDryRunOverview(demo)
+                if (overview !is DemoDryRunOverview.Ready) {
+                    Text("ДЕМО: сводка или строки неполны либо противоречат друг другу. План недоступен.",
+                        style = MaterialTheme.typography.bodySmall)
+                    return@let
+                }
                 for (category in PreviewCategory.values()) {
                     val count = demo.summary.count(category)
                     if (count > 0) Text(categoryLabel(category) + ": " + count)
                 }
+                for (line in overview.lines) Text(line, style = MaterialTheme.typography.bodySmall)
                 Text(demoTransferEstimate(demo.summary), style = MaterialTheme.typography.bodySmall)
                 for (row in demo.rows) {
                     Text(row.relativePath + ": " + categoryLabel(row.category),
@@ -257,7 +264,7 @@ private fun directionLabel(direction: PairDirection) = when (direction) {
 }
 
 private fun categoryLabel(category: PreviewCategory) = when (category) {
-    PreviewCategory.TRANSFER_CANDIDATE -> "Кандидат на копирование"
+    PreviewCategory.TRANSFER_CANDIDATE -> "Кандидат на передачу (новый файл / обновление)"
     PreviewCategory.TRASH_CANDIDATE -> "Кандидат на корзину (заблокировано)"
     PreviewCategory.CONFLICT -> "Конфликт — сохранить версии"
     PreviewCategory.BLOCKED -> "Неизвестно / заблокировано"

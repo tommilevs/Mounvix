@@ -83,6 +83,69 @@ class FolderPairDemoPresentationTest {
         assertTrue(demoPreviewFailureText(DemoPreviewFailure.SCENARIO_CONFLICT).contains("отдельно"))
     }
 
+    @Test fun overviewUsesActualDirectionAndSeparatesCreateUpdateTrashAndWeakEvidence() {
+        val p = preview(PairDirection.BIDIRECTIONAL)
+        val ordinary = demoDryRunOverview(p) as DemoDryRunOverview.Ready
+        assertTrue(ordinary.lines[0].contains("локальная → серверная: 1; серверная → локальная: 1"))
+        assertTrue(ordinary.lines[1].contains("локальная → серверная: 0; серверная → локальная: 0"))
+        assertTrue(ordinary.lines[2].contains("локальная сторона: 0; серверная сторона: 0"))
+        val one = demoDryRunOverview(preview(PairDirection.LEFT_TO_RIGHT)) as DemoDryRunOverview.Ready
+        assertTrue(one.lines[0].contains("локальная → серверная: 1; серверная → локальная: 0"))
+        val c = p.config
+        val history = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000,
+            historyExample = true) as DemoPreviewResult.Ready
+        val shown = demoDryRunOverview(history) as DemoDryRunOverview.Ready
+        assertTrue(shown.lines[2].contains("локальная сторона: 0; серверная сторона: 1"))
+        // Fictional display fixture: exercise the presentation of a typed
+        // update row and weak evidence, not a real overwrite or new plan.
+        val changed = p.copy(rows = p.rows.map {
+            if (it.action == PairAction.CREATE_RIGHT) it.copy(action = PairAction.UPDATE_RIGHT,
+                reason = PairReason.SOURCE_CHANGED, needsStrongEvidence = true) else it
+        }, summary = p.summary.copy(candidatesNeedingStrongEvidence = 1))
+        val update = demoDryRunOverview(changed) as DemoDryRunOverview.Ready
+        assertTrue(update.lines[0].contains("локальная → серверная: 0; серверная → локальная: 1"))
+        assertTrue(update.lines[1].contains("локальная → серверная: 1; серверная → локальная: 0"))
+        assertTrue(update.lines[3].contains("подтверждения: 1"))
+        assertTrue(update.lines[3].contains("всем кандидатам"))
+    }
+
+    @Test fun overviewRejectsIncompleteDuplicateContradictoryOrUnverifiedCandidateRows() {
+        val p = preview(PairDirection.BIDIRECTIONAL)
+        fun mutate(action: (PreviewRow) -> PreviewRow) = p.copy(rows = p.rows.map {
+            if (it.relativePath == "local-only.zip") action(it) else it
+        })
+        val invalid = listOf(
+            p.copy(rows = p.rows.dropLast(1)),
+            p.copy(rows = p.rows + p.rows.first()),
+            p.copy(summary = p.summary.copy(counts = p.summary.counts + (PreviewCategory.TRANSFER_CANDIDATE to 1))),
+            p.copy(summary = p.summary.copy(estimatedTransferBytes = 1)),
+            p.copy(summary = p.summary.copy(candidatesNeedingStrongEvidence = 1)),
+            p.copy(summary = p.summary.copy(byteEstimateSaturated = true)),
+            p.copy(rows = p.rows.map { if (it.category == PreviewCategory.BLOCKED) it.copy(estimatedTransferBytes = 1) else it }),
+            mutate { it.copy(action = PairAction.KEEP_PRESENT) },
+            mutate { it.copy(reason = PairReason.DELETION_DISABLED) },
+            mutate { it.copy(issues = setOf(InventoryIssue.UNVERIFIED_PROBE)) },
+            mutate { it.copy(estimatedTransferBytes = -1) },
+            p.copy(config = p.config.copy(direction = PairDirection.LEFT_TO_RIGHT)),
+            p.copy(rows = p.rows.map { if (it.category == PreviewCategory.BLOCKED) it.copy(needsStrongEvidence = true) else it })
+        )
+        for (inconsistent in invalid) assertEquals(DemoDryRunOverview.Unavailable, demoDryRunOverview(inconsistent))
+        val hist = FolderPairDemoPreviewWorker.run(p.config, { key }, { DemoConfigRead.Saved(p.config) }, 1000,
+            historyExample = true) as DemoPreviewResult.Ready
+        assertEquals(DemoDryRunOverview.Unavailable, demoDryRunOverview(hist.copy(historyExample = false)))
+    }
+
+    @Test fun overflowCannotBecomeAFalseByteEstimateButCountsRemainExact() {
+        val p = preview(PairDirection.BIDIRECTIONAL)
+        val saturated = p.copy(rows = p.rows.map {
+            if (it.action == PairAction.CREATE_RIGHT) it.copy(estimatedTransferBytes = Long.MAX_VALUE) else it
+        }, summary = p.summary.copy(estimatedTransferBytes = Long.MAX_VALUE, byteEstimateSaturated = true))
+        assertTrue(demoDryRunOverview(saturated) is DemoDryRunOverview.Ready)
+        assertTrue(demoTransferEstimate(saturated.summary).contains("недоступна"))
+        assertEquals(DemoDryRunOverview.Unavailable,
+            demoDryRunOverview(saturated.copy(summary = saturated.summary.copy(byteEstimateSaturated = false))))
+    }
+
     @Test fun everyTypedReasonActionAndIssueHasDisplay() {
         val row = preview(PairDirection.BIDIRECTIONAL).rows.first()
         for (reason in PairReason.values()) assertFalse(demoRowExplanation(row.copy(reason = reason)).contains(reason.name))
