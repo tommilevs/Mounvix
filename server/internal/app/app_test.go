@@ -50,10 +50,18 @@ func newTestApp(t *testing.T) (*App, string) {
 // testing.TempDir removes the data directory. A tracked observer proves the
 // order without depending on the initial sampler's timing.
 func TestNewTestAppClosesBackgroundBeforeTempDirCleanup(t *testing.T) {
+	assertAppFixtureCleanup(t, func(t *testing.T) *App {
+		a, _ := newTestApp(t)
+		return a
+	})
+}
+
+func assertAppFixtureCleanup(t *testing.T, create func(*testing.T) *App) {
+	t.Helper()
 	var a *App
 	observed := make(chan error, 1)
 	t.Run("fixture", func(t *testing.T) {
-		a, _ = newTestApp(t)
+		a = create(t)
 		dataDir := a.configSnapshot().DataDir
 		a.background.Add(1)
 		go func() {
@@ -67,7 +75,7 @@ func TestNewTestAppClosesBackgroundBeforeTempDirCleanup(t *testing.T) {
 		return
 	}
 	if a.ctx.Err() == nil {
-		t.Error("newTestApp cleanup did not cancel application background work")
+		t.Error("app fixture cleanup did not cancel application background work")
 		// In the fail-first path, stop the leaked fixture rather than
 		// leave it running alongside subsequent tests.
 		if err := a.Close(); err != nil {
@@ -80,7 +88,7 @@ func TestNewTestAppClosesBackgroundBeforeTempDirCleanup(t *testing.T) {
 			t.Errorf("background shutdown did not precede TempDir cleanup: %v", err)
 		}
 	default:
-		t.Fatal("newTestApp cleanup did not wait for background shutdown")
+		t.Fatal("app fixture cleanup did not wait for background shutdown")
 	}
 }
 
