@@ -14,7 +14,7 @@ from test_provision import fixture, NOW
 from guest_launch import ExecutableProof
 from guest_capture import HeldBaseline
 from baseline_receipt import (build_baseline_spec, to_held_baseline, FinalVolume, ProvisionFinal,
-    BaselineHold, BaselineWitness, BaselineTopology, BaselineAdmission, BaselineSample,
+    BaselineHold, BaselineKeeperWindow, BaselineWitness, BaselineTopology, BaselineAdmission, BaselineSample,
     BaselineWindow, BaselineProof)
 from fence import Volume, VolumeView, ContentReceipt, MAX_AGE_NS
 from linux_observation import StatMeta
@@ -61,7 +61,8 @@ class Tests(unittest.TestCase):
         times=(NOW+2,NOW+3,NOW+4,NOW+5)
         samples=[]
         for i,t in enumerate(times):
-            witness=BaselineWitness(hold,t,t+MAX_AGE_NS,*([True]*17))
+            keeper=BaselineKeeperWindow(hold,"d"*64,"prelaunch-baseline",NOW+1,NOW+1000,t,True,True,True)
+            witness=BaselineWitness(hold,t,t+MAX_AGE_NS,*([True]*17),keeper)
             top=BaselineTopology(spec,i+1,t,kw["views"],(),(spec.owner.supervisor,),(),(),(),(),(),True)
             samples.append(BaselineSample(BaselineAdmission(top,witness),t))
         windows=tuple(BaselineWindow(samples[2*i],samples[2*i+1],

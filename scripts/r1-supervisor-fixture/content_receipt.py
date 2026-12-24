@@ -138,10 +138,16 @@ class DigestBudget:
         self._clock=clock
         self._start=self._last=clock()
         require(number(self._start,0))
+        self._deadline=self._start+MAX_DURATION_NS
+
+    def limit_until(self,stop_ns):
+        now=self.check()
+        require(number(stop_ns,0) and now<stop_ns)
+        self._deadline=min(self._deadline,stop_ns-1)
 
     def check(self):
         now=self._clock()
-        require(number(now,0) and self._last<=now<=self._start+MAX_DURATION_NS)
+        require(number(now,0) and self._last<=now<=self._deadline)
         self._last=now
         return now
 

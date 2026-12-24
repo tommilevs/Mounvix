@@ -207,6 +207,40 @@ class BaselineHold:
 
 
 @dataclass(frozen=True,slots=True)
+class BaselineKeeperWindow:
+    """Independent external predeclared hard-stop witness, not a local PID.
+
+    No source in this module creates or authenticates this. Exact generation,
+    authority identity, phase and nonextendable deadline must be independently
+    checked. The actual keeper/watchdog and physical exclusion remain mandatory.
+    """
+    hold: BaselineHold
+    authority_id: str
+    phase: str
+    armed_ns: int
+    stop_ns: int
+    observed_ns: int
+    exclusive_ro_retained: bool
+    no_writers: bool
+    hard_stop_armed: bool
+
+    @property
+    def binding(self):
+        return self.hold,self.authority_id,self.phase,self.armed_ns,self.stop_ns
+
+    def checked(self,spec,now):
+        require(type(self.hold) is BaselineHold and self.hold.checked(spec)
+                and hex64(self.authority_id) and self.authority_id!="0"*64
+                and type(self.phase) is str and self.phase=="prelaunch-baseline"
+                and all(number(x,0) for x in (self.armed_ns,self.stop_ns,self.observed_ns,now))
+                and self.hold.held_since_ns<=self.armed_ns<=self.observed_ns<=now<self.stop_ns
+                and 0<self.stop_ns-self.armed_ns<=MAX_DIGEST_NS
+                and 0<=now-self.observed_ns<=MAX_AGE_NS
+                and self.exclusive_ro_retained is self.no_writers is self.hard_stop_armed is True)
+        return self
+
+
+@dataclass(frozen=True,slots=True)
 class BaselineWitness:
     hold: BaselineHold
     observed_ns: int
@@ -228,10 +262,12 @@ class BaselineWitness:
     provision_final_verified: bool
     executable_no_writers: bool
     boot_transition_verified: bool
+    keeper: BaselineKeeperWindow
 
     def checked(self,spec,final,now):
         require(type(self.hold) is BaselineHold and self.hold.checked(spec)
                 and number(now,0) and number(self.observed_ns,0) and number(self.valid_until_ns,0)
+                and type(self.keeper) is BaselineKeeperWindow and self.keeper.checked(spec,now).hold==self.hold
                 and self.hold.held_since_ns<=final.completed_ns<=self.observed_ns<=now<=self.valid_until_ns
                 and 0<=self.valid_until_ns-self.observed_ns<=MAX_AGE_NS
                 and all(x is True for x in (self.host_admission,self.nondelegated,self.migration_blocked,
@@ -324,6 +360,7 @@ class BaselineProof:
                 and self.completed_ns-self.started_ns<=MAX_DIGEST_NS
                 and type(self.windows) is tuple and len(self.windows)==2)
         last=None
+        keeper_binding=None
         for w,p,f in zip(self.windows,self.spec.volumes,self.final.volumes):
             require(type(w) is BaselineWindow and type(w.receipt) is ContentReceipt
                     and w.receipt.checked().device==p.volume.device and w.receipt.size_bytes==RAW_SIZE
@@ -332,12 +369,16 @@ class BaselineProof:
                 require(type(s) is BaselineSample)
                 s.checked(self.spec,self.final,self.hold)
                 topo=s.admission.topology
+                keeper=s.admission.witness.keeper
+                if keeper_binding is None: keeper_binding=keeper.binding
+                require(keeper.binding==keeper_binding and keeper.armed_ns<=self.started_ns<self.completed_ns<keeper.stop_ns)
                 require(self.started_ns<=topo.observed_ns<=s.checked_ns<=self.completed_ns)
                 if last is not None:
                     prev=last.admission.topology
                     require(topo.sequence==prev.sequence+1 and topo.observed_ns>prev.observed_ns
                             and topo.observed_ns>=last.checked_ns
-                            and s.admission.witness.observed_ns>last.admission.witness.observed_ns)
+                            and s.admission.witness.observed_ns>last.admission.witness.observed_ns
+                            and s.admission.witness.keeper.observed_ns>last.admission.witness.keeper.observed_ns)
                 last=s
         return self
 
@@ -350,8 +391,9 @@ def collect_baseline_receipts(spec,final,reader,fresh_admission,*,clock=time.mon
     budget=DigestBudget(clock)
     last=None
     hold=None
+    keeper_binding=None
     def fresh():
-        nonlocal last,hold
+        nonlocal last,hold,keeper_binding
         budget.check()
         a=fresh_admission()
         require(type(a) is BaselineAdmission)
@@ -359,20 +401,25 @@ def collect_baseline_receipts(spec,final,reader,fresh_admission,*,clock=time.mon
         a.checked(spec,final,now)
         if hold is None:
             hold=a.witness.hold
+            keeper_binding=a.witness.keeper.binding
+            require(a.witness.keeper.armed_ns<=budget._start)
+            budget.limit_until(a.witness.keeper.stop_ns)
+        require(a.witness.keeper.binding==keeper_binding)
         require(a.witness.hold==hold)
         s=BaselineSample(a,budget.check()).checked(spec,final,hold)
         if last is not None:
             require(s.admission.topology.sequence==last.admission.topology.sequence+1
                     and s.admission.topology.observed_ns>last.admission.topology.observed_ns
                     and s.admission.topology.observed_ns>=last.checked_ns
-                    and s.admission.witness.observed_ns>last.admission.witness.observed_ns)
+                    and s.admission.witness.observed_ns>last.admission.witness.observed_ns
+                            and s.admission.witness.keeper.observed_ns>last.admission.witness.keeper.observed_ns)
         last=s
         return s
     windows=[]
     for p,f in zip(spec.volumes,final.volumes):
         before=fresh()
         before.admission.checked(spec,final,budget.check())
-        # The supplied actual reader (not implemented here) MUST independently
+        # The supplied actual reader (source in guest_baseline_readonly) MUST independently
         # enforce guest identity/RO exact pins/current admission before opening;
         # fake tests use memory only. Do not construct a fake Capture to use
         # the final-phase Linux reader in this prelaunch phase.

@@ -2,7 +2,7 @@
 
 This is the pre-child complement to CONTENT_RECEIPT.md. It does not import or
 construct Capture, a leader PID, endpoint, lease, or fabricated prior content
-receipt. It does not have a live Linux reader. Do **not** substitute the
+receipt. See PRELAUNCH_LINUX_READONLY.md for the guest-only source reader; it has never been run. Do **not** substitute the
 final-phase LinuxReceiptReader using a fake Capture. No actual guest,
 kernel, block device, privileged operation or VM action occurred in tests.
 
@@ -41,8 +41,7 @@ collect_baseline_receipts(spec,final,reader,fresh_admission,clock=...)
 uses the same bounded raw SHA256 and canonical tree algorithm as final phase:
 2 exact 1GiB streams, 1MiB chunks, exact EOF, full fixed file SHA/mode/UID/GID/
 size/mtime/nlink tree. It requires a supplied reader that independently gates
-raw O_PATH/O_RDONLY after exact current guest policy; currently none exists for
-prelaunch. A synthetic reader is tested only with memory. Four consecutive
+raw O_PATH/O_RDONLY after exact current guest policy; the source-only adapter exists (never run). A synthetic reader is tested only with memory. Four consecutive
 fresh topology/witness samples before/after each volume, original checked times,
 same retained generation and exact complete tree compared to independently
 verified ProvisionFinal; slow phase ≤180s, no partial result or automatic retry.
@@ -61,7 +60,6 @@ hold start remains in BaselineProof; do not relabel any timestamp.
 Source-only tests: test_baseline_receipt (fake memory 2GiB logical SHA streams,
 negative pre-open gates) and test_baseline_plan_bridge (actual reviewed fixture
 modules, fake provision/launch plans and synthetic typed handoff; requires
-explicit supervisor-fixture and guest-provision-fixture paths). No actual
-independent prelaunch Linux reader, provision executor, keeper, watchdog,
+explicit supervisor-fixture and guest-provision-fixture paths). No actual prelaunch reader invocation, provision executor, keeper, watchdog,
 policy/task/FD/alias evidence producer, or continuous physical fence is proven.
 Never release or unmount based on this evidence; retain/quarantine the VM.

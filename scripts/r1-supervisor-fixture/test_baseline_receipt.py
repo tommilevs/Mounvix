@@ -6,7 +6,7 @@ import unittest
 import uuid
 
 from baseline_receipt import (BaselineSpec, ExecutableIdentity, ProtectedPin, FinalVolume, ProvisionFinal,
-    BaselineHold, BaselineWitness, BaselineTopology, BaselineAdmission, collect_baseline_receipts,
+    BaselineHold, BaselineKeeperWindow, BaselineWitness, BaselineTopology, BaselineAdmission, collect_baseline_receipts,
     fixture_config, baseline_entries)
 from content_receipt import RAW_SIZE, canonical_tree
 from fence import VolumeView, Process, MAX_AGE_NS
@@ -55,8 +55,9 @@ def make_admitter(spec,final,clock):
     def admit():
         seq[0]+=1
         clock.now+=1
+        keeper=BaselineKeeperWindow(hold,"d"*64,"prelaunch-baseline",NOW-1,NOW+179_000_000_000,clock.now,True,True,True)
         witness=BaselineWitness(hold,clock.now,clock.now+MAX_AGE_NS,
-            True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True)
+            True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,keeper)
         top=BaselineTopology(spec,seq[0],clock.now,tuple(x.view for x in final.volumes),
             spec.pins,(spec.owner.supervisor,),(),(),(),(),(),True)
         return BaselineAdmission(top,witness)
@@ -78,6 +79,12 @@ class Tests(unittest.TestCase):
                     replace(proof,windows=tuple(reversed(proof.windows)))):
             with self.assertRaises(ValueError): bad.checked()
 
+        w=proof.windows[0]
+        k=w.after.admission.witness.keeper
+        for changed in (replace(k,authority_id="e"*64),replace(k,stop_ns=k.stop_ns-1),
+                        replace(k,observed_ns=w.before.admission.witness.keeper.observed_ns)):
+            bad_after=replace(w.after,admission=replace(w.after.admission,witness=replace(w.after.admission.witness,keeper=changed)))
+            with self.assertRaises(ValueError): replace(proof,windows=(replace(w,after=bad_after),proof.windows[1])).checked()
     def test_no_raw_on_unknown_or_changed_initial_admission(self):
         spec,final=fixture()
         for field in ("host_admission","namespace_policy_exact","raw_alias_inventory_complete","task_inventory_complete",

@@ -26,8 +26,8 @@ captured identities; it does not verify a hypervisor plan signature or derive
 those JSON bytes from the plan hash. Baseline capture must be independent
 before launching a child. The existing GuestReadSpec contains Capture and
 ContentReceipt, so this adapter is **final only**. See BASELINE_RECEIPT.md for the
-separate typed prelaunch baseline contract; its actual live reader and
-independent evidence producer remain required. Never fabricate baseline
+separate typed prelaunch baseline contract and PRELAUNCH_LINUX_READONLY.md
+source reader; actual independent evidence and live invocation remain required. Never fabricate baseline
 hashes, a hold generation or an independent observation.
 
 Each slow window is bounded to 180 seconds, 1MiB raw reads at exact offsets,

@@ -14,7 +14,7 @@ import stat
 import struct
 import sys
 
-from fence import require, number
+from fence import require, number, Owner, Volume
 from guest_observation_reader import Budget, GuestReadSpec, RuntimeProof, CgroupRead, VolumeRead, SocketRead
 from linux_observation import (
     BlockNode, FDRecord, MAX_FDS, MAX_PROC, PinFD, ProcSnapshot, StatMeta, VolumeSnapshot,
@@ -42,12 +42,17 @@ def check_gate_values(spec, *, vendor, dmi, instance, boot, interfaces, lo_targe
     """Pure comparator: independent hypervisor noNIC proof is still required."""
     require(type(spec) is GuestReadSpec)
     spec.checked()
-    require(exact_line(vendor,"QEMU") and exact_line(dmi,spec.dmi_uuid)
-            and exact_line(instance,spec.instance_id) and exact_line(boot,spec.boot_id)
+    return check_exact_guest_gate(spec.dmi_uuid,spec.boot_id,spec.instance_id,vendor=vendor,dmi=dmi,
+        instance=instance,boot=boot,interfaces=interfaces,lo_target=lo_target,lo_type=lo_type)
+
+
+def check_exact_guest_gate(dmi_uuid,boot_id,instance_id,*,vendor,dmi,instance,boot,interfaces,lo_target,lo_type):
+    require(exact_line(vendor,"QEMU") and exact_line(dmi,dmi_uuid)
+            and exact_line(instance,instance_id) and exact_line(boot,boot_id)
             and interfaces == ("lo",) and type(interfaces) is tuple
             and lo_target in (b"../../devices/virtual/net/lo", b"/sys/devices/virtual/net/lo")
             and exact_line(lo_type, "772"))
-    return (spec.boot_id+"\n").encode()
+    return (boot_id+"\n").encode()
 
 
 def name_ok(name):
@@ -117,9 +122,18 @@ def namespace_identity(raw_stat, raw_status, links, uid_map, gid_map):
 
 
 def verify_namespace_pair(spec, own, outer):
-    require(type(spec) is GuestReadSpec and type(own) is type(outer) is NamespaceIdentity)
-    expected=spec.capture.owner
+    require(type(spec) is GuestReadSpec)
+    verify_owner_namespace_pair(spec.capture.owner,own,outer)
+
+
+def verify_owner_namespace_pair(expected,own,outer):
+    require(type(expected) is Owner and expected.checked() and type(own) is type(outer) is NamespaceIdentity)
     require(own.process.process()==expected.supervisor and outer.process.pid==1
+            and own.status.pid==own.status.tgid==own.process.pid
+            and outer.status.pid==outer.status.tgid==outer.process.pid
+            and own.status.uid==own.status.gid==outer.status.uid==outer.status.gid==(0,0,0,0)
+            and type(own.namespaces) is type(outer.namespaces) is tuple
+            and len(own.namespaces)==len(outer.namespaces)==4
             and own.namespaces[:3]==(expected.mount_ns,expected.net_ns,expected.pid_ns)
             and outer.namespaces[:2]==(expected.outer_mount_ns,expected.outer_net_ns)
             and own.namespaces[0]!=outer.namespaces[0] and own.namespaces[1]!=outer.namespaces[1]
@@ -130,26 +144,41 @@ def verify_namespace_pair(spec, own, outer):
 def precheck_outer_mounts(spec,raw_mountinfo):
     """Outer PID1 must not mount/alias either exact dedicated test disk."""
     spec.checked()
+    precheck_outer_volume_mounts(spec.capture.volumes,raw_mountinfo)
+
+
+def precheck_outer_volume_mounts(volumes,raw_mountinfo):
+    require(type(volumes) is tuple and len(volumes)==2 and all(type(v) is Volume and v.checked() for v in volumes))
     mounts=parse_mountinfo(raw_mountinfo)
     require(any(m.point=="/" for m in mounts))
-    for volume in spec.capture.volumes:
+    for volume in volumes:
         require(not any(m.device==volume.device or m.source==volume.raw_path
                         or m.point==volume.path or m.point.startswith(volume.path+"/")
                         for m in mounts))
 
 
 def check_raw_metadata(spec,volume,meta):
-    require(type(meta) is StatMeta and any(volume is v for v in spec.capture.volumes))
+    require(type(spec) is GuestReadSpec)
+    check_raw_volume_metadata(spec.capture.volumes,volume,meta)
+
+
+def check_raw_volume_metadata(volumes,volume,meta):
+    require(type(meta) is StatMeta and any(volume is v for v in volumes))
     meta.checked()
     require(stat.S_ISBLK(meta.mode) and meta.dev==volume.raw_node_fs
             and meta.inode==volume.raw_node_inode and meta.rdev==volume.device
-            and meta.uid==0 and meta.gid==spec.capture.credentials.gid
+            and meta.uid==0 and meta.gid==20001
             and stat.S_IMODE(meta.mode)==0o440 and meta.nlink==1)
 
 
 def precheck_volume_mounts(spec,raw_mountinfo):
     """Fixed private mount/RO gates before any device open."""
     spec.checked()
+    precheck_private_volume_mounts(spec.capture.volumes,raw_mountinfo)
+
+
+def precheck_private_volume_mounts(volumes,raw_mountinfo):
+    require(type(volumes) is tuple and len(volumes)==2 and all(type(v) is Volume and v.checked() for v in volumes))
     mounts=parse_mountinfo(raw_mountinfo)
     require(all(m.private for m in mounts))
     private_dev=[x for x in mounts if x.point=="/dev"]
@@ -158,7 +187,7 @@ def precheck_volume_mounts(spec,raw_mountinfo):
             and b"nodev" not in private_dev[0].mount_options
             and b"nodev" not in private_dev[0].super_options
             and not any(x.point.startswith("/dev/") for x in mounts))
-    for volume in spec.capture.volumes:
+    for volume in volumes:
         exact=[m for m in mounts if m.point==volume.path]
         require(len(exact)==1 and exact[0].mount_id==volume.mount_id and exact[0].device==volume.device
                 and exact[0].source==volume.raw_path and exact[0].root=="/" and exact[0].fs_type=="ext4"
@@ -170,12 +199,16 @@ def precheck_volume_mounts(spec,raw_mountinfo):
 
 def check_marker_metadata(spec, volume, rootmeta, marker):
     """Pure exact pin check; mandatory before opening marker bytes."""
-    require(type(spec) is GuestReadSpec and any(volume is v for v in spec.capture.volumes)
-            and type(rootmeta) is StatMeta and type(marker) is StatMeta)
+    require(type(spec) is GuestReadSpec)
+    check_volume_marker_metadata(spec.capture.volumes,volume,rootmeta,marker)
+
+
+def check_volume_marker_metadata(volumes,volume,rootmeta,marker):
+    require(any(volume is v for v in volumes) and type(rootmeta) is StatMeta and type(marker) is StatMeta)
     rootmeta.checked()
     marker.checked()
-    uid, gid = spec.capture.credentials.uid, spec.capture.credentials.gid
-    want_root = 0o700 if volume is spec.capture.volumes[0] else 0o500
+    uid, gid = 20001, 20001
+    want_root = 0o700 if volume is volumes[0] else 0o500
     require(stat.S_ISDIR(rootmeta.mode) and rootmeta.dev == volume.device
             and rootmeta.inode == volume.root_inode and rootmeta.uid == uid and rootmeta.gid == gid
             and stat.S_IMODE(rootmeta.mode) == want_root and stat.S_ISREG(marker.mode)
@@ -188,15 +221,10 @@ def check_marker_bytes(volume, raw):
     require(type(raw) is bytes and raw == volume.marker.encode("ascii"))
 
 
-class LinuxGuestReader:
-    """Fixed guest reader; no live kernel call until begin_sample() gate."""
+class ReadOnlyPrimitives:
+    """Inert private helpers; caller must independently gate every live read."""
 
-    def __init__(self, spec):
-        require(type(spec) is GuestReadSpec)
-        self._spec = spec.checked()
-        self._active = None
-        self._proof = None
-        self._pids = ()
+    def __init__(self):
         self._libc = None
 
     @staticmethod
@@ -206,10 +234,6 @@ class LinuxGuestReader:
         # independent plan admission are mandatory too.
         require(sys.platform == "linux" and os.getuid() == os.geteuid() == 0
                 and os.uname().machine == "x86_64")
-
-    def _allowed(self, budget):
-        require(type(budget) is Budget and budget is self._active and self._proof is not None)
-        budget.check()
 
     @contextmanager
     def _dir(self, components, budget):
@@ -317,6 +341,99 @@ class LinuxGuestReader:
             require(len(result) <= limit and len(set(result)) == len(result))
         return tuple(sorted(result))
 
+    def _read_namespace_identity(self,owner,pid,budget):
+        require(pid in (1,owner.supervisor.pid))
+        with self._dir(("proc",str(pid)),budget) as proc:
+            pin=_meta(os.fstat(proc))
+            def read():
+                st=self._read_at(proc,"stat",8192,budget)[0]
+                status=self._read_at(proc,"status",MAX_SMALL,budget)[0]
+                with self._subdir(proc,"ns",budget) as ns:
+                    links=tuple(self._link_at(ns,k,budget) for k in ("mnt","net","pid","user"))
+                uid,gid=(self._read_at(proc,k,4096,budget)[0] for k in ("uid_map","gid_map"))
+                return namespace_identity(st,status,links,uid,gid)
+            before=read()
+            require(before.process.pid==pid and read()==before and _meta(os.fstat(proc))==pin)
+            return before
+
+    def _read_uuid_mapping(self,volumes,dev,volume,rawmeta,budget):
+        # Optional exact UUID links only. An ENOENT on the expected mapping
+        # is known absent; permission/read errors or arbitrary links refuse.
+        names=self._names(dev,32,budget)
+        if "disk" not in names:
+            return "",None
+        with self._subdir(dev,"disk",budget) as disk:
+            require(self._names(disk,4,budget)==("by-uuid",))
+            with self._subdir(disk,"by-uuid",budget) as uuids:
+                known={v.uuid for v in volumes}
+                present=self._names(uuids,4,budget)
+                require(set(present)<=known)
+                if volume.uuid not in present:
+                    return "",None
+                link_meta=self._lstat_at(uuids,volume.uuid,budget)
+                require(stat.S_ISLNK(link_meta.mode))
+                expected=volume.raw_path.encode()
+                link=self._link_at(uuids,volume.uuid,budget)
+                require(link in (expected,b"../.."+expected[4:])
+                        and self._link_at(uuids,volume.uuid,budget)==link
+                        and self._lstat_at(uuids,volume.uuid,budget)==link_meta
+                        and self._lstat_at(dev,volume.raw_path[5:],budget)==rawmeta)
+                # Resolve only known exact direct raw node, never follow an
+                # arbitrary by-uuid string or open its contents.
+                return volume.raw_path,rawmeta
+
+    def _read_pinned_marker(self,volumes,root,rootmeta,volume,budget):
+        name=".mounvix-volume-id"
+        budget.check()
+        pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=root)
+        try:
+            meta=_meta(os.fstat(pin))
+            check_volume_marker_metadata(volumes,volume,rootmeta,meta)
+            require(self._lstat_at(root,name,budget)==meta and _meta(os.fstat(root))==rootmeta)
+            def check_mount(fd,inode):
+                with self._dir(("proc",str(os.getpid()),"fdinfo"),budget) as infos:
+                    info=parse_fdinfo(self._read_at(infos,str(fd),8192,budget)[0])
+                require(info.mount_id==volume.mount_id and info.inode==inode
+                        and (info.flags&os.O_ACCMODE)==os.O_RDONLY)
+            check_mount(root,rootmeta.inode)
+            check_mount(pin,meta.inode)
+            # Exact own still-pinned kernel descriptor only: never open a
+            # pathname for marker data before validating expected inode/type.
+            with self._dir(("proc",str(os.getpid()),"fd"),budget) as fds:
+                budget.check()
+                fd=os.open(str(pin),os.O_RDONLY|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fds)
+                try:
+                    require(_meta(os.fstat(fd))==meta)
+                    check_mount(fd,meta.inode)
+                    raw=os.read(fd,len(volume.marker)+1)
+                    budget.check()
+                    check_marker_bytes(volume,raw)
+                    require(os.read(fd,1)==b"")
+                    budget.check()
+                    require(_meta(os.fstat(fd))==meta and self._lstat_at(root,name,budget)==meta
+                            and _meta(os.fstat(root))==rootmeta)
+                    return raw,meta
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(pin)
+
+
+class LinuxGuestReader(ReadOnlyPrimitives):
+    """Fixed guest reader; no live kernel call until begin_sample() gate."""
+
+    def __init__(self, spec):
+        require(type(spec) is GuestReadSpec)
+        self._spec = spec.checked()
+        self._active = None
+        self._proof = None
+        self._pids = ()
+        super().__init__()
+
+    def _allowed(self, budget):
+        require(type(budget) is Budget and budget is self._active and self._proof is not None)
+        budget.check()
+
     def _gate(self,spec,proof,budget):
         self._platform()
         require(spec is self._spec and type(proof) is RuntimeProof
@@ -366,19 +483,7 @@ class LinuxGuestReader:
         require(got == (expected.mount_ns,expected.net_ns,expected.pid_ns))
 
     def _namespace_identity(self,pid,budget):
-        require(pid in (1,self._spec.capture.owner.supervisor.pid))
-        with self._dir(("proc",str(pid)),budget) as proc:
-            pin=_meta(os.fstat(proc))
-            def read():
-                st=self._read_at(proc,"stat",8192,budget)[0]
-                status=self._read_at(proc,"status",MAX_SMALL,budget)[0]
-                with self._subdir(proc,"ns",budget) as ns:
-                    links=tuple(self._link_at(ns,k,budget) for k in ("mnt","net","pid","user"))
-                uid,gid=(self._read_at(proc,k,4096,budget)[0] for k in ("uid_map","gid_map"))
-                return namespace_identity(st,status,links,uid,gid)
-            before=read()
-            require(before.process.pid==pid and read()==before and _meta(os.fstat(proc))==pin)
-            return before
+        return self._read_namespace_identity(self._spec.capture.owner,pid,budget)
 
     def _namespace_pair(self,budget):
         owner=self._spec.capture.owner
@@ -516,67 +621,10 @@ class LinuxGuestReader:
             os.close(pin)
 
     def _uuid_map(self,dev,volume,rawmeta,budget):
-        # Optional exact UUID links only. An ENOENT on the expected mapping
-        # is known absent; permission/read errors or arbitrary links refuse.
-        names=self._names(dev,32,budget)
-        if "disk" not in names:
-            return "",None
-        with self._subdir(dev,"disk",budget) as disk:
-            require(self._names(disk,4,budget)==("by-uuid",))
-            with self._subdir(disk,"by-uuid",budget) as uuids:
-                known={v.uuid for v in self._spec.capture.volumes}
-                present=self._names(uuids,4,budget)
-                require(set(present)<=known)
-                if volume.uuid not in present:
-                    return "",None
-                link_meta=self._lstat_at(uuids,volume.uuid,budget)
-                require(stat.S_ISLNK(link_meta.mode))
-                expected=volume.raw_path.encode()
-                link=self._link_at(uuids,volume.uuid,budget)
-                require(link in (expected,b"../.."+expected[4:])
-                        and self._link_at(uuids,volume.uuid,budget)==link
-                        and self._lstat_at(uuids,volume.uuid,budget)==link_meta
-                        and self._lstat_at(dev,volume.raw_path[5:],budget)==rawmeta)
-                # Resolve only known exact direct raw node, never follow an
-                # arbitrary by-uuid string or open its contents.
-                return volume.raw_path,rawmeta
+        return self._read_uuid_mapping(self._spec.capture.volumes,dev,volume,rawmeta,budget)
 
-    def _pinned_marker(self, root, rootmeta, volume, budget):
-        name=".mounvix-volume-id"
-        budget.check()
-        pin=os.open(name,os.O_PATH|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=root)
-        try:
-            meta=_meta(os.fstat(pin))
-            check_marker_metadata(self._spec,volume,rootmeta,meta)
-            require(self._lstat_at(root,name,budget)==meta and _meta(os.fstat(root))==rootmeta)
-            def check_mount(fd,inode):
-                with self._dir(("proc",str(os.getpid()),"fdinfo"),budget) as infos:
-                    info=parse_fdinfo(self._read_at(infos,str(fd),8192,budget)[0])
-                require(info.mount_id==volume.mount_id and info.inode==inode
-                        and (info.flags&os.O_ACCMODE)==os.O_RDONLY)
-            check_mount(root,rootmeta.inode)
-            check_mount(pin,meta.inode)
-            # Exact own still-pinned kernel descriptor only: never open a
-            # pathname for marker data before validating expected inode/type.
-            with self._dir(("proc",str(os.getpid()),"fd"),budget) as fds:
-                budget.check()
-                fd=os.open(str(pin),os.O_RDONLY|os.O_NONBLOCK|os.O_CLOEXEC,dir_fd=fds)
-                try:
-                    require(_meta(os.fstat(fd))==meta)
-                    check_mount(fd,meta.inode)
-                    raw=os.read(fd,len(volume.marker)+1)
-                    budget.check()
-                    check_marker_bytes(volume,raw)
-                    require(os.read(fd,1)==b"")
-                    budget.check()
-                    require(_meta(os.fstat(fd))==meta and self._lstat_at(root,name,budget)==meta
-                            and _meta(os.fstat(root))==rootmeta)
-                    return raw,meta
-                finally:
-                    os.close(fd)
-        finally:
-            os.close(pin)
-
+    def _pinned_marker(self,root,rootmeta,volume,budget):
+        return self._read_pinned_marker(self._spec.capture.volumes,root,rootmeta,volume,budget)
 
     def volumes(self,budget):
         self._allowed(budget)
