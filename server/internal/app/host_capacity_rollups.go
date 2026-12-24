@@ -53,16 +53,21 @@ func capacityLongChart(window capacityrollup.Window, points []capacityrollup.Poi
 		return v
 	}
 	v.Max = capacityGiB(max)
-	var free, avail, min []hostPlotPoint
+	v.Points = make([]hostCapacityLongPoint, 0, v.Observed)
+	// These segment buffers are reused after each gap; hostLine's returned
+	// string owns its contents, so reuse cannot mutate previously emitted lines.
+	free := make([]hostPlotPoint, 0, v.Observed)
+	avail := make([]hostPlotPoint, 0, v.Observed)
+	min := make([]hostPlotPoint, 0, v.Observed)
 	flush := func() {
 		if len(free) > 1 {
 			v.FreeLines = append(v.FreeLines, hostLine(free))
 			v.AvailLines = append(v.AvailLines, hostLine(avail))
 			v.MinLines = append(v.MinLines, hostLine(min))
 		}
-		free = nil
-		avail = nil
-		min = nil
+		free = free[:0]
+		avail = avail[:0]
+		min = min[:0]
 	}
 	for i, p := range points {
 		if !usable(p) {

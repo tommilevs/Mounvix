@@ -171,14 +171,15 @@ func hostIOSetSnapshot(minutes [hostHistoryMinutes]hostIOMinute, now time.Time, 
 	if max == 0 {
 		max = 1
 	}
-	var in, out []hostPlotPoint
+	v.InPoints = make([]hostPlotPoint, 0, v.Observed)
+	v.OutPoints = make([]hostPlotPoint, 0, v.Observed)
+	segment := 0
 	flush := func() {
-		if len(in) > 1 {
-			v.InLines = append(v.InLines, hostLine(in))
-			v.OutLines = append(v.OutLines, hostLine(out))
+		if len(v.InPoints)-segment > 1 {
+			v.InLines = append(v.InLines, hostLine(v.InPoints[segment:]))
+			v.OutLines = append(v.OutLines, hostLine(v.OutPoints[segment:]))
 		}
-		in = nil
-		out = nil
+		segment = len(v.InPoints)
 	}
 	for minute := first; minute <= last; minute++ {
 		p := minutes[hostMinuteIndex(minute)]
@@ -195,8 +196,6 @@ func hostIOSetSnapshot(minutes [hostHistoryMinutes]hostIOMinute, now time.Time, 
 		x := int(minute - first)
 		a := hostPlot(x, 100*r.In/max)
 		b := hostPlot(x, 100*r.Out/max)
-		in = append(in, a)
-		out = append(out, b)
 		v.InPoints = append(v.InPoints, a)
 		v.OutPoints = append(v.OutPoints, b)
 	}

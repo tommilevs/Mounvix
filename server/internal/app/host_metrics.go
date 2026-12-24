@@ -138,11 +138,24 @@ func hostPlot(x int, percent float64) hostPlotPoint {
 }
 
 func hostLine(points []hostPlotPoint) string {
-	parts := make([]string, len(points))
-	for i, p := range points {
-		parts[i] = p.X + "," + p.Y
+	if len(points) == 0 {
+		return ""
 	}
-	return strings.Join(parts, " ")
+	n := len(points) - 1
+	for _, p := range points {
+		n += len(p.X) + 1 + len(p.Y)
+	}
+	var line strings.Builder
+	line.Grow(n)
+	for i, p := range points {
+		if i > 0 {
+			line.WriteByte(' ')
+		}
+		line.WriteString(p.X)
+		line.WriteByte(',')
+		line.WriteString(p.Y)
+	}
+	return line.String()
 }
 
 func (m *hostMetrics) snapshot(now time.Time) hostMetricView {

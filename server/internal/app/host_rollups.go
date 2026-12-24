@@ -220,14 +220,25 @@ func plotRollups(buckets []hostRollupBucket, now time.Time, interval int) hostRo
 	v := hostRollupPlot{Slots: n}
 	last := now.Unix() / 60 / int64(interval)
 	first := last - int64(n) + 1
-	var cpu, mem []hostPlotPoint
-	flush := func() {
-		if len(cpu) > 1 {
-			v.CPULines = append(v.CPULines, hostLine(cpu))
-			v.MemoryLines = append(v.MemoryLines, hostLine(mem))
+	count := 0
+	for slot := first; slot <= last; slot++ {
+		b := buckets[rollupIndex(slot, n)]
+		if b.N != 0 && b.Slot == slot {
+			count++
 		}
-		cpu = nil
-		mem = nil
+	}
+	if count == 0 {
+		return v
+	}
+	v.CPUPoints = make([]hostPlotPoint, 0, count)
+	v.MemoryPoints = make([]hostPlotPoint, 0, count)
+	segment := 0
+	flush := func() {
+		if len(v.CPUPoints)-segment > 1 {
+			v.CPULines = append(v.CPULines, hostLine(v.CPUPoints[segment:]))
+			v.MemoryLines = append(v.MemoryLines, hostLine(v.MemoryPoints[segment:]))
+		}
+		segment = len(v.CPUPoints)
 	}
 	for slot := first; slot <= last; slot++ {
 		b := buckets[rollupIndex(slot, n)]
@@ -238,8 +249,6 @@ func plotRollups(buckets []hostRollupBucket, now time.Time, interval int) hostRo
 		x := int(slot - first)
 		c := longHostPoint(x, n, b.CPU/float64(b.N))
 		r := longHostPoint(x, n, b.Memory/float64(b.N))
-		cpu = append(cpu, c)
-		mem = append(mem, r)
 		v.CPUPoints = append(v.CPUPoints, c)
 		v.MemoryPoints = append(v.MemoryPoints, r)
 		v.Observed++

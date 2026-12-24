@@ -317,14 +317,15 @@ func plotHTTPHistory(b []httpHistoryBucket, interval int, now time.Time) httpHis
 	if max == 0 {
 		max = 1
 	}
-	var req, errPoints []hostPlotPoint
+	v.RequestPoints = make([]hostPlotPoint, 0, v.Observed)
+	v.ErrorPoints = make([]hostPlotPoint, 0, v.Observed)
+	segment := 0
 	flush := func() {
-		if len(req) > 1 {
-			v.RequestLines = append(v.RequestLines, hostLine(req))
-			v.ErrorLines = append(v.ErrorLines, hostLine(errPoints))
+		if len(v.RequestPoints)-segment > 1 {
+			v.RequestLines = append(v.RequestLines, hostLine(v.RequestPoints[segment:]))
+			v.ErrorLines = append(v.ErrorLines, hostLine(v.ErrorPoints[segment:]))
 		}
-		req = nil
-		errPoints = nil
+		segment = len(v.RequestPoints)
 	}
 	for slot := first; slot <= last; slot++ {
 		x := b[rollupIndex(slot, len(b))]
@@ -335,8 +336,6 @@ func plotHTTPHistory(b []httpHistoryBucket, interval int, now time.Time) httpHis
 		i := int(slot - first)
 		a := longHostPoint(i, len(b), 100*float64(x.C.Requests)/float64(x.N)/max)
 		e := longHostPoint(i, len(b), 100*float64(x.C.ServerErrors)/float64(x.N)/max)
-		req = append(req, a)
-		errPoints = append(errPoints, e)
 		v.RequestPoints = append(v.RequestPoints, a)
 		v.ErrorPoints = append(v.ErrorPoints, e)
 	}

@@ -168,14 +168,15 @@ func ioLongChart(kind iorollup.Kind, window iorollup.Window, points []iorollup.P
 	if max == 0 {
 		max = 1
 	}
-	var in, out []hostPlotPoint
+	v.InPoints = make([]hostPlotPoint, 0, v.Observed)
+	v.OutPoints = make([]hostPlotPoint, 0, v.Observed)
+	segment := 0
 	flush := func() {
-		if len(in) > 1 {
-			v.InLines = append(v.InLines, hostLine(in))
-			v.OutLines = append(v.OutLines, hostLine(out))
+		if len(v.InPoints)-segment > 1 {
+			v.InLines = append(v.InLines, hostLine(v.InPoints[segment:]))
+			v.OutLines = append(v.OutLines, hostLine(v.OutPoints[segment:]))
 		}
-		in = nil
-		out = nil
+		segment = len(v.InPoints)
 	}
 	for i, p := range points {
 		if !usable(p) {
@@ -185,8 +186,6 @@ func ioLongChart(kind iorollup.Kind, window iorollup.Window, points []iorollup.P
 		r := ioScale(hostIORate{p.InBytesPerSec, p.OutBytesPerSec}, network)
 		a := longHostPoint(i, v.Slots, 100*r.In/max)
 		b := longHostPoint(i, v.Slots, 100*r.Out/max)
-		in = append(in, a)
-		out = append(out, b)
 		v.InPoints = append(v.InPoints, a)
 		v.OutPoints = append(v.OutPoints, b)
 	}
