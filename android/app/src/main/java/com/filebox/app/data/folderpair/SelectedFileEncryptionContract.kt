@@ -72,6 +72,8 @@ internal interface SelectedFileEncryptionProvider{
  * writer, no implicit publication, no user-file deletion/overwrite API.
  */
 internal interface PrivateAuthenticatedDestination{
+    /** Borrowed mutable buffer: synchronously copy/persist exactly the slice
+     * before returning; do not retain its reference. Provider reuses/clears it. */
     fun stage(bytes:ByteArray,offset:Int,length:Int)
     fun authenticateComplete()
     fun preserveUncertain()

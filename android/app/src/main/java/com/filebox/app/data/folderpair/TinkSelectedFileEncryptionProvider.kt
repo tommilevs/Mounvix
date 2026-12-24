@@ -11,12 +11,41 @@ import java.io.OutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.UUID
 
 internal enum class TinkSelectedOperation { SEAL, OPEN }
-/** Trusted caller must revalidate exact profile/selection/version and
- * explicit foreground operation admission. No real admission issuer exists. */
-internal fun interface TinkSelectedAdmission {
-    fun current(intent:SelectedFileEncryptionIntent,operation:TinkSelectedOperation):Boolean
+/** Non-secret reference to an independently enrolled profile-specific key.
+ * Tink primary ID is raw protobuf uint32 bits in Java Int (including
+ * negative values); only a consistency check, NOT a cryptographic key pin.
+ * The trusted authority must resolve the exact opaque enrolled key handle.
+ */
+internal data class TinkEnrolledKeyBinding(val profileKey:String,val keyReference:UUID,
+                                          val keyVersion:Long,val tinkPrimaryId:Int){
+    init {
+        require(FolderPairDemoConfig.validProfileKey(profileKey))
+        require(keyReference.version()==4&&keyReference.variant()==2&&keyVersion>0)
+    }
+}
+/** Opaque authority-provided handle, never serialized/logged by adapter.
+ * A matching label alone is insufficient to establish trusted enrollment.
+ */
+internal class TinkEnrolledKey(val binding:TinkEnrolledKeyBinding,internal val keyset:KeysetHandle)
+internal enum class TinkSealClaim { CLAIMED, ALREADY_USED, DENIED, UNAVAILABLE }
+
+/** Trust boundary for an out-of-band enrollment/foreground admission service.
+ * There is NO production implementation. An implementation must:
+ * - resolve the exact enrolled handle, profile/reference/version and ID;
+ * - recheck the same enrolled handle and exact selection/operation on each use;
+ * - durably and atomically consume (profile, operationId) once across provider
+ *   objects, processes/restarts and key rotation, recording exact selection
+ *   and key binding. Deny missing/uncertain authority; never release claim
+ *   after error or cancellation. A Boolean cannot replace the atomic claim.
+ * A test fake is not deployment authority; no persistent claim store exists.
+ */
+internal interface TinkSelectedAuthority {
+    fun resolve(binding:TinkEnrolledKeyBinding):TinkEnrolledKey?
+    fun current(intent:SelectedFileEncryptionIntent,operation:TinkSelectedOperation,key:TinkEnrolledKey):Boolean
+    fun consumeSeal(intent:SelectedFileEncryptionIntent,key:TinkEnrolledKey):TinkSealClaim
 }
 
 /** Independent opt-in adapter only; no route, UI, persisted key or enrollment.
@@ -29,12 +58,14 @@ internal fun interface TinkSelectedAdmission {
 internal class TinkSelectedFileEncryptionProvider private constructor(
     private val primitive:StreamingAead,
     private val exactIntent:SelectedFileEncryptionIntent,
-    private val admission:TinkSelectedAdmission
+    private val enrolled:TinkEnrolledKey,
+    private val authority:TinkSelectedAuthority
 ):SelectedFileEncryptionProvider{
     override val reviewedStandardId="Tink AES-GCM-HKDF Streaming AEAD 1.24.0/64KiB"
     private val sealConsumed=AtomicBoolean(false)
     private fun admitted(i:SelectedFileEncryptionIntent,op:TinkSelectedOperation)=
-        i==exactIntent&&i.explicitlySelected&&runCatching{admission.current(i,op)}.getOrDefault(false)
+        i==exactIntent&&i.explicitlySelected&&i.selection.owner.profileKey==enrolled.binding.profileKey&&
+            runCatching{authority.current(i,op,enrolled)}.getOrDefault(false)
     private fun cancelled(c:InventoryCancellation)=c.isCancelled()||Thread.currentThread().isInterrupted
     private class Stop(val reason:SelectedEncryptionFailure):IOException()
     private fun requireActive(i:SelectedFileEncryptionIntent,op:TinkSelectedOperation,c:InventoryCancellation){
@@ -56,7 +87,12 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
     internal fun associatedData(i:SelectedFileEncryptionIntent):ByteArray {
         val out=ByteArrayOutputStream()
         DataOutputStream(out).use{d->
-            d.writeUTF("Mounvix selected-file AEAD v1")
+            d.writeUTF("Mounvix selected-file AEAD v2")
+            d.writeUTF(enrolled.binding.profileKey)
+            d.writeLong(enrolled.binding.keyReference.mostSignificantBits)
+            d.writeLong(enrolled.binding.keyReference.leastSignificantBits)
+            d.writeLong(enrolled.binding.keyVersion)
+            d.writeInt(enrolled.binding.tinkPrimaryId)
             d.writeUTF(i.selection.blobId)
             d.writeLong(i.operationId.mostSignificantBits)
             d.writeLong(i.operationId.leastSignificantBits)
@@ -72,6 +108,12 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
         val expected=intent.selection.version.sizeBytes
         val cipherLength=expectedCiphertextBytes(expected)?:return notStarted(SelectedEncryptionFailure.LIMIT)
         if(!sealConsumed.compareAndSet(false,true))return notStarted(SelectedEncryptionFailure.ALREADY_USED)
+        when(runCatching{authority.consumeSeal(intent,enrolled)}.getOrDefault(TinkSealClaim.UNAVAILABLE)){
+            TinkSealClaim.CLAIMED->Unit
+            TinkSealClaim.ALREADY_USED->return notStarted(SelectedEncryptionFailure.ALREADY_USED)
+            TinkSealClaim.DENIED->return notStarted(SelectedEncryptionFailure.NOT_ADMITTED)
+            TinkSealClaim.UNAVAILABLE->return notStarted(SelectedEncryptionFailure.UNCERTAIN)
+        }
         val buffer=ByteArray(BUFFER_BYTES)
         try{
             val digest=MessageDigest.getInstance("SHA-256")
@@ -84,6 +126,7 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
                     if(len<0||len.toLong()>cipherLength-encryptedCount)throw Stop(SelectedEncryptionFailure.LIMIT)
                     var left=len;var pos=off
                     while(left>0){
+                        requireActive(intent,op,cancellation)
                         val n=minOf(BUFFER_BYTES,left)
                         destination.stage(bytes,pos,n);pos+=n;left-=n;encryptedCount+=n
                     }
@@ -91,8 +134,9 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
             }
             // On failure do not close/finalize a truncated encryption stream:
             // no underlying file/socket resource owned by this adapter sink.
-            val encrypted=primitive.newEncryptingStream(sink,associatedData(intent))
             source.use{input->
+                requireActive(intent,op,cancellation)
+                val encrypted=primitive.newEncryptingStream(sink,associatedData(intent))
                 while(true){
                     requireActive(intent,op,cancellation)
                     val n=input.read(buffer,0,minOf(buffer.size.toLong(),expected-count+1).toInt())
@@ -100,11 +144,11 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
                     if(n==0||n.toLong()>expected-count)throw Stop(SelectedEncryptionFailure.INVALID_SOURCE)
                     digest.update(buffer,0,n);encrypted.write(buffer,0,n);count+=n
                 }
+                if(count!=expected||digest.digest().hex()!=intent.selection.expectedSha256)
+                    throw Stop(SelectedEncryptionFailure.INVALID_SOURCE)
+                requireActive(intent,op,cancellation)
+                encrypted.close() // final authenticated segment
             }
-            if(count!=expected||digest.digest().hex()!=intent.selection.expectedSha256)
-                throw Stop(SelectedEncryptionFailure.INVALID_SOURCE)
-            requireActive(intent,op,cancellation)
-            encrypted.close() // final authenticated segment
             if(encryptedCount!=cipherLength)throw Stop(SelectedEncryptionFailure.INCOMPLETE)
             requireActive(intent,op,cancellation)
             destination.authenticateComplete() // staging complete; NOT publication
@@ -165,6 +209,7 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
                         count+=n
                     }
                 }
+                requireActive(intent,op,cancellation)
                 if(encryptedCount!=cipherLength||ciphertext.read()!=-1)throw Stop(SelectedEncryptionFailure.INCOMPLETE)
             }
             if(count!=expected||digest.digest().hex()!=intent.selection.expectedSha256)
@@ -200,14 +245,17 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
          * exact-profile separately enrolled opaque keyset with reviewed params.
          * No production admission implementation is wired.
          */
-        fun create(keyset:KeysetHandle?,intent:SelectedFileEncryptionIntent,
-                   admission:TinkSelectedAdmission,enabled:Boolean=false):TinkSelectedFileEncryptionProvider?{
-            if(!enabled||keyset==null||!intent.explicitlySelected)return null
+        fun create(binding:TinkEnrolledKeyBinding?,intent:SelectedFileEncryptionIntent,
+                   authority:TinkSelectedAuthority,enabled:Boolean=false):TinkSelectedFileEncryptionProvider?{
+            if(!enabled||binding==null||!intent.explicitlySelected||binding.profileKey!=intent.selection.owner.profileKey)return null
             if(expectedCiphertextBytes(intent.selection.version.sizeBytes)==null)return null
             return try{
-                if(keyset.size()!=1||keyset.primary.key.parameters!=parameters())return null
+                val enrolled=authority.resolve(binding)?:return null
+                if(enrolled.binding!=binding)return null
+                val keyset=enrolled.keyset
+                if(keyset.size()!=1||keyset.primary.id!=binding.tinkPrimaryId||keyset.primary.key.parameters!=parameters())return null
                 val p=keyset.getPrimitive(StreamingAeadConfig2026.get(),StreamingAead::class.java)
-                TinkSelectedFileEncryptionProvider(p,intent,admission)
+                TinkSelectedFileEncryptionProvider(p,intent,enrolled,authority)
             }catch(_:Exception){null}
         }
         private fun ByteArray.hex()=joinToString(""){"%02x".format(it.toInt()and 255)}
