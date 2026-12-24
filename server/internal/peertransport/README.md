@@ -60,3 +60,50 @@ CSP/no-cache/no-referrer protections apply. The actual browser panel link and
 trusted independently proven candidate/consent implementation still require
 integration; no production enablement, actual external enrollment or live
 key generation is claimed.
+
+### Optional witnessed durable peer trust
+
+NewDurableEnrollmentRegistry is a separate, explicitly enabled wrapper over
+the existing in-memory registry; the browser route remains unchanged and is
+not wired to it. Caller provides a privately owned, pinned 0700 administrative
+root, independently verified current EnrollmentAuthority and
+DurableConsentAuthority, and an independent durable monotonic TrustWitness
+bound to this registry/device. The witness cannot be rolled back together
+with the local root and must implement exact compare-and-swap; local checksum
+alone is not anti-rollback. No default witness, no local-only fallback.
+
+The Linux implementation locks the directory itself without creating a lock
+file. Only explicit accepted enrollment with an independently issued public
+nonsecret consent receipt, or explicit authenticated revocation, writes a
+bounded canonical state file (version, generation, public peer ID, exact
+IP:port/SPKI fingerprint, local/remote certificate DER digest, expiration,
+receipt ID/digest/acceptance time). Raw certificate DER, credentials, private
+keys, invitation tokens and pending invitations are never persisted. Read,
+startup, preview/Issue and Restore do not write state or advance the witness.
+Expired durable entries are not silently pruned/replaced; explicit revoke is
+required before re-enrollment.
+
+Each update verifies the exact current witness and disk state, creates an
+exclusive nofollow private pending file, syncs file and directory, advances
+the independent witness atomically, then renames and syncs the directory.
+Canonical byte comparison/checksum, nofollow/single-link/owner/mode checks,
+bounded schema and exact witness reject malformed, tampered, missing,
+rolled-back or uncertain state. An existing pending entry always blocks
+startup; unknown state is never repaired, removed or replayed automatically.
+Uncertain write/advance/rename quarantines the wrapper, clears active trust,
+and keeps the process lock until explicit operator reconciliation.
+
+All stored records start dormant after restart. Explicit Restore requires
+exact independently supplied candidate certificate, fingerprint/endpoint,
+current local+remote proof and matching historical receipt checked by the
+durable authority, and rechecks witness and expiry. A receipt is evidence,
+not authorization. WithPair independently checks current core authority and
+witness on each scoped local use; no stored stale trust or retained Pair.
+The two authorities must share authoritative current trust, not stale cache.
+Revoke may authorize local administrator even after peer loss without
+requiring remote DER. No listener, dial, browser registration, private-key
+generation or auto-restore is introduced. Non-Linux implementation fails
+closed. Tests use disposable state directories, ephemeral certificates and a
+synthetic independent witness retained across reopen/rollback simulations;
+production durable witness and actual endpoint/key-possession proof are
+mandatory integration gates, not supplied by these fixtures.
