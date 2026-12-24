@@ -20,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.mounvix.app.data.folderpair.LiveConfigRead
 import com.mounvix.app.data.folderpair.LiveFolderPairConfig
 import com.mounvix.app.data.folderpair.LiveProfileIdentity
 import com.mounvix.app.data.folderpair.PreviewPolicyDraft
@@ -36,19 +35,20 @@ internal fun SavedPairPolicyReviewSection(
     profileRevision: Int,
     profile: LiveProfileIdentity,
     pair: LiveFolderPairConfig,
-    readCurrent: suspend () -> Pair<LiveProfileIdentity?, LiveConfigRead>
+    readCurrent: suspend () -> PolicyReviewCurrent
 ) = key(profileRevision, profile, pair) {
     var open by remember { mutableStateOf(false) }
-    var invalidated by remember { mutableStateOf(false) }
-    if (invalidated) {
-        Text("Профиль или пара недоступны. Черновик сброшен; обновите настройки пары.", style = MaterialTheme.typography.bodySmall)
+    var invalidated by remember { mutableStateOf<PreviewPolicyDraftStatus?>(null) }
+    val invalidation = invalidated
+    if (invalidation != null) {
+        Text(policyReviewResetText(invalidation), style = MaterialTheme.typography.bodySmall)
     } else if (!open) {
         OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { open = true }) {
             Text("Открыть черновик условий предпросмотра (без сохранения)")
         }
     } else {
         PolicyReviewForm(profile, pair, readCurrent, onClose = { open = false },
-            onInvalidated = { open = false; invalidated = true })
+            onInvalidated = { open = false; invalidated = it })
     }
 }
 
@@ -56,9 +56,9 @@ internal fun SavedPairPolicyReviewSection(
 private fun PolicyReviewForm(
     profile: LiveProfileIdentity,
     pair: LiveFolderPairConfig,
-    readCurrent: suspend () -> Pair<LiveProfileIdentity?, LiveConfigRead>,
+    readCurrent: suspend () -> PolicyReviewCurrent,
     onClose: () -> Unit,
-    onInvalidated: () -> Unit
+    onInvalidated: (PreviewPolicyDraftStatus) -> Unit
 ) {
     val scope = rememberCoroutineScope()
     var wifi by remember { mutableStateOf(true) }
@@ -147,17 +147,15 @@ private fun PolicyReviewForm(
                     checking = true
                     scope.launch {
                         try {
-                            val (currentProfile, currentPair) = readCurrent()
-                            val reviewed = reviewPolicyDraft(profile, pair, currentProfile, currentPair, draft)
-                            if (reviewed.status in setOf(PreviewPolicyDraftStatus.PROFILE_REQUIRED,
-                                    PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE, PreviewPolicyDraftStatus.ENROLLMENT_CHANGED)) {
+                            val reviewed = reviewPolicyDraft(profile, pair, readCurrent(), draft)
+                            if (reviewed.resetsDraft) {
                                 clearDraft()
-                                onInvalidated()
+                                onInvalidated(reviewed.status)
                             } else result = reviewed
                         } catch (e: CancellationException) { throw e }
                         catch (_: Exception) {
                             clearDraft()
-                            onInvalidated()
+                            onInvalidated(PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE)
                         } finally { checking = false }
                     }
                 }

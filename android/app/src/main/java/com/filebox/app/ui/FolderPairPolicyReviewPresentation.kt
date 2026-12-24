@@ -10,21 +10,66 @@ import com.mounvix.app.data.folderpair.PreviewPolicyDraftStatus
 import com.mounvix.app.data.folderpair.PreviewWorkPolicySpec
 
 /** Pure presentation/advisory review; never returns a registrar or a route. */
+/** Fresh explicit-review metadata only; the grant is a point-in-time local
+ * permission observation, never provider access or route admission.
+ */
+internal data class PolicyReviewCurrent(
+    val profile: LiveProfileIdentity?,
+    val pair: LiveConfigRead,
+    val localReadGrantVerified: Boolean
+)
+
+internal fun readPolicyReviewCurrent(
+    expectedProfile: LiveProfileIdentity,
+    expectedPair: LiveFolderPairConfig,
+    currentProfile: () -> LiveProfileIdentity?,
+    currentConfig: () -> LiveConfigRead,
+    hasExactReadGrant: (LiveFolderPairConfig) -> Boolean
+): PolicyReviewCurrent {
+    val profile = currentProfile()
+    if (profile != expectedProfile) return PolicyReviewCurrent(profile, LiveConfigRead.Unavailable, false)
+    val record = currentConfig()
+    if (record != LiveConfigRead.Saved(expectedPair)) return PolicyReviewCurrent(profile, record, false)
+    val granted = try { hasExactReadGrant(expectedPair) } catch (_: RuntimeException) { false }
+    val after = currentProfile()
+    if (after != profile) return PolicyReviewCurrent(after, LiveConfigRead.Unavailable, false)
+    val afterRecord = currentConfig()
+    val finalProfile = currentProfile()
+    return if (finalProfile != profile) PolicyReviewCurrent(finalProfile, LiveConfigRead.Unavailable, false)
+    else PolicyReviewCurrent(profile, afterRecord, granted && afterRecord == record)
+}
+
 internal data class PolicyReviewDisplay(
     val status: PreviewPolicyDraftStatus,
     val lines: List<String>
-)
+) {
+    val resetsDraft: Boolean get() = status in setOf(PreviewPolicyDraftStatus.PROFILE_REQUIRED,
+        PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE, PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
+        PreviewPolicyDraftStatus.LOCAL_GRANT_UNVERIFIED)
+}
+
+internal fun policyReviewResetText(status: PreviewPolicyDraftStatus): String =
+    if (status == PreviewPolicyDraftStatus.LOCAL_GRANT_UNVERIFIED)
+        "Сохранённое разрешение на чтение отсутствует или не подтверждено. Черновик сброшен; обновите настройки пары."
+    else "Профиль или сохранённая пара изменились либо недоступны. Черновик сброшен; обновите настройки пары."
 
 internal fun reviewPolicyDraft(
     expectedProfile: LiveProfileIdentity,
     expectedPair: LiveFolderPairConfig,
-    currentProfile: LiveProfileIdentity?,
-    currentPair: LiveConfigRead,
+    current: PolicyReviewCurrent,
     draft: PreviewPolicyDraft
 ): PolicyReviewDisplay {
+    val currentProfile = current.profile
+    val currentPair = current.pair
     val result = if (currentProfile != null && currentProfile != expectedProfile)
         PreviewPolicyDraftAssessment(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED)
     else PreviewPolicyDraftEditor.assess(currentProfile, currentPair, expectedPair, draft)
+    val grantRequired = result.status !in setOf(PreviewPolicyDraftStatus.OPT_IN_REQUIRED,
+        PreviewPolicyDraftStatus.PROFILE_REQUIRED, PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE,
+        PreviewPolicyDraftStatus.ENROLLMENT_CHANGED)
+    if (grantRequired && !current.localReadGrantVerified)
+        return PolicyReviewDisplay(PreviewPolicyDraftStatus.LOCAL_GRANT_UNVERIFIED,
+            listOf(policyReviewResetText(PreviewPolicyDraftStatus.LOCAL_GRANT_UNVERIFIED)))
     val candidate = result.candidate
     val spec = if (result.status == PreviewPolicyDraftStatus.READY_FOR_REVIEW &&
         currentProfile != null && candidate?.matches(currentProfile, currentPair) == true) candidate.spec else null
@@ -34,7 +79,7 @@ internal fun reviewPolicyDraft(
     return PolicyReviewDisplay(status, listOf(when (status) {
         PreviewPolicyDraftStatus.OPT_IN_REQUIRED -> "Нажмите «Проверить черновик»."
         PreviewPolicyDraftStatus.PROFILE_REQUIRED, PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE,
-        PreviewPolicyDraftStatus.ENROLLMENT_CHANGED -> "Профиль или сохранённая пара изменились либо недоступны. Черновик сброшен."
+        PreviewPolicyDraftStatus.ENROLLMENT_CHANGED, PreviewPolicyDraftStatus.LOCAL_GRANT_UNVERIFIED -> policyReviewResetText(status)
         PreviewPolicyDraftStatus.SSID_RESTRICTION_INVALID -> "Укажите 1–16 различных точных имён Wi-Fi (1–32 байта UTF-8), без кавычек, пустых строк и управляющих символов; требуется Wi-Fi."
         PreviewPolicyDraftStatus.UTC_WINDOW_INVALID -> "Выберите дни и допустимое время UTC ЧЧ:ММ. Начало раньше конца; только конец может быть 24:00."
         PreviewPolicyDraftStatus.READY_FOR_REVIEW -> error("unreachable")

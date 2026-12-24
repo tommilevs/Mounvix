@@ -21,7 +21,8 @@ internal class PreviewPolicyDraft(
 
 internal enum class PreviewPolicyDraftStatus {
     OPT_IN_REQUIRED, PROFILE_REQUIRED, ENROLLMENT_UNAVAILABLE, ENROLLMENT_CHANGED,
-    SSID_RESTRICTION_INVALID, UTC_WINDOW_INVALID, READY_FOR_REVIEW
+    SSID_RESTRICTION_INVALID, UTC_WINDOW_INVALID, READY_FOR_REVIEW,
+    LOCAL_GRANT_UNVERIFIED // explicit saved-pair review context; not a provider probe
 }
 
 /** A candidate is bound to the exact reviewed enrollment. It conveys neither

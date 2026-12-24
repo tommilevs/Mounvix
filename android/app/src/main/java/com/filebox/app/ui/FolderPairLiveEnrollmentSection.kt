@@ -164,10 +164,11 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
                 if (loadedRevision == profileRevision && reviewProfile != null && assessment.candidate == existing.config) {
                     SavedPairPolicyReviewSection(profileRevision, reviewProfile, existing.config) {
                         withContext(Dispatchers.IO) {
-                            val before = facade.currentProfileIdentity()
-                            val record = if (before == null) LiveConfigRead.Unavailable else facade.load()
-                            val after = facade.currentProfileIdentity()
-                            if (before != after) null to LiveConfigRead.Unavailable else after to record
+                            // Existing exact persisted-read metadata check only;
+                            // no SAF query, grant acquisition or WorkManager.
+                            readPolicyReviewCurrent(reviewProfile, existing.config,
+                                facade::currentProfileIdentity, facade::load,
+                                { AndroidFolderPairPreviewWork.hasReadGrant(context, it) })
                         }
                     }
                 }
