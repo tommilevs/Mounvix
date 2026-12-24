@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"sync"
 	"time"
 )
 
@@ -71,10 +72,17 @@ func (a *App) renderLogin(w http.ResponseWriter, errMsg string, status int, next
 	})
 }
 
+// Dictionaries are private, immutable after lazy initialization, and shared
+// by concurrent requests. Initialize only the language actually used.
+var translationRU = sync.OnceValue(stringsRU)
+var translationEN = sync.OnceValue(stringsEN)
+
 func (a *App) T(key string) string {
-	m := stringsRU()
+	var m map[string]string
 	if a.configSnapshot().Lang == "en" {
-		m = stringsEN()
+		m = translationEN()
+	} else {
+		m = translationRU()
 	}
 	if v, ok := m[key]; ok {
 		return v
