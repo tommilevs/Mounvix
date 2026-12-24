@@ -270,9 +270,11 @@ func (m *EnrollmentRegistry) Issue(ctx context.Context, actor string, remote Enr
 		}
 		m.pending[h] = pendingEnrollment{entry, expires}
 		return nil
-	}); e != nil {
+	}); e != nil || ctx.Err() != nil || !m.now().Before(expires) {
+		// The outer authority may finish after the callback's deadline.
+		// Do not return or retain a tentative invitation in that case.
 		delete(m.pending, h)
-		return EnrollmentPreview{}, e
+		return EnrollmentPreview{}, ErrEnrollmentDenied
 	}
 	return EnrollmentPreview{Record: entry.record, ScanExpiresAt: expires, payload: enrollmentQRPrefix + base64.RawURLEncoding.EncodeToString(raw[:])}, nil
 }
@@ -324,9 +326,11 @@ func (m *EnrollmentRegistry) Accept(ctx context.Context, actor, payload string, 
 		}
 		m.records[candidate.Peer.ID] = p.entry
 		return nil
-	}); e != nil {
+	}); e != nil || ctx.Err() != nil || !m.now().Before(p.expires) {
+		// The mutex still hides tentative activation. Recheck the invitation
+		// after the outer consent grant returns, without restoring its token.
 		delete(m.records, candidate.Peer.ID)
-		return EnrollmentRecord{}, e
+		return EnrollmentRecord{}, ErrEnrollmentDenied
 	}
 	return p.entry.record, nil
 }
