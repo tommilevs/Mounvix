@@ -21,18 +21,19 @@ type Root struct {
 type FeedConfig = feeds.Config
 
 type Config struct {
-	Port             int        `json:"port"`
-	DataDir          string     `json:"data_dir"`
-	Lang             string     `json:"lang"`
-	AIBaseURL        string     `json:"ai_base_url,omitempty"`
-	AIModel          string     `json:"ai_model,omitempty"`
-	AIKey            string     `json:"ai_key,omitempty"`
-	Roots            []Root     `json:"roots"`
-	Feeds            FeedConfig `json:"feeds"`
-	PluginDir        string     `json:"plugin_dir,omitempty"`
-	RcloneSourceRoot string     `json:"rclone_source_root,omitempty"`
-	PublicBasePath   string     `json:"public_base_path,omitempty"`
-	PublicScheme     string     `json:"public_scheme,omitempty"`
+	MetricsPrometheusEnabled bool       `json:"metrics_prometheus_enabled,omitempty"`
+	Port                     int        `json:"port"`
+	DataDir                  string     `json:"data_dir"`
+	Lang                     string     `json:"lang"`
+	AIBaseURL                string     `json:"ai_base_url,omitempty"`
+	AIModel                  string     `json:"ai_model,omitempty"`
+	AIKey                    string     `json:"ai_key,omitempty"`
+	Roots                    []Root     `json:"roots"`
+	Feeds                    FeedConfig `json:"feeds"`
+	PluginDir                string     `json:"plugin_dir,omitempty"`
+	RcloneSourceRoot         string     `json:"rclone_source_root,omitempty"`
+	PublicBasePath           string     `json:"public_base_path,omitempty"`
+	PublicScheme             string     `json:"public_scheme,omitempty"`
 }
 
 func DefaultConfig() Config {
