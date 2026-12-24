@@ -80,13 +80,27 @@ def _serial(line):
         st=os.fstat(fd)
         require(stat.S_ISCHR(st.st_mode) and os.major(st.st_rdev)==4 and os.minor(st.st_rdev)==64,"serial identity mismatch")
         require(os.write(fd,line)==len(line),"partial serial receipt")
-    finally:os.close(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    # Final success boundary: all substantive workload/context FDs closed
+    # before this function. Do not execute user code or Python finalizers after
+    # accepted full marker. Kernel closes only this final serial descriptor.
+    os._exit(0)
+
+def _close_all(candidate,tree,pins):
+    try:
+        if candidate is not None:candidate.close()
+    finally:
+        try:tree.close()
+        finally:pins.close()
 
 def run(expected,payload):
     """Fixed actual workload entry. Any uncertainty returns HOLD via exception,
     no success marker. Host watchdog independently retains/stops exact VM.
     """
     require(type(expected) is BootExpectation,"invalid guest expectation")
+    line=None
     with RootPin(expected) as pin:
         # Process-local limits only; identity gate already completed.
         os.umask(0o077)
@@ -121,8 +135,7 @@ def run(expected,payload):
             # Strict parser independently validates shape before serial emission.
             from ordinary_workload_receipt import parse_workload
             parse_workload(line,expected)
-            _serial(line)
-            return 0
+            # Do not publish until every finally and RootPin.__exit__ succeeds.
         except BaseException:
             # Only exact known prelaunch tree and no active selftest can clean.
             # Otherwise preserve evidence; native timeout+host watchdog own stop.
@@ -131,5 +144,7 @@ def run(expected,payload):
                 tree.cleanup_before_launch()
             raise
         finally:
-            if candidate is not None:candidate.close()
-            tree.close();pins.close()
+            _close_all(candidate,tree,pins)
+    require(type(line) is bytes,"ordinary success receipt unavailable")
+    _serial(line)
+    return 0  # fake test emitter may return; actual serial success exits.
