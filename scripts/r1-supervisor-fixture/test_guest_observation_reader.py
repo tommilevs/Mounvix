@@ -13,10 +13,11 @@ NONCE="1234567890abcdef1234567890abcdef"
 DMI="12345678-1234-1234-1234-123456789def"
 ROOT="/run/mounvix-r1-lab/"+NONCE
 PLAN="a"*64
+PRIOR="cccccccc-dddd-eeee-ffff-111111111111"
 CAP=replace(CAPTURE,credentials=replace(CREDS,uid=20001,gid=20001),
             volumes=tuple(replace(v,path=ROOT+"/"+name,raw_path="/dev/mounvix-r1-"+name)
                           for v,name in zip(CAPTURE.volumes,("state","content"))))
-SPEC=GuestReadSpec(NONCE,DMI,OWNER.boot_id,PLAN,CAP)
+SPEC=GuestReadSpec(NONCE,DMI,OWNER.boot_id,PLAN,CAP,PRIOR)
 
 
 def adapted(final=False):
@@ -47,7 +48,7 @@ def adapted(final=False):
 
 
 def proof(b,now):
-    return RuntimeProof(NONCE,PLAN,OWNER,now,True,True,True,True,True,b.tracked,b.reaped,b.pins,b.content,True,True,True)
+    return RuntimeProof(NONCE,PLAN,OWNER,now,True,True,True,True,True,b.tracked,b.reaped,b.pins,b.content,True,True,True,PRIOR,True)
 
 
 class FakeReader:
@@ -124,6 +125,25 @@ class GuestReaderTests(unittest.TestCase):
             for raw in (v.marker.encode("ascii")+b"\n",b"x",b""):
                 with self.assertRaises(ValueError): check_marker_bytes(v,raw)
 
+
+    def test_dedicated_phase_rejects_cached_bootstrap_seed_and_prior_boot_reuse(self):
+        self.assertEqual(SPEC.instance_id,"mounvix-r1-plan-"+NONCE+"-dedicated-r1")
+        with self.assertRaises(ValueError): replace(SPEC,prior_boot_id=SPEC.boot_id).checked()
+        with self.assertRaises(ValueError): replace(SPEC,prior_boot_id="00000000-0000-0000-0000-000000000000").checked()
+        values=dict(vendor=b"QEMU",dmi=DMI.encode(),instance=SPEC.instance_id.encode(),
+                    boot=SPEC.boot_id.encode(),interfaces=("lo",),lo_target=b"../../devices/virtual/net/lo",lo_type=b"772")
+        check_gate_values(SPEC,**values)
+        for bad in (dict(instance=("mounvix-r1-plan-"+NONCE).encode()),
+                    dict(instance=("mounvix-r1-plan-"+NONCE+"-ordinary").encode()),
+                    dict(instance=(SPEC.instance_id+"-extra").encode()),
+                    dict(boot=SPEC.prior_boot_id.encode())):
+            with self.assertRaises(ValueError): check_gate_values(SPEC,**dict(values,**bad))
+        b=adapted(); now=1000
+        for bad in (dict(prior_boot_id=SPEC.boot_id),dict(prior_boot_id="wrong"),dict(boot_transition_verified=False)):
+            reader=FakeReader(b)
+            with self.assertRaises(ValueError):
+                SnapshotCollector(spec=SPEC,reader=reader,clock=lambda:now).collect(1,replace(proof(b,now),**bad))
+            self.assertEqual(reader.calls,[])
 
     def test_exact_capture_and_guest_gate_values(self):
         self.assertEqual(SPEC.checked(),SPEC)

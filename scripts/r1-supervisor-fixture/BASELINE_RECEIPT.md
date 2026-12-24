@@ -11,7 +11,7 @@ bytes/expected SHA, actual inert provision.Plan/independently expected digest,
 exact observed root Owner, ordered VolumeView, ExecutableProof and independently
 approved protected supervisor pins. The bridge imports the actual reviewed
 guest_launch and provision modules explicitly; both must be on PYTHONPATH.
-It checks exact nonce/DMI/boot/instance, both 1GiB volume device/path/UUID/marker,
+It checks exact nonce/DMI/new boot/prior boot/instance (only dedicated-r1 iid), both 1GiB volume device/path/UUID/marker,
 nonce-derived approved UUID/marker, expected config bytes and supplied immutable
 users/shares digests, exact final layout and required plan postcondition steps.
 A plan is inert, not proof that provisioning actually happened.
@@ -30,7 +30,8 @@ held-since timestamp). BaselineWitness has no defaults: host admission/no-NIC,
 nondelegation, migration block, device ACL, approved raw read, all namespace,
 task/thread, raw-alias, protected FD and endpoint completeness, continuous
 exclusive RO/no writers, keeper/watchdog current, provision-final proof and
-executable no writers must independently be verified. Validity at most 250ms.
+executable no writers and actual dedicated boot transition must independently be verified.
+Previously used bootstrap iid and the prior boot UUID are not acceptable. Validity at most 250ms.
 BaselineTopology includes exact current sole private namespace member (root
 supervisor), empty child/cgroup/listeners/lease/foreign protected FD owners,
 and exact pre-approved RO/CLOEXEC protected pin tuple (empty only if independently

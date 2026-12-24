@@ -34,7 +34,7 @@ def fixture_bridge():
         vv.append(VolumeView(v,True,True,True,True,(v.mount_id,),(),(v.raw_path,),""))
         launch.append(dict(mount_point=p.mount,raw_path=p.raw,uuid=p.uuid,marker=p.marker,dev=list(p.device),size=p.size))
     raw=json.dumps(dict(version=1,case_id="r1-synthetic-fence-drain",nonce=expected.nonce,
-        dmi_uuid=expected.dmi_uuid,boot_id=expected.boot_id,instance_id=expected.instance_id,
+        dmi_uuid=expected.dmi_uuid,boot_id=expected.boot_id,prior_boot_id=expected.prior_boot_id,instance_id=expected.instance_id,
         binary_sha="f"*64,binary_size=12345,volumes=launch),sort_keys=True,separators=(",",":")).encode("ascii")
     ld=hashlib.sha256(raw).hexdigest()
     exe=ExecutableProof(91,(0,57),123,"f"*64,12345,True)
@@ -49,6 +49,8 @@ class Tests(unittest.TestCase):
         kw=fixture_bridge()
         spec=build_baseline_spec(**kw)
         self.assertEqual(len(spec.volumes),2)
+        self.assertEqual(spec.prior_boot_id,kw["provision_plan"].expected.prior_boot_id)
+        self.assertNotEqual(spec.boot_id,spec.prior_boot_id)
         finalrows=[]
         for p,v in zip(spec.volumes,kw["views"]):
             d=p.volume
@@ -59,7 +61,7 @@ class Tests(unittest.TestCase):
         times=(NOW+2,NOW+3,NOW+4,NOW+5)
         samples=[]
         for i,t in enumerate(times):
-            witness=BaselineWitness(hold,t,t+MAX_AGE_NS,*([True]*16))
+            witness=BaselineWitness(hold,t,t+MAX_AGE_NS,*([True]*17))
             top=BaselineTopology(spec,i+1,t,kw["views"],(),(spec.owner.supervisor,),(),(),(),(),(),True)
             samples.append(BaselineSample(BaselineAdmission(top,witness),t))
         windows=tuple(BaselineWindow(samples[2*i],samples[2*i+1],
@@ -76,3 +78,10 @@ class Tests(unittest.TestCase):
                     dict(kw,views=tuple(reversed(kw["views"])))):
             with self.assertRaises(ValueError): build_baseline_spec(**bad)
         with self.assertRaises(ValueError): to_held_baseline(proof,**dict(args,expected_provision_sha="d"*64))
+        for field,value in (("prior_boot_id","11111111-2222-4444-6666-aaaaaaaaaaaa"),
+                            ("instance_id","mounvix-r1-plan-"+spec.nonce)):
+            bad_raw=json.loads(kw["launch_raw"])
+            bad_raw[field]=value
+            encoded=json.dumps(bad_raw,sort_keys=True,separators=(",",":")).encode("ascii")
+            with self.assertRaises(ValueError):
+                build_baseline_spec(**dict(kw,launch_raw=encoded,expected_launch_sha=hashlib.sha256(encoded).hexdigest()))

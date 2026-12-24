@@ -32,7 +32,7 @@ def fixture():
     self_exec=ExecutableIdentity(91,(0,57),123,"f"*64,12345)
     pinmeta=StatMeta(v0.device,v0.root_inode,stat.S_IFDIR|0o700,20001,20001,3,(0,0))
     pins=(ProtectedPin("state-root",PinFD(7,v0.mount_id,pinmeta),0o2000000),)
-    spec=BaselineSpec(SPEC.nonce,SPEC.dmi_uuid,OWNER.boot_id,"a"*64,"b"*64,OWNER,plans,self_exec,pins).checked()
+    spec=BaselineSpec(SPEC.nonce,SPEC.dmi_uuid,OWNER.boot_id,"a"*64,"b"*64,OWNER,plans,self_exec,pins,SPEC.prior_boot_id).checked()
     rows=[]
     for p in plans:
         v=p.volume
@@ -56,7 +56,7 @@ def make_admitter(spec,final,clock):
         seq[0]+=1
         clock.now+=1
         witness=BaselineWitness(hold,clock.now,clock.now+MAX_AGE_NS,
-            True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True)
+            True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True,True)
         top=BaselineTopology(spec,seq[0],clock.now,tuple(x.view for x in final.volumes),
             spec.pins,(spec.owner.supervisor,),(),(),(),(),(),True)
         return BaselineAdmission(top,witness)
@@ -70,6 +70,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(proof.started_ns,NOW)
         self.assertGreater(proof.completed_ns,proof.started_ns)
         self.assertEqual(proof.spec,spec)
+        self.assertEqual(spec.instance_id,"mounvix-r1-plan-"+spec.nonce+"-dedicated-r1")
         self.assertEqual(len(proof.receipts),2)
         self.assertEqual(proof.receipts[0].raw_sha256,proof.receipts[1].raw_sha256)
         self.assertEqual(tuple(x.tree_sha256 for x in proof.receipts),tuple(canonical_tree(p,v.entries) for p,v in zip(spec.volumes,final.volumes)))
@@ -80,7 +81,7 @@ class Tests(unittest.TestCase):
     def test_no_raw_on_unknown_or_changed_initial_admission(self):
         spec,final=fixture()
         for field in ("host_admission","namespace_policy_exact","raw_alias_inventory_complete","task_inventory_complete",
-                      "fd_inventory_complete","keeper_current","watchdog_current","exclusive_ro_retained","no_writers"):
+                      "fd_inventory_complete","keeper_current","watchdog_current","exclusive_ro_retained","no_writers","boot_transition_verified"):
             c=Clock(); base=make_admitter(spec,final,c); read=FakeReader()
             def denied():
                 a=base(); return replace(a,witness=replace(a.witness,**{field:False}))
@@ -100,4 +101,5 @@ class Tests(unittest.TestCase):
                     replace(final,volumes=(replace(final.volumes[0],entries=final.volumes[0].entries[:-1]),final.volumes[1]))):
             with self.assertRaises(ValueError): collect_baseline_receipts(spec,bad,read,lambda:None,clock=c)
         self.assertEqual(read.calls,0)
+        with self.assertRaises(ValueError): replace(spec,prior_boot_id=spec.boot_id).checked()
         with self.assertRaises(ValueError): replace(spec,pins=(replace(spec.pins[0],flags=0o2000001),)).checked()

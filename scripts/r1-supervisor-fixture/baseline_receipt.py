@@ -117,9 +117,15 @@ class BaselineSpec:
     volumes: tuple
     executable: ExecutableIdentity
     pins: tuple  # exact independently approved retained protected supervisor FDs
+    prior_boot_id: str
+
+    @property
+    def instance_id(self):
+        return "mounvix-r1-plan-"+self.nonce+"-dedicated-r1"
 
     def checked(self):
         require(nonzero(self.nonce,NONCE) and nonzero(self.dmi_uuid,UUID) and nonzero(self.boot_id,UUID)
+                and nonzero(self.prior_boot_id,UUID) and self.boot_id!=self.prior_boot_id
                 and hex64(self.launcher_plan_sha) and self.launcher_plan_sha!="0"*64
                 and hex64(self.provision_plan_sha) and self.provision_plan_sha!="0"*64
                 and type(self.owner) is Owner and self.owner.checked().boot_id==self.boot_id
@@ -221,6 +227,7 @@ class BaselineWitness:
     watchdog_current: bool
     provision_final_verified: bool
     executable_no_writers: bool
+    boot_transition_verified: bool
 
     def checked(self,spec,final,now):
         require(type(self.hold) is BaselineHold and self.hold.checked(spec)
@@ -231,7 +238,8 @@ class BaselineWitness:
                     self.device_acl_exact,self.raw_child_read_approved,self.namespace_policy_exact,
                     self.task_inventory_complete,self.raw_alias_inventory_complete,self.fd_inventory_complete,
                     self.endpoint_inventory_complete,self.exclusive_ro_retained,self.no_writers,
-                    self.keeper_current,self.watchdog_current,self.provision_final_verified,self.executable_no_writers)))
+                    self.keeper_current,self.watchdog_current,self.provision_final_verified,self.executable_no_writers,
+                    self.boot_transition_verified)))
         return self
 
 
@@ -393,8 +401,10 @@ def build_baseline_spec(*,launch_raw,expected_launch_sha,provision_plan,expected
             and provision.digest(provision_plan)==expected_provision_sha)
     expected=provision_plan.expected.checked()
     launch=guest_launch.checked_plan(launch_raw,expected_launch_sha,expected.nonce)
-    require((launch.nonce,launch.dmi_uuid,launch.boot_id,launch.instance_id)
-            ==(expected.nonce,expected.dmi_uuid,expected.boot_id,expected.instance_id))
+    require((launch.nonce,launch.dmi_uuid,launch.boot_id,launch.instance_id,launch.prior_boot_id)
+            ==(expected.nonce,expected.dmi_uuid,expected.boot_id,expected.instance_id,expected.prior_boot_id)
+            and launch.instance_id=="mounvix-r1-plan-"+launch.nonce+"-dedicated-r1"
+            and launch.boot_id!=launch.prior_boot_id)
     require(type(owner) is Owner and owner.checked().boot_id==launch.boot_id
             and type(views) is tuple and len(views)==2 and all(type(v) is VolumeView and v.checked() for v in views)
             and type(executable_proof) is guest_launch.ExecutableProof and executable_proof.checked(launch)==executable_proof)
@@ -423,7 +433,7 @@ def build_baseline_spec(*,launch_raw,expected_launch_sha,provision_plan,expected
         require(actual==required)
     e=executable_proof
     return BaselineSpec(launch.nonce,launch.dmi_uuid,launch.boot_id,launch.digest,expected_provision_sha,
-        owner,plans,ExecutableIdentity(e.mount_id,e.device,e.inode,e.sha256,e.size),pins).checked()
+        owner,plans,ExecutableIdentity(e.mount_id,e.device,e.inode,e.sha256,e.size),pins,launch.prior_boot_id).checked()
 
 
 def to_held_baseline(proof,*,launch_raw,expected_launch_sha,provision_plan,expected_provision_sha,executable_proof):

@@ -23,12 +23,16 @@ class GuestReadSpec:
     boot_id: str
     plan_sha256: str
     capture: Capture
+    prior_boot_id: str
 
     def checked(self):
         require(type(self.nonce) is str and NONCE.fullmatch(self.nonce) and self.nonce != "0"*32
                 and type(self.dmi_uuid) is str and UUID.fullmatch(self.dmi_uuid)
                 and self.dmi_uuid != "00000000-0000-0000-0000-000000000000"
                 and type(self.boot_id) is str and UUID.fullmatch(self.boot_id)
+                and type(self.prior_boot_id) is str and UUID.fullmatch(self.prior_boot_id)
+                and self.prior_boot_id != "00000000-0000-0000-0000-000000000000"
+                and self.boot_id != self.prior_boot_id
                 and type(self.plan_sha256) is str and HEX64.fullmatch(self.plan_sha256)
                 and self.plan_sha256 != "0"*64 and type(self.capture) is Capture)
         self.capture.checked()
@@ -43,7 +47,7 @@ class GuestReadSpec:
 
     @property
     def instance_id(self):
-        return "mounvix-r1-plan-" + self.nonce
+        return "mounvix-r1-plan-" + self.nonce + "-dedicated-r1"
 
     @property
     def cgroup_path(self):
@@ -58,6 +62,8 @@ class RuntimeProof:
     migration/device ACL proof, process reap evidence and exact retained pins.
     Namespace policy, all-task/thread completeness and raw alias inventory
     outside the reader view must be independently verified; none is inferred.
+    The prior bootstrap boot UUID and actual dedicated phase transition must
+    independently match the exact new plan, not a cached NoCloud seed.
     """
     nonce: str
     plan_sha256: str
@@ -75,10 +81,15 @@ class RuntimeProof:
     namespace_policy_exact: bool
     task_inventory_complete: bool
     raw_alias_inventory_complete: bool
+    prior_boot_id: str
+    boot_transition_verified: bool
 
     def checked(self, spec, budget):
         now = budget.check()
         require(self.nonce == spec.nonce and self.plan_sha256 == spec.plan_sha256
+                and type(self.prior_boot_id) is str and self.prior_boot_id==spec.prior_boot_id
+                and self.boot_transition_verified is True
+                and spec.boot_id!=spec.prior_boot_id
                 and type(self.owner) is type(spec.capture.owner) and self.owner.checked() == spec.capture.owner
                 and type(self.observed_ns) is int and 0 <= now-self.observed_ns <= MAX_AGE_NS
                 and self.observed_ns >= 0

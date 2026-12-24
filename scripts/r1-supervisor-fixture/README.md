@@ -262,7 +262,7 @@ its exact disks on uncertainty; no automatic deletion.
 
 The fixed gate rejects nonroot/non-amd64/wrong supervisor PID before runtime
 reads; the only initial reads are canonical QEMU DMI vendor/product UUID,
-NoCloud `mounvix-r1-plan-<nonce>`, boot UUID and the exact loopback-only
+NoCloud `mounvix-r1-plan-<nonce>-dedicated-r1`, distinct new boot UUID (independently verified prior bootstrap UUID differs) and the exact loopback-only
 interface/link/type772. It then verifies the current captured supervisor
 PID/start and namespaces, repeats gate at end, and compares independent
 evidence freshness. Guest lo-only does not attest hypervisor noNIC; that
