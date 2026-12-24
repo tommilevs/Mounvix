@@ -84,6 +84,15 @@ func capacityLongChart(window capacityrollup.Window, points []capacityrollup.Poi
 	flush()
 	return v
 }
+func (h *hostCapacityState) longSnapshot(now time.Time, requested string) hostCapacityLongView {
+	if h.disabled {
+		v := hostCapacityLongSnapshot(nil, now, "")
+		v.State, v.Persistence = "host_capacity_disabled", "host_capacity_disabled"
+		return v
+	}
+	return hostCapacityLongSnapshot(h.history.Load(), now, requested)
+}
+
 func hostCapacityLongSnapshot(history *capacityrollup.History, now time.Time, requested string) hostCapacityLongView {
 	v := hostCapacityLongView{State: "host_waiting", Persistence: "host_rollup_waiting", Last: "--", Day: capacityLongChart(capacityrollup.Day, nil), Week: capacityLongChart(capacityrollup.Week, nil)}
 	if history == nil {

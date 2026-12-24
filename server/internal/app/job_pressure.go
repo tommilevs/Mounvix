@@ -162,7 +162,7 @@ func (m *hostMetrics) latestPressureHost() pressureobs.CPUAndMemory {
 // never renews its timestamp or infers authorized volume identity from rows.
 // Build checks freshness, coherent timing and independently verified target.
 func (h *hostCapacityState) latestPressureCapacity(now time.Time) pressureobs.CapacityObservation {
-	if h == nil || now.IsZero() {
+	if h == nil || h.disabled || now.IsZero() {
 		return pressureobs.CapacityObservation{}
 	}
 	h.mu.Lock()

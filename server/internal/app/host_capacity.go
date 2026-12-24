@@ -16,6 +16,7 @@ import (
 const hostCapacityInterval = 1 * time.Minute
 
 type hostCapacityState struct {
+	disabled  bool // immutable after App startup; zero value preserves collection
 	mu        sync.Mutex
 	at        time.Time // completion for existing panel/history
 	startedAt time.Time // conservative start for pressure only
@@ -29,6 +30,9 @@ func (h *hostCapacityState) record(at time.Time, s syscapacity.Snapshot) {
 }
 
 func (h *hostCapacityState) recordWindow(start, at time.Time, s syscapacity.Snapshot) {
+	if h.disabled {
+		return
+	}
 	if len(s.Filesystems) > syscapacity.MaxFilesystems {
 		s.Filesystems = s.Filesystems[:syscapacity.MaxFilesystems]
 		s.Partial = true
@@ -49,7 +53,20 @@ func (h *hostCapacityState) recordWindow(start, at time.Time, s syscapacity.Snap
 	h.sample = s
 }
 
+// startHostCapacitySampler skips the entire optional worker, including opening
+// and persisting capacity history. Other background work is unchanged.
+func (a *App) startHostCapacitySampler(ctx context.Context, dataDir string, run func(context.Context, string)) {
+	if a.hostMetrics.capacity.disabled {
+		return
+	}
+	a.background.Add(1)
+	go func() { defer a.background.Done(); run(ctx, dataDir) }()
+}
+
 func (h *hostCapacityState) run(ctx context.Context, dataDir string) {
+	if h.disabled {
+		return
+	}
 	history := capacityrollup.Open(filepath.Join(dataDir, "host-capacity-rollup.json"), time.Now())
 	h.history.Store(history)
 	defer func() { _ = history.Persist(time.Now(), true) }()
@@ -69,7 +86,7 @@ func (h *hostCapacityState) runSampler(ctx context.Context, interval time.Durati
 }
 
 func (h *hostCapacityState) runSamplerObserved(ctx context.Context, interval time.Duration, collect func(context.Context) syscapacity.Snapshot, observe func(time.Time, syscapacity.Snapshot)) {
-	if interval <= 0 || collect == nil {
+	if h.disabled || interval <= 0 || collect == nil {
 		return
 	}
 	for {
@@ -108,6 +125,9 @@ type hostCapacityView struct {
 
 func capacityGiB(n uint64) string { return fmt.Sprintf("%.2f", float64(n)/(1<<30)) }
 func (h *hostCapacityState) snapshot(now time.Time) hostCapacityView {
+	if h.disabled {
+		return hostCapacityView{State: "host_capacity_disabled"}
+	}
 	h.mu.Lock()
 	at, s := h.at, h.sample
 	h.mu.Unlock()

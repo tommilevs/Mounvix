@@ -38,6 +38,9 @@ type Config struct {
 	RcloneSourceRoot         string     `json:"rclone_source_root,omitempty"`
 	PublicBasePath           string     `json:"public_base_path,omitempty"`
 	PublicScheme             string     `json:"public_scheme,omitempty"`
+
+	// HostCapacitySamplingDisabled skips optional mount-capacity probes and history for this process.
+	HostCapacitySamplingDisabled bool `json:"host_capacity_sampling_disabled,omitempty"`
 }
 
 func DefaultConfig() Config {

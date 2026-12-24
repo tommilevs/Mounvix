@@ -74,6 +74,9 @@ func (m *hostMetrics) supportHost(now time.Time) diagnosticbundle.Host {
 	return diagnosticbundle.Host{State: diagnosticbundle.Available, Current: &diagnosticbundle.HostGauge{CPUPercent: s.CPUPercent, MemoryPercent: s.Memory.UsedPercent, MemoryTotalBytes: s.Memory.TotalBytes, MemoryAvailableBytes: s.Memory.AvailableBytes, LoadAverage: s.LoadAverage}}
 }
 func (h *hostCapacityState) supportCapacity(now time.Time) diagnosticbundle.Capacity {
+	if h.disabled {
+		return diagnosticbundle.Capacity{State: diagnosticbundle.Unavailable}
+	}
 	h.mu.Lock()
 	at, s := h.at, h.sample
 	h.mu.Unlock()
@@ -176,7 +179,9 @@ func (a *App) supportBundle(now time.Time) supportBundle {
 	if h := a.hostMetrics.ioLong.Load(); h != nil {
 		v.Checkpoints.IO = supportCheckpoint(string(h.Status()))
 	}
-	if h := a.hostMetrics.capacity.history.Load(); h != nil {
+	if a.hostMetrics.capacity.disabled {
+		v.Checkpoints.Capacity = diagnosticbundle.Unavailable
+	} else if h := a.hostMetrics.capacity.history.Load(); h != nil {
 		v.Checkpoints.Capacity = supportCheckpoint(string(h.Status()))
 	}
 	return v

@@ -341,10 +341,11 @@ func newAppAfterStartupAdmission(cfg Config, cfgPath string) (*App, error) {
 	a.tmpl = mustTemplates(a)
 	a.mux = http.NewServeMux()
 	a.routes()
-	a.background.Add(5)
+	a.hostMetrics.capacity.disabled = cfg.HostCapacitySamplingDisabled
+	a.background.Add(4)
 	go func() { defer a.background.Done(); a.telemetry.runHistory(appCtx, cfg.DataDir, a.started) }()
 	go func() { defer a.background.Done(); a.hostMetrics.run(appCtx, cfg.DataDir) }()
-	go func() { defer a.background.Done(); a.hostMetrics.capacity.run(appCtx, cfg.DataDir) }()
+	a.startHostCapacitySampler(appCtx, cfg.DataDir, a.hostMetrics.capacity.run)
 	go func() { defer a.background.Done(); a.runFeedScheduler(appCtx) }()
 	go func() { defer a.background.Done(); a.runPluginScheduler(appCtx) }()
 	return a, nil
