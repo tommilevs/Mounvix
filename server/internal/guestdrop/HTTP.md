@@ -29,6 +29,18 @@ result state. It has no DOM, external dependencies or automatic retry.
 Future UI must use a safe static CSP-protected page, password field (not URL),
 explicit file selection and only generic result feedback. Never echo token,
 password, private paths or filenames in HTTP error/audit/request logs.
+The helper permits only one in-flight upload. Only the exact 201 receipt with
+confirmed durability and 202 receipt with unconfirmed durability are accepted;
+contradictory or unexpected status/receipt and transport loss are unknown.
+For non-success responses, only explicit refusals (400/403/404/405/411/413) and
+preadmission rate limit 429 preserve usability for a later explicit user
+action. Unknown and published-unconfirmed results erase the in-memory bearer;
+no application-level retry, and the landing asks the sender to contact the
+owner. Browser transport may itself replay a POST when the connection is
+lost before response headers arrive; a synthetic Chromium case observed two
+HTTP requests for one fetch invocation. Do not equate one application call
+with exactly one wire request. Atomic no-overwrite remains independently
+necessary; the disabled landing must not issue another upload after outcome.
 Browser history sync or captured screenshots cannot be retroactively erased;
 do not expose the link outside the intended audience.
 

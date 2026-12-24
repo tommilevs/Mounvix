@@ -62,3 +62,74 @@ test("uncertain publication and network loss never retry", async () => {
   assert.deepEqual(await limited.helper.upload(file), { status: "limited" });
   assert.equal(limited.calls.length, 1);
 });
+
+test("only explicit refusal statuses permit a later user action", async (t) => {
+  for (const status of [400, 403, 404, 405, 411, 413, 429]) {
+    await t.test(String(status), async () => {
+      const f = fixture(async () => ({ status }));
+      assert.deepEqual(await f.helper.upload(file), { status: status === 429 ? "limited" : "refused" });
+      assert.equal(f.helper.ready(), true);
+      assert.equal(f.calls.length, 1, "no automatic second request");
+    });
+  }
+});
+test("unexpected and contradictory upload responses are uncertain and disable this link", async (t) => {
+  const valid = { uploaded: true, bytes: 3, durability_confirmed: true };
+  const cases = [
+    ["unexpected success 200", async () => ({ status: 200, json: async () => valid })],
+    ["unexpected success 204", async () => ({ status: 204 })],
+    ["unexpected success 206", async () => ({ status: 206 })],
+    ["unexpected refusal-like 401", async () => ({ status: 401 })],
+    ["unexpected refusal-like 409", async () => ({ status: 409 })],
+    ["unexpected refusal-like 422", async () => ({ status: 422 })],
+    ["opaque status", async () => ({ status: 0 })],
+    ["timeout", async () => ({ status: 408 })],
+    ["server failure", async () => ({ status: 503 })],
+    ["lost response", async () => { throw Error("synthetic transport loss"); }],
+    ["201 contradictory durability", async () => ({ status: 201, json: async () => ({ ...valid, durability_confirmed: false }) })],
+    ["202 contradictory durability", async () => ({ status: 202, json: async () => valid })],
+    ["201 malformed bytes", async () => ({ status: 201, json: async () => ({ ...valid, bytes: 4 }) })],
+    ["201 missing body", async () => ({ status: 201, json: async () => { throw Error("synthetic parse error"); } })],
+  ];
+  for (const [label, send] of cases) {
+    await t.test(label, async () => {
+      const f = fixture(send);
+      assert.deepEqual(await f.helper.upload(file), { status: "unknown" });
+      assert.equal(f.helper.ready(), false, "uncertain outcome must invalidate in-memory bearer");
+      assert.deepEqual(await f.helper.upload(file), { status: "refused" });
+      assert.equal(f.calls.length, 1, "no second request after unknown outcome");
+    });
+  }
+});
+test("valid confirmed receipt stays usable; valid unconfirmed receipt stops further sends", async () => {
+  const confirmed = fixture(async () => ({
+    status: 201, json: async () => ({ uploaded: true, bytes: 3, durability_confirmed: true }),
+  }));
+  assert.deepEqual(await confirmed.helper.upload(file), { status: "uploaded" });
+  assert.equal(confirmed.helper.ready(), true);
+  assert.equal(confirmed.calls.length, 1);
+  const uncertain = fixture(async () => ({
+    status: 202, json: async () => ({ uploaded: true, bytes: 3, durability_confirmed: false }),
+  }));
+  assert.deepEqual(await uncertain.helper.upload(file), { status: "published-unconfirmed" });
+  assert.equal(uncertain.helper.ready(), false);
+  assert.deepEqual(await uncertain.helper.upload(file), { status: "refused" });
+  assert.equal(uncertain.calls.length, 1);
+});
+test("only one upload in-flight before outcome is known", async () => {
+  let release;
+  let received = 0;
+  const wait = new Promise((resolve) => { release = resolve; });
+  const f = fixture(async () => (++received === 1 ? wait : { status: 403 }));
+  const first = f.helper.upload(file);
+  try {
+    const readyDuringSend = f.helper.ready();
+    assert.deepEqual(await f.helper.upload(file), { status: "refused" });
+    assert.equal(f.calls.length, 1, "concurrent call must not send");
+    assert.equal(readyDuringSend, false);
+  } finally {
+    release({ status: 204 });
+  }
+  assert.deepEqual(await first, { status: "unknown" });
+  assert.equal(f.helper.ready(), false);
+});

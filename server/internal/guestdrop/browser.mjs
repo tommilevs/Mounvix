@@ -1,7 +1,10 @@
-// Optional browser helper for future File Drop UI. This source is not routed,
-// embedded, or executed by the server. No QR/panel or public exposure here.
+// Optional browser helper for the explicitly opted-in File Drop landing.
+// Embedded as a module, but no default route, QR or panel is enabled here.
 const tokenPattern = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const encoder = new TextEncoder();
+// Only the direct adapter/route's documented explicit refusal responses mean
+// no publication. Other statuses could be a lost or rewritten success.
+const definiteRefusals = new Set([400, 403, 404, 405, 411, 413]);
 const encodeBase64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const encodeBase64URL = (bytes) => encodeBase64(bytes)
   .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -32,14 +35,21 @@ export function createGuestUploader({
   } catch {
     url = null;
   }
+  let inFlight = false;
+  function stop(status) {
+    // An uncertain or unconfirmed publication cannot safely reuse this
+    // in-memory bearer. Ask the owner to reconcile before reopening a link.
+    token = "";
+    return { status };
+  }
   return {
-    ready: () => Boolean(token && url),
+    ready: () => Boolean(token && url && !inFlight),
     forget: () => { token = ""; },
     // POST exactly the File bytes; browser sets Content-Length. Do not send an
     // ambient cookie, referrer, multipart body, or credentials in the URL.
     // Unknown/uncertain results are never automatically retried.
     async upload(file, password = "", signal) {
-      if (!token || !url || typeof password !== "string" ||
+      if (inFlight || !token || !url || typeof password !== "string" ||
           !file || typeof file.name !== "string" ||
           !Number.isSafeInteger(file.size) || file.size < 0) return { status: "refused" };
       const name = encoder.encode(file.name);
@@ -47,6 +57,7 @@ export function createGuestUploader({
       if (name.length === 0 || name.length > 255 || pass.length > 72) {
         return { status: "refused" };
       }
+      inFlight = true;
       try {
         const response = await send(url.href, {
           method: "POST",
@@ -66,19 +77,21 @@ export function createGuestUploader({
         if (response.status === 429) return { status: "limited" };
         if (response.status === 201 || response.status === 202) {
           const receipt = await response.json();
+          const confirmed = response.status === 201;
           if (receipt?.uploaded !== true || receipt.bytes !== file.size ||
-              typeof receipt.durability_confirmed !== "boolean") {
-            return { status: "unknown" };
+              receipt.durability_confirmed !== confirmed) {
+            return stop("unknown");
           }
-          return { status: response.status === 202 || !receipt.durability_confirmed
-            ? "published-unconfirmed" : "uploaded" };
+          return confirmed ? { status: "uploaded" } : stop("published-unconfirmed");
         }
-        // An interrupted transfer may still have reached publication if the
-        // response was lost. Keep ambiguities distinct from explicit refusal.
-        if (response.status >= 500 || response.status === 408) return { status: "unknown" };
-        return { status: "refused" };
+        // Unexpected status, network loss or an interrupted transfer may
+        // still have reached publication. Never turn it into definite refusal.
+        return definiteRefusals.has(response.status)
+          ? { status: "refused" } : stop("unknown");
       } catch {
-        return { status: "unknown" };
+        return stop("unknown");
+      } finally {
+        inFlight = false;
       }
     },
   };
