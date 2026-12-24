@@ -143,7 +143,7 @@ func safeComponents(name string) ([]string, error) {
 }
 
 func safeLeaf(leaf string) bool {
-	return leaf != "" && leaf != "." && leaf != ".." && leaf != MarkerName && !strings.ContainsAny(leaf, "/\\\x00")
+	return leaf != "" && leaf != "." && leaf != ".." && !ReservedRootEntry(leaf) && !strings.ContainsAny(leaf, "/\\\x00")
 }
 
 // Walk one no-follow descriptor at a time; each parent mount ID is checked.

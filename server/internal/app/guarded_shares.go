@@ -29,7 +29,7 @@ func guardedShareRelative(raw string) (string, error) {
 		return "", os.ErrPermission
 	}
 	for _, part := range parts {
-		if part == "" || part == ".." || part == "." || part == volumeguard.MarkerName {
+		if part == "" || part == ".." || part == "." || volumeguard.ReservedRootEntry(part) {
 			return "", os.ErrPermission
 		}
 	}

@@ -295,6 +295,39 @@ func TestGuardedRealMountDAVProof(t *testing.T) {
 		t.Fatalf("mounted proof %d", w.Code)
 	}
 	checkProofWire(t, key, r, w, proofFixtureURI+"file", "0", "207", "present")
+	// In-flight same-filesystem reattachment must not be certified even
+	// with unchanged UUID, marker, file inode/ctime and bytes. A new request
+	// after reattachment is allowed. Only the fixture-owned loop is mounted.
+	adapter := h.(*guardedDAVProofAdapter)
+	originalOpen := adapter.open
+	calls := 0
+	adapter.open = func(req *http.Request) (proofVolume, error) {
+		calls++
+		if calls == 2 {
+			unmount(true)
+			unmount = mountFixture(t, []string{"-t", "ext4", "-o", "nodev,nosuid,noexec", "--source", loop}, volume)
+		}
+		return originalOpen(req)
+	}
+	r = signedProofRequest("file", "0", 71)
+	r.SetBasicAuth("admin", testAdminPassword)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 503 || w.Header().Get(davproof.ProofHeader) != "" {
+		t.Fatal("in-flight same-filesystem remount signed")
+	}
+	adapter.open = originalOpen
+	if err := os.Mkdir(filepath.Join(volume, ".mounvix-upload-staging"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	r = signedProofRequest("", "1", 72)
+	r.SetBasicAuth("admin", testAdminPassword)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 207 || strings.Contains(w.Body.String(), ".mounvix-upload-staging") {
+		t.Fatalf("new mount or reserved-stage proof failed %d", w.Code)
+	}
+	checkProofWire(t, key, r, w, proofFixtureURI, "1", "207", "complete")
 	unmount(false)
 	r = signedProofRequest("file", "0", 2)
 	r.SetBasicAuth("admin", testAdminPassword)

@@ -29,7 +29,7 @@ const proofDirLimit = 512
 // It snapshots the guarded identity; a config change requires a new adapter.
 func (a *App) newGuardedDAVProofHandler(rootName, rootID, canonicalRootURI string, key crypto.Signer) (http.Handler, error) {
 	root, ok := a.findRoot(rootName)
-	if !ok || root.VolumeGuard == nil || !proofLeaf(rootName) || root.VolumeGuard.Validate() != nil {
+	if !ok || root.VolumeGuard == nil || !proofLeaf(rootName) || root.VolumeGuard.Validate() != nil || root.Path != root.VolumeGuard.MountPoint {
 		return nil, davproof.ErrUnavailable
 	}
 	id := *root.VolumeGuard
@@ -67,6 +67,7 @@ func (a *App) newGuardedDAVProofHandler(rootName, rootID, canonicalRootURI strin
 // never ambient paths or a fake volume implementation.
 type proofVolume interface {
 	VerifyMarker() error
+	VerifiedMountInstance() (uint64, error)
 	Stat(string) (os.FileInfo, error)
 	StatChild(*os.File, string) (os.FileInfo, error)
 	OpenFile(string, int, os.FileMode) (*os.File, error)
@@ -125,6 +126,11 @@ func (a *guardedDAVProofAdapter) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		fail(http.StatusServiceUnavailable)
 		return
 	}
+	beforeMount, err := before.VerifiedMountInstance()
+	if err != nil {
+		fail(http.StatusServiceUnavailable)
+		return
+	}
 	rootInfo, err := before.Stat("")
 	if err != nil || !rootInfo.IsDir() {
 		fail(http.StatusServiceUnavailable)
@@ -159,14 +165,34 @@ func (a *guardedDAVProofAdapter) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer after.Close()
+	afterMount, err := after.VerifiedMountInstance()
+	if err != nil || beforeMount != afterMount {
+		fail(http.StatusServiceUnavailable)
+		return
+	}
 	currentRoot, err := after.Stat("")
-	if err != nil || !os.SameFile(rootInfo, currentRoot) || after.VerifyMarker() != nil {
+	if err != nil || !sameProofInfo(rootInfo, currentRoot) || after.VerifyMarker() != nil {
 		fail(http.StatusServiceUnavailable)
 		return
 	}
 	second, err := proofSnapshot(r.Context(), after, rel, depth)
 	if err != nil || !sameProofSnapshot(first, second) || before.VerifyMarker() != nil ||
 		after.VerifyMarker() != nil || r.Context().Err() != nil || !a.authorized(r) {
+		fail(http.StatusServiceUnavailable)
+		return
+	}
+	// Verify the configured mount a final time after the second bounded scan.
+	// A same-volume remount is a different mount instance even with identical
+	// UUID, inode, marker and ctime. Retained descriptors cannot prove liveness.
+	final, err := a.open(r)
+	if err != nil {
+		fail(http.StatusServiceUnavailable)
+		return
+	}
+	defer final.Close()
+	finalMount, err := final.VerifiedMountInstance()
+	finalRoot, statErr := final.Stat("")
+	if err != nil || statErr != nil || finalMount != beforeMount || !sameProofInfo(rootInfo, finalRoot) || before.VerifyMarker() != nil || after.VerifyMarker() != nil || final.VerifyMarker() != nil || r.Context().Err() != nil || !a.authorized(r) {
 		fail(http.StatusServiceUnavailable)
 		return
 	}
@@ -199,7 +225,7 @@ type proofPathSnapshot struct {
 // Explicit depth-0 absence ONLY from a verified existing parent descriptor and
 // an exact child ENOENT. A missing ancestor, hidden marker, permission/link,
 // mount or I/O error cannot yield a signed 404. Depth-1 never silently skips
-// an entry that failed stat; only the exact reserved root marker is omitted.
+// an entry that failed stat; only exact service-private root entries are omitted.
 func proofSnapshot(ctx context.Context, v proofVolume, rel string, depth int) (proofPathSnapshot, error) {
 	var out proofPathSnapshot
 	if ctx.Err() != nil || v.VerifyMarker() != nil {
@@ -259,10 +285,10 @@ func proofSnapshot(ctx context.Context, v proofVolume, rel string, depth int) (p
 		names, readErr := dir.Readdirnames(64)
 		for _, name := range names {
 			scanned++
-			if scanned > proofDirLimit+1 {
+			if scanned > proofDirLimit+4 {
 				return proofPathSnapshot{}, davproof.ErrUnavailable
 			}
-			if name == volumeguard.MarkerName && rel == "" {
+			if volumeguard.ReservedRootEntry(name) && rel == "" {
 				continue
 			}
 			if !proofLeaf(name) || len(out.entries) >= proofDirLimit+1 {
@@ -299,7 +325,7 @@ func proofSnapshot(ctx context.Context, v proofVolume, rel string, depth int) (p
 }
 
 func sameProofInfo(a, b os.FileInfo) bool {
-	return a != nil && b != nil && os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	return volumeguard.SameProofMetadata(a, b)
 }
 func sameProofSnapshot(a, b proofPathSnapshot) bool {
 	if a.missingParent != nil || b.missingParent != nil {
@@ -317,7 +343,7 @@ func sameProofSnapshot(a, b proofPathSnapshot) bool {
 }
 
 func proofLeaf(s string) bool {
-	if s == "" || s == "." || s == ".." || s == volumeguard.MarkerName || !utf8.ValidString(s) || strings.ContainsAny(s, "/\\") {
+	if s == "" || s == "." || s == ".." || volumeguard.ReservedRootEntry(s) || !utf8.ValidString(s) || strings.ContainsAny(s, "/\\") {
 		return false
 	}
 	for _, r := range s {
