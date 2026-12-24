@@ -5,7 +5,7 @@ import (
 	"net/http"
 )
 
-//go:embed assets/panel.css assets/theme.js assets/notifications.js assets/plugins.js
+//go:embed assets/panel.css assets/theme.js assets/notifications.js assets/plugins.js assets/guarded-tools.js
 var panelAssets embed.FS
 
 func (a *App) handleStyle(w http.ResponseWriter, r *http.Request) {

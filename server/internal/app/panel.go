@@ -83,6 +83,7 @@ type permRoot struct {
 }
 
 type view struct {
+	GuardedTools     bool
 	CSRF             string
 	Title            string
 	User             *User
@@ -175,6 +176,7 @@ func (a *App) handleFolders(w http.ResponseWriter, r *http.Request) {
 		}
 		v.Roots = append(v.Roots, permRoot{Name: rt.Name, Path: rt.Path, ReadOnly: rt.ReadOnly, Perm: perm})
 	}
+	v.GuardedTools = len(a.guardedToolsRoots(r, cfg)) > 0
 	a.render(w, "folders.html", v)
 }
 
@@ -358,7 +360,7 @@ func mustTemplates(a *App) *template.Template {
 			return t.Format("02.01 15:04:05")
 		},
 	})
-	return template.Must(t.Parse(panelHTML + loginHTML))
+	return template.Must(t.Parse(panelHTML + loginHTML + guardedToolsHTML))
 }
 
 const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" for="theme-select">
@@ -410,6 +412,7 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 
 {{define "folders.html"}}{{template "head.html" .}}
 <h1>{{T "folders"}}</h1>
+{{if .GuardedTools}}<p><a class="button" href="{{route "/file-tools"}}">{{if eq .Lang "ru"}}Безопасные инструменты файлов{{else}}Guarded file tools{{end}}</a></p>{{end}}
 <div class="table-wrap"><table><tr><th>{{T "name"}}</th><th>{{T "path"}}</th><th>{{T "readonly"}}</th><th>{{T "your_perm"}}</th></tr>
 {{range .Roots}}<tr><td>{{.Name}}</td><td>{{.Path}}</td><td>{{if .ReadOnly}}yes{{else}}no{{end}}</td><td>{{if .Perm}}{{.Perm}}{{else}}—{{end}}</td></tr>{{end}}</table></div>
 {{template "foot.html" .}}{{end}}
