@@ -4,6 +4,7 @@ Only call live gate inside the separately authorized exact disposable guest.
 """
 from dataclasses import dataclass
 import os
+import errno
 import stat
 import hashlib
 import re
@@ -174,6 +175,10 @@ class RootPin:
             require(stat.S_IMODE(s.st_mode)==0o1777,"unexpected temp directory mode")
         else:
             require(not (stat.S_IMODE(s.st_mode)&0o022),"writable boot parent")
+        for key in ("system.posix_acl_access","system.posix_acl_default"):
+            try:os.getxattr(fd,key)
+            except OSError as e:require(e.errno==errno.ENODATA,"boot parent ACL metadata unavailable")
+            else:require(False,"unexpected boot parent ACL")
         raw=inv._LinuxMetadataReader._text("/proc/self/fdinfo/"+str(fd),4096)
         ids=[line.split(":",1)[1].strip() for line in raw.splitlines() if line.startswith("mnt_id:")]
         require(ids==[str(facts.root_mount_id)],"directory mount identity mismatch")
@@ -202,6 +207,20 @@ class RootPin:
         except BaseException:
             self.__exit__(None,None,None)
             raise
+
+    def rewalk(self):
+        require(len(self.fds)==3 and self.facts is not None,"root pin unavailable")
+        flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC
+        opened=[]
+        try:
+            opened.append(os.open("/",flags))
+            for name in ("var","tmp"):opened.append(os.open(name,flags,dir_fd=opened[-1]))
+            for i,(old,new) in enumerate(zip(self.fds,opened)):
+                a=os.fstat(old);b=os.fstat(new)
+                require((a.st_dev,a.st_ino)==(b.st_dev,b.st_ino),"boot path replaced")
+                self._checked_dir(new,self.facts,sticky=i==2)
+        finally:
+            for fd in reversed(opened):os.close(fd)
 
     def __exit__(self,*_):
         while self.fds:

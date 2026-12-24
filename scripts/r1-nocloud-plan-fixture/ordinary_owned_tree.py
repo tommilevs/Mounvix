@@ -103,7 +103,7 @@ class OwnedTree:
 
     def _recheck(self):
         require(inspect_metadata(self.expected,OrdinaryMetadataReader())==self.facts,"boot metadata changed")
-        self.pin._checked_dir(self.parent,self.facts,sticky=True)
+        self.pin.rewalk()
         if self.root_fd is not None:
             _same_entry(self.parent,self.leaf,self.root_fd);_same_mount(self.root_fd,self.facts)
 

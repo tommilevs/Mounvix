@@ -70,7 +70,7 @@ class GateTests(unittest.TestCase):
         f={"version":1,"status":"WORKLOAD_ONLY","exit_code":0,"nonce":p.nonce,"dmi_uuid":p.dmi_uuid,
            "boot_id":BOOT,"prior_boot_id":p.prior_boot_id,"instance_id":p.instance_id,
            "expectation_sha256":expected_digest(self.e),"artifact_sha256":ARTIFACT_SHA,"artifact_size":ARTIFACT_SIZE,
-           "workload_sha256":WORKLOAD_SHA,"host_attestation_sha256":self.e.host_attestation_sha256,
+           "workload_sha256":INLINE_WORKLOAD_SHA,"host_attestation_sha256":self.e.host_attestation_sha256,
            "root_mount_digest":"c"*64,"block_digest":"d"*64,"guest_optical_serial":"unavailable","empty_loop_count":0,"authority":"unavailable","throughput":"not_measured",
            "steps":list(STEPS),"candidate_pid":100,"candidate_starttick":123,"socket_inode":111,"clk_tck":100,
            "elapsed_ms":500,"candidate_lifetime_ms":1000,"memory_total_kib":2000000,"memory_available_kib":1500000,"online_cpus":2,

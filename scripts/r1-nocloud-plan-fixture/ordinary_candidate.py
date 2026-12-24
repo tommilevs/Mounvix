@@ -13,6 +13,7 @@ from ordinary_native_pins import NativePins
 from ordinary_owned_tree import OwnedTree,_same_entry,_same_mount,_names,_read_exact
 
 MAX_PROC=512
+MAX_TIDS=64
 PORT_HEX="C083"
 
 def _read(path,limit):
@@ -75,8 +76,8 @@ def _uids(raw):
     require(len(lines)==1 and len(lines[0])==4 and all(re.fullmatch(r"[0-9]{1,10}",x) for x in lines[0]),"unknown process uid")
     return tuple(map(int,lines[0]))
 
-def no_uid_processes():
-    count=0
+def uid_processes():
+    count=0;found=[]
     with os.scandir("/proc") as entries:
         for e in entries:
             if not e.name.isdecimal():continue
@@ -89,10 +90,37 @@ def no_uid_processes():
                 # A vanished entry is not an unknown surviving process.
                 if os.path.exists("/proc/"+e.name):raise Refused("process identity uncertain") from None
                 continue
-            require(UID not in _uids(raw),"unexpected ordinary UID process")
+            if UID in _uids(raw):found.append(int(e.name))
+    return tuple(sorted(found))
+
+def no_uid_processes():
+    require(uid_processes()==(),"unexpected ordinary UID process")
     return True
 
-def listener_rows(tcp,tcp6):
+def _task_ids(pid):
+    out=[]
+    with os.scandir("/proc/"+str(pid)+"/task") as entries:
+        for e in entries:
+            require(len(out)<MAX_TIDS and re.fullmatch(r"[1-9][0-9]{0,6}",e.name),"candidate task inventory bound")
+            out.append(int(e.name))
+    require(pid in out and len(out)==len(set(out)),"candidate task identity")
+    return tuple(sorted(out))
+
+def _thread_census(pid,expected_children):
+    tids=_task_ids(pid)
+    for tid in tids:
+        base="/proc/"+str(pid)+"/task/"+str(tid)
+        raw=_read(base+"/status",16384)
+        privilege_status(raw)
+        tgid=[x.split(":",1)[1].strip() for x in raw.splitlines() if x.startswith("Tgid:")]
+        identity=[x.split(":",1)[1].strip() for x in raw.splitlines() if x.startswith("Pid:")]
+        require(tgid==[str(pid)] and identity==[str(tid)],"candidate thread identity")
+        children=_read(base+"/children",2048).split()
+        require(children==([str(x) for x in expected_children] if tid==pid else []),"unknown candidate descendant")
+    require(_task_ids(pid)==tids,"candidate task census changed")
+    return tids
+
+def all_tcp_rows(tcp,tcp6):
     out=[]
     for family,raw in ((4,tcp),(6,tcp6)):
         require(type(raw) is str and 0<len(raw)<=65536 and raw.endswith("\n"),"network metadata bound")
@@ -100,25 +128,83 @@ def listener_rows(tcp,tcp6):
         require(0<len(lines)<=512 and "local_address" in lines[0],"invalid network metadata")
         for line in lines[1:]:
             p=line.split()
-            require(len(p)>=10 and re.fullmatch(r"[0-9A-Fa-f]+:[0-9A-Fa-f]{4}",p[1]),"invalid socket metadata")
-            if p[1].upper().endswith(":"+PORT_HEX) and p[3]=="0A":
-                require(re.fullmatch(r"[1-9][0-9]{0,19}",p[9]),"invalid listening inode")
-                out.append((family,p[1].upper(),int(p[9])))
+            require(len(p)>=10 and all(re.fullmatch(r"[0-9A-Fa-f]+:[0-9A-Fa-f]{4}",x) for x in (p[1],p[2])) and
+                    re.fullmatch(r"[0-9A-Fa-f]{2}",p[3]) and re.fullmatch(r"[0-9]{1,20}",p[9]),"invalid socket metadata")
+            out.append((family,p[1].upper(),p[2].upper(),p[3].upper(),int(p[9])))
     return tuple(out)
 
-def _listeners():
-    return listener_rows(_read("/proc/net/tcp",65536),_read("/proc/net/tcp6",65536))
+def all_listener_rows(tcp,tcp6):
+    rows=tuple((family,local,inode) for family,local,remote,state,inode in all_tcp_rows(tcp,tcp6) if state=="0A")
+    require(all(x[2]>0 for x in rows),"invalid listening inode")
+    return rows
 
-def _socket_owned(pid,inode):
-    count=0;seen=0
+def listener_rows(tcp,tcp6):
+    return tuple(x for x in all_listener_rows(tcp,tcp6) if x[1].endswith(":"+PORT_HEX))
+
+def port_unused(tcp,tcp6):
+    return all(not local.endswith(":"+PORT_HEX) and not remote.endswith(":"+PORT_HEX)
+               for _,local,remote,_,_ in all_tcp_rows(tcp,tcp6))
+
+def _net():
+    return _read("/proc/net/tcp",65536),_read("/proc/net/tcp6",65536)
+
+def _listeners():return listener_rows(*_net())
+def _port_unused():return port_unused(*_net())
+
+def _fdinfo(pid,n):
+    raw=_read("/proc/"+str(pid)+"/fdinfo/"+n,4096)
+    flags=[x.split(":",1)[1].strip() for x in raw.splitlines() if x.startswith("flags:")]
+    mnt=[x.split(":",1)[1].strip() for x in raw.splitlines() if x.startswith("mnt_id:")]
+    require(len(flags)==1 and re.fullmatch(r"[0-7]{1,16}",flags[0]) and len(mnt)==1 and mnt[0].isdigit(),"unknown candidate fd flags")
+    return int(flags[0],8),int(mnt[0])
+
+def socket_scope(rows,sockets,inode):
+    require(type(sockets) is set and inode in sockets,"candidate listener absent")
+    own=[x for x in rows if x[4] in sockets]
+    require({x[4] for x in own}==sockets and len(own)==len(sockets),"unknown candidate socket")
+    listeners=[]
+    for family,local,remote,state,ident in own:
+        require(family==4 and local=="0100007F:"+PORT_HEX,"non-loopback candidate socket")
+        if state=="0A":
+            require(remote=="00000000:0000","unexpected listener peer")
+            listeners.append(ident)
+        else:
+            require(remote.startswith("0100007F:") and not remote.endswith(":0000"),"unexpected candidate peer")
+    require(listeners==[inode],"unexpected candidate listener")
+
+def _socket_owned(pid,inode,tree):
+    count=0;seen=0;sockets=set()
+    root=tree.expected.plan.directory
+    allowed_metadata={"/proc/stat","/proc/meminfo","/proc/loadavg","/proc/diskstats",
+                      "/proc/net/dev","/proc/"+str(pid)+"/net/dev","/sys/block"}
     with os.scandir(_pidpath(pid,"fd")) as entries:
         for e in entries:
             require(seen<128 and e.name.isdecimal(),"candidate fd bound");seen+=1
-            target=os.readlink(_pidpath(pid,"fd")+"/"+e.name)
-            st=os.stat(_pidpath(pid,"fd")+"/"+e.name)
+            path=_pidpath(pid,"fd")+"/"+e.name
+            target=os.readlink(path);st=os.stat(path)
+            flags,mnt=_fdinfo(pid,e.name)
             require(not stat.S_ISBLK(st.st_mode),"candidate raw block descriptor")
-            if target=="socket:["+str(inode)+"]":count+=1
+            match=re.fullmatch(r"socket:\[([1-9][0-9]{0,19})\]",target)
+            if match:
+                require(stat.S_ISSOCK(st.st_mode),"socket metadata mismatch")
+                sockets.add(int(match[1]))
+                if target=="socket:["+str(inode)+"]":count+=1
+            elif stat.S_ISCHR(st.st_mode):
+                require(target=="/dev/null" and (os.major(st.st_rdev),os.minor(st.st_rdev))==(1,3),"unexpected char device")
+            elif target in ("anon_inode:[eventpoll]","anon_inode:[eventfd]"):
+                pass
+            elif re.fullmatch(r"pipe:\[[1-9][0-9]{0,19}\]",target):
+                require(stat.S_ISFIFO(st.st_mode),"unexpected pipe descriptor")
+            elif stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode):
+                if target==root or target.startswith(root+"/"):
+                    require((os.major(st.st_dev),os.minor(st.st_dev))==tree.facts.root_device and
+                            mnt==tree.facts.root_mount_id,"candidate owned fd mount mismatch")
+                else:
+                    require(target in allowed_metadata and flags&os.O_ACCMODE==os.O_RDONLY,
+                            "candidate fd outside exact owned/metadata scope")
+            else:require(False,"unknown candidate descriptor type")
     require(count==1,"candidate listener not exactly owned")
+    socket_scope(all_tcp_rows(*_net()),sockets,inode)
 
 def _pin_exe(pins,path):
     return next(f for f in pins.files if f.original==path)
@@ -132,7 +218,8 @@ def _gone(fd,seconds=0):
 
 SELFTEST_CODE="""import os,signal,time,sys
 signal.signal(signal.SIGTERM,signal.SIG_IGN)
-s=open('/proc/self/stat','r',encoding='ascii').read()
+with open('/proc/self/stat','r',encoding='ascii') as f:s=f.read(4097)
+if len(s)>4096:raise SystemExit(78)
 tick=s[s.rfind(') ')+2:].split()[19]
 os.write(int(sys.argv[1]),(str(os.getpid())+' '+tick+'\\n').encode('ascii'))
 time.sleep(8)
@@ -201,11 +288,11 @@ class Candidate:
     def start(self):
         require(self.proc is None and not self.tree.started,"duplicate candidate")
         self.tree.verify();self.pins.verify();no_uid_processes()
-        require(_listeners()==(),"ordinary port already occupied")
+        require(_port_unused(),"ordinary port already occupied")
         require(watchdog_selftest(self.tree,self.pins),"native timeout selftest failed")
         verify_loader(self.tree,self.pins)
         self.tree.verify();self.pins.verify();no_uid_processes()
-        require(_listeners()==(),"ordinary port occupied after selftest")
+        require(_port_unused(),"ordinary port occupied after selftest")
         r=recipe(self.tree.expected)
         log=next(e for e in self.tree.entries if e.name=="app.log")
         logfd=os.open("app.log",os.O_WRONLY|os.O_APPEND|os.O_NOFOLLOW|os.O_CLOEXEC,dir_fd=self.tree.root_fd)
@@ -229,11 +316,14 @@ class Candidate:
             try:
                 _exe(self.proc.pid,wrapper.device,wrapper.inode)
                 children=_children(self.proc.pid)
-                require(len(children)<=1,"unexpected timeout children")
-                if not children:
-                    time.sleep(0.05);continue
-                pid=children[0]
-                _exe(pid,a.st_dev,a.st_ino)
+            except (FileNotFoundError,Refused):
+                if self.pid is not None or _listeners():raise
+                time.sleep(0.05);continue
+            require(len(children)<=1,"unexpected timeout children")
+            if not children:
+                time.sleep(0.05);continue
+            pid=children[0]
+            try:_exe(pid,a.st_dev,a.st_ino)
             except (FileNotFoundError,Refused):
                 if self.pid is not None or _listeners():raise
                 time.sleep(0.05);continue
@@ -251,6 +341,7 @@ class Candidate:
                 require(len(rows)==1 and rows[0][:2]==(4,"0100007F:"+PORT_HEX),"non-loopback or extra listener")
                 self.inode=rows[0][2]
                 require(self.prove(),"candidate ownership mismatch")
+                self.full_census()
                 return self
             time.sleep(0.05)
         raise Refused("candidate admission deadline")
@@ -259,13 +350,14 @@ class Candidate:
         require(self.proc is not None and self.proc.poll() is None and self.pidfd is not None and not _gone(self.pidfd),"candidate not live")
         require(self._identity(),"candidate identity mismatch")
         require(_listeners()==((4,"0100007F:"+PORT_HEX,self.inode),),"candidate listener changed")
-        _socket_owned(self.pid,self.inode)
+        _socket_owned(self.pid,self.inode,self.tree)
         return True
 
     def _identity(self):
         artifact=next(e for e in self.tree.entries if e.name=="mounvix-server")
         a=os.fstat(artifact.fd);_exe(self.pid,a.st_dev,a.st_ino)
         wrapper=_pin_exe(self.pins,"/usr/bin/timeout");_exe(self.proc.pid,wrapper.device,wrapper.inode)
+        privilege_status(_read(_pidpath(self.proc.pid,"status"),16384))
         st=_stat(self.pid)
         require(st.starttick==self.starttick and st.parent==self.proc.pid and
                 st.pgrp==self.proc.pid and st.session==self.proc.pid and st.nice==19 and
@@ -273,8 +365,17 @@ class Candidate:
         privilege_status(_read(_pidpath(self.pid,"status"),16384))
         return True
 
-    def snapshot(self):
+    def full_census(self):
         self.prove()
+        require(uid_processes()==tuple(sorted((self.pid,self.proc.pid))),"unexpected ordinary UID process")
+        _thread_census(self.pid,())
+        _thread_census(self.proc.pid,(self.pid,))
+        require(uid_processes()==tuple(sorted((self.pid,self.proc.pid))),"ordinary process census changed")
+        self.prove()
+        return True
+
+    def snapshot(self):
+        self.full_census()
         st=_stat(self.pid)
         out=dict(privilege_status(_read(_pidpath(self.pid,"status"),16384)))
         require(st.starttick==self.starttick,"candidate sample changed")
@@ -283,7 +384,7 @@ class Candidate:
         return out
 
     def graceful_stop(self):
-        require(self.prove(),"candidate identity before TERM")
+        require(self.full_census(),"candidate identity before TERM")
         signal.pidfd_send_signal(self.pidfd,signal.SIGTERM,None,0)
         code=self.proc.wait(timeout=3)
         require(code==0 and _gone(self.pidfd) and _listeners()==(),"candidate graceful exit not proven")

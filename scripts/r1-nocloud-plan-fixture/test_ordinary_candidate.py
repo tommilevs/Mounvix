@@ -4,8 +4,9 @@ import sys
 import unittest
 from types import SimpleNamespace
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[1]/"r1-guest-provision-fixture"))
-from ordinary_candidate import parse_stat,listener_rows,SELFTEST_CODE,_uids
+from ordinary_candidate import parse_stat,listener_rows,SELFTEST_CODE,_uids,all_tcp_rows,port_unused,socket_scope
 from ordinary_executor import _receipt
+from ordinary_cleanup import approved_generated_entry
 from ordinary import OrdinaryPlan
 from ordinary_boot_gate import BootExpectation,RootFacts
 from ordinary_workload_receipt import parse_workload
@@ -36,6 +37,26 @@ class CandidateTests(unittest.TestCase):
         with self.assertRaises(Refused):listener_rows(h+"bad\n",h)
         self.assertEqual(_uids("Name: example\nUid: 20001 20001 20001 20001\n"),(20001,)*4)
         with self.assertRaises(Refused):_uids("Uid: 0\n")
+
+    def test_full_port_and_socket_scope(self):
+        h="  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n"
+        listen="0: 0100007F:C083 00000000:0000 0A 00000000:00000000 00:00000000 00000000 20001 0 12345\n"
+        accepted="1: 0100007F:C083 0100007F:ABCD 01 00000000:00000000 00:00000000 00000000 20001 0 12346\n"
+        remote="2: 0100007F:ABCD 0100007F:C083 06 00000000:00000000 00:00000000 00000000 0 0 0\n"
+        self.assertTrue(port_unused(h,h))
+        self.assertFalse(port_unused(h+remote,h))
+        rows=all_tcp_rows(h+listen+accepted,h)
+        socket_scope(rows,{12345,12346},12345)
+        for sockets,badrows in (({12345,999},rows),({12345,12346},all_tcp_rows(h+listen+accepted.replace("0100007F:ABCD","0200007F:ABCD"),h)),
+                               ({12345,12346},all_tcp_rows(h+listen+accepted.replace("01 0000","0A 0000"),h))):
+            with self.assertRaises(Refused):socket_scope(badrows,sockets,12345)
+
+    def test_generated_scope(self):
+        self.assertTrue(approved_generated_entry(("data","plugins"),"directory"))
+        self.assertTrue(approved_generated_entry(("data","users.json"),"file"))
+        for path,kind in ((("root","x"),"file"),(("data","unknown"),"file"),
+                          (("data","plugins","x"),"file"),(("data","host-capacity-rollup.json"),"file")):
+            with self.assertRaises(Refused):approved_generated_entry(path,kind)
 
     def test_receipt_actual_shape_from_fake_observations(self):
         p=OrdinaryPlan("1"*32,"12345678-1234-1234-1234-123456789abc",

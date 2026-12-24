@@ -52,11 +52,17 @@ def workload(adapter,password_source):
     login=_validate("login_post",adapter.request("login_post",password=password))
     del password
     require(login.location==("/stats",) and len(login.set_cookie)==1,"login redirect/cookie mismatch")
+    raw_cookie=login.set_cookie[0]
+    require(type(raw_cookie) is str and len(raw_cookie)<=512,"cookie bound")
+    attrs=[x.strip().partition("=")[0].lower() for x in raw_cookie.split(";")]
+    require(len(attrs)==len(set(attrs)) and set(attrs)=={"mvx","path","max-age","httponly","samesite"},
+            "unexpected cookie attributes")
     jar=http.cookies.SimpleCookie()
-    try: jar.load(login.set_cookie[0])
+    try: jar.load(raw_cookie)
     except http.cookies.CookieError: raise Refused("login cookie invalid") from None
     require(set(jar)=={"mvx"} and re.fullmatch(r"[a-f0-9]{48}",jar["mvx"].value) is not None and
-            jar["mvx"]["path"]=="/" and bool(jar["mvx"]["httponly"]) and not jar["mvx"]["secure"],
+            jar["mvx"]["path"]=="/" and bool(jar["mvx"]["httponly"]) and not jar["mvx"]["secure"] and
+            jar["mvx"]["max-age"]=="43200" and jar["mvx"]["samesite"]=="Lax" and not jar["mvx"]["domain"],
             "login cookie mismatch")
     token=jar["mvx"].value
     stats=_validate("stats",adapter.request("stats",token=token)).body
@@ -65,10 +71,30 @@ def workload(adapter,password_source):
     del token,jar,login
     require(type(diag) is dict and type(diag.get("local_capacity")) is dict and
             diag["local_capacity"].get("state")=="unavailable" and
-            diag["local_capacity"].get("current") is None and type(diag.get("checkpoint_state")) is dict and
+            "current" in diag["local_capacity"] and diag["local_capacity"]["current"] is None and type(diag.get("checkpoint_state")) is dict and
             diag["checkpoint_state"].get("capacity")=="unavailable","capacity diagnostics mismatch")
     require(adapter.history_absent(),"capacity history unexpectedly present")
     return before,adapter.snapshot()
+
+def bounded_response(res,limit):
+    """Read exactly one complete framing mode. No partial HTML acceptance."""
+    hdr=res.getheaders()
+    lengths=[v for k,v in hdr if k.lower()=="content-length"]
+    transfers=[v for k,v in hdr if k.lower()=="transfer-encoding"]
+    require(len(lengths)<=1 and len(transfers)<=1 and not (lengths and transfers),"ambiguous HTTP framing")
+    expected=None
+    if lengths:
+        require(re.fullmatch(r"(?:0|[1-9][0-9]{0,8})",lengths[0]) is not None,"invalid content length")
+        expected=int(lengths[0])
+        require(expected<=limit,"response size bound")
+    elif transfers:
+        require(transfers[0].lower()=="chunked" and res.chunked,"unknown transfer framing")
+    else:
+        require(res.will_close,"unbounded persistent HTTP framing")
+    raw=res.read(limit+1)
+    require(type(raw) is bytes and len(raw)<=limit and res.isclosed() and
+            (expected is None or len(raw)==expected),"response incomplete or oversized")
+    return raw
 
 class LoopbackHTTP:
     """Fixed endpoint only. Candidate ownership callback required before/after.
@@ -98,8 +124,7 @@ class LoopbackHTTP:
         try:
             conn.request(method,path,body=body,headers=headers)
             res=conn.getresponse()
-            raw=res.read(limit+1)
-            require(len(raw)<=limit,"response size bound")
+            raw=bounded_response(res,limit)
             out=Response(res.status,raw,tuple(v for k,v in res.getheaders() if k.lower()=="set-cookie"),
                          tuple(v for k,v in res.getheaders() if k.lower()=="location"))
         except (OSError,http.client.HTTPException):

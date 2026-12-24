@@ -22,8 +22,21 @@ def _absent(tree,candidate):
     no_uid_processes()
     tree._recheck()
 
+# Exact source-generated flat DataDir state allowed for this five-request run.
+_DATA_FILES=frozenset(("admin-bootstrap-password","users.json","audit.jsonl","shares.json",
+    "backup-jobs.json","backup-reports.json","registrations.json","feeds.json",
+    "plugin-audit.json","plugin-hook-events.json","plugin-jobs.json","plugin-notifications.json",
+    "plugins-state.json","host-metrics-rollup.json","host-io-rollup.json","http-history-rollup.json"))
+
+def approved_generated_entry(path,kind):
+    require(type(path) is tuple and len(path)<=2,"unexpected generated depth")
+    if len(path)==2:
+        require(path[0]=="data" and ((path[1]=="plugins" and kind=="directory") or
+                (path[1] in _DATA_FILES and kind=="file")),"unexpected generated state entry")
+    return True
+
 def cleanup_after_exit(tree,candidate):
-    """Only exact normal exit. Unknown/partial outcome retains entire tree.
+    """Only exact normal exit. Unknown before deletion retains tree; partial deletion retains remainder.
     Preflight bounded census then deepest-first dirfd-relative exact cleanup.
     """
     _absent(tree,candidate)
@@ -31,7 +44,9 @@ def cleanup_after_exit(tree,candidate):
     require(root is not None,"owned tree missing")
     names=_names(root)
     require(set(names)=={e.name for e in tree.entries} and len(names)==len(tree.entries),"unknown top-level owned entry")
-    for e in tree.entries:tree._check(e)
+    for e in tree.entries:
+        tree._check(e)
+        if e.directory and e.name!="data":require(_names(e.fd)==[],"unexpected non-data contents, retain")
     opened={}
     facts=tree.facts
     entries=[_entry((),root,facts)]
@@ -49,6 +64,8 @@ def cleanup_after_exit(tree,candidate):
                 now=_same_entry(parent,name,fd)
                 require((now.st_dev,now.st_ino)==(st.st_dev,st.st_ino),"owned entry raced")
                 e=_entry(p,fd,facts)
+                approved_generated_entry(p,e.kind)
+                if p==("data","plugins"):require(_names(fd)==[],"unexpected plugin contents, retain")
             except BaseException:
                 os.close(fd);raise
             opened[p]=fd;entries.append(e)
@@ -70,7 +87,11 @@ def cleanup_after_exit(tree,candidate):
             if e.path:
                 parent=opened[e.path[:-1]];name=e.path[-1]
             else:parent=tree.parent;name=tree.leaf
-            _same_entry(parent,name,fd);_same_mount(fd,facts)
+            _same_entry(parent,name,fd)
+            now=_entry(e.path,fd,facts)
+            require((now.kind,now.uid,now.gid,now.mode,now.device,now.mount_id,now.inode)==
+                    (e.kind,e.uid,e.gid,e.mode,e.device,e.mount_id,e.inode),"owned entry changed during cleanup")
+            require(now.links==(2 if e.kind=="directory" else 1),"owned entry link count changed")
             if e.kind=="directory":
                 require(_names(fd)==[],"owned dir not empty")
                 os.rmdir(name,dir_fd=parent)

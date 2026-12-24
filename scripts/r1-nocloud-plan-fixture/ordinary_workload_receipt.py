@@ -4,7 +4,7 @@ import hmac
 import json
 from types import MappingProxyType
 from bootstrap import canonical, exact, require, integer, strict_pairs, invalid_constant, UUID,SHA,Refused,MAX_CAPTURE,MAX_RECEIPT
-from ordinary import ARTIFACT_SHA,ARTIFACT_SIZE,WORKLOAD_SHA
+from ordinary import ARTIFACT_SHA,ARTIFACT_SIZE,_WORKLOAD_BYTES
 from ordinary_boot_gate import BootExpectation
 
 PREFIX=b"MOUNVIX_R1_INLINE_WORKLOAD_V1 "
@@ -13,17 +13,26 @@ STEPS=("identity_before_metadata","exact_boot_root_disk_and_private_temp",
        "inline_decode_exact_sha_size","loader_glibc_and_timeout_hard_kill",
        "unprivileged_uid_gid20001_nnp_no_groups_caps",
        "history_absent_before_launch_port_unused","exact_pid_exe_only_loopback_listener",
+       "sampled_tids_uid_caps_nnp_no_unknown_children","sampled_candidate_fds_no_raw_block_and_loopback_tcp",
        "health_0_2_8_and_first_snapshot","synthetic_admin_login_get200_post303",
        "stats200_disabled_no_history_selector","diagnostics200_unavailable_current_null_checkpoint_unavailable",
        "history_absent_and_second_snapshot","graceful_wait0_no_listener_children_history",
        "owned_tree_cleanup_and_identity_recheck")
+
+# Distinct digest: reuse only previous router config/request semantics, not
+# previous transport's optical mount steps or proof assertions.
+_inline_semantics=json.loads(_WORKLOAD_BYTES)
+_inline_semantics["steps"]=list(STEPS)
+_inline_semantics["uid_gid"]=20001
+_inline_semantics["transport"]="nocloud-inline-gzip-base64-v1"
+INLINE_WORKLOAD_SHA=hashlib.sha256(canonical(_inline_semantics)).hexdigest()
 
 def expected_digest(expectation):
     require(type(expectation) is BootExpectation,"invalid expectation")
     expectation.checked()
     return hashlib.sha256(canonical({"version":1,"transport":"nocloud-inline-gzip-base64-v1",
           "plan_sha256":expectation.plan.sha256,"host_attestation_sha256":expectation.host_attestation_sha256,
-          "optical_bytes":expectation.optical_bytes,"steps":list(STEPS)})).hexdigest()
+          "optical_bytes":expectation.optical_bytes,"workload_sha256":INLINE_WORKLOAD_SHA,"steps":list(STEPS)})).hexdigest()
 
 def parse_workload(capture,expectation):
     """External completed serial capture/host checks required; no live adapter yet."""
@@ -48,7 +57,7 @@ def parse_workload(capture,expectation):
             f["nonce"]==p.nonce and f["dmi_uuid"]==p.dmi_uuid and exact(f["boot_id"],UUID) and
             f["boot_id"]!=p.prior_boot_id and f["prior_boot_id"]==p.prior_boot_id and f["instance_id"]==p.instance_id and
             f["expectation_sha256"]==digest and f["artifact_sha256"]==ARTIFACT_SHA and
-            type(f["artifact_size"]) is int and f["artifact_size"]==ARTIFACT_SIZE and f["workload_sha256"]==WORKLOAD_SHA and
+            type(f["artifact_size"]) is int and f["artifact_size"]==ARTIFACT_SIZE and f["workload_sha256"]==INLINE_WORKLOAD_SHA and
             f["host_attestation_sha256"]==expectation.host_attestation_sha256 and exact(f["root_mount_digest"],SHA) and
             exact(f["block_digest"],SHA) and f["guest_optical_serial"] in ("observed_exact","unavailable") and integer(f["empty_loop_count"],0,12) and f["authority"]=="unavailable" and f["throughput"]=="not_measured" and
             f["steps"]==list(STEPS),"workload binding/claim mismatch")

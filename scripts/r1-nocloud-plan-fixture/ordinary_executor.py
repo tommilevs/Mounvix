@@ -8,14 +8,14 @@ import resource
 import stat
 import time
 from bootstrap import canonical,require,Refused
-from ordinary import ARTIFACT_SHA,ARTIFACT_SIZE,WORKLOAD_SHA
+from ordinary import ARTIFACT_SHA,ARTIFACT_SIZE
 from ordinary_boot_gate import RootPin,BootExpectation,inspect_metadata,OrdinaryMetadataReader
 from ordinary_owned_tree import OwnedTree,FLAGS,_same_mount,_same_entry,_no_file_cap,_read_exact
 from ordinary_native_pins import NativePins
 from ordinary_candidate import Candidate,_read,_listeners,no_uid_processes
 from ordinary_cleanup import cleanup_after_exit
 from ordinary_http import LoopbackHTTP,workload
-from ordinary_workload_receipt import PREFIX,STEPS,expected_digest
+from ordinary_workload_receipt import PREFIX,STEPS,expected_digest,INLINE_WORKLOAD_SHA
 
 def _data(tree):
     return next(e.fd for e in tree.entries if e.name=="data" and e.directory)
@@ -62,7 +62,7 @@ def _receipt(expected,facts,candidate,before,after,elapsed,lifetime,resources):
     f={"version":1,"status":"WORKLOAD_ONLY","exit_code":0,"nonce":p.nonce,"dmi_uuid":p.dmi_uuid,
        "boot_id":facts.boot_id,"prior_boot_id":p.prior_boot_id,"instance_id":p.instance_id,
        "expectation_sha256":expected_digest(expected),"artifact_sha256":ARTIFACT_SHA,"artifact_size":ARTIFACT_SIZE,
-       "workload_sha256":WORKLOAD_SHA,"host_attestation_sha256":expected.host_attestation_sha256,
+       "workload_sha256":INLINE_WORKLOAD_SHA,"host_attestation_sha256":expected.host_attestation_sha256,
        "root_mount_digest":facts.root_mount_digest,"block_digest":facts.block_digest,
        "guest_optical_serial":facts.guest_optical_serial,"empty_loop_count":len(facts.empty_loop_devices),
        "authority":"unavailable","throughput":"not_measured","steps":list(STEPS),
@@ -94,6 +94,7 @@ def run(expected,payload):
         pins=NativePins(pin);tree=OwnedTree(pin);candidate=None
         try:
             pins.prepare()
+            no_uid_processes()
             tree.prepare(payload)
             require(history_absent(tree),"capacity history preexists")
             # Artifact already written/readback. Bound application log/files.
