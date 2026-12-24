@@ -29,3 +29,34 @@ provisioned trust if required, admin authorization, QR UI and explicit
 transport enablement remain integration gates. This code generates no
 certificate, performs no discovery/dial/listen, and enables no public or
 private route. Disposable test keys are the only generated certs.
+
+### Isolated local administration surface
+
+App.NewPeerEnrollmentRoutes is intentionally not registered in App.New or
+a default mux. The caller must explicitly enable both route and registry,
+supply a trusted independent local CandidateSource and EnrollmentAuthority,
+and arrange an authenticated direct HTTPS admin environment. The origin must
+be a literal approved private LAN IP or loopback; actual local socket address
+and port must equal that origin, with a remote socket in the same explicitly
+approved CIDR (or same-family loopback). No public origin, DNS, forwarded
+identity, proxy fallback, listener, dial or key generation is introduced.
+
+Every action uses the existing browser session and live admin role. POST
+create/confirm/revoke/list requires exact Origin and session-derived CSRF,
+unique strict JSON fields and bounded body. The session/store ACL is held
+through the local registry and authority operation, never through socket IO.
+CandidateSource must authenticate the opaque local registry ID and independently
+prove key and endpoint possession; callbacks may not reenter App locks.
+An explicit local checkbox is not a substitute for authority consent.
+EnrollmentViewAction authorizes redacted listing; RevokeID resolves only the
+exact pinned record and does not consult the vanished remote candidate source.
+
+The local HTML/JS uses no external QR renderer. It displays the opaque one-time
+code only after explicit create, with an explicit copy button and no URL,
+query, logging, browser storage or automatic transfer. Copy and visibility
+changes clear the displayed code; status and list responses never include
+raw token or certificate DER. Confirmation uses POST body only. Existing
+CSP/no-cache/no-referrer protections apply. The actual browser panel link and
+trusted independently proven candidate/consent implementation still require
+integration; no production enablement, actual external enrollment or live
+key generation is claimed.

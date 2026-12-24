@@ -31,6 +31,7 @@ const (
 	EnrollmentAccept
 	EnrollmentUse
 	EnrollmentRevoke
+	EnrollmentViewAction
 )
 
 // ConsentRequest contains exact, independently verifiable public identities.
@@ -400,4 +401,71 @@ func (m *EnrollmentRegistry) Close() {
 	m.closed = true
 	clear(m.pending)
 	clear(m.records)
+}
+
+// EnrollmentView contains only public peer metadata and expiry, never tokens
+// or raw certificate material. Local admin route additionally holds current ACL.
+type EnrollmentView struct {
+	Record        EnrollmentRecord
+	ScanExpiresAt time.Time
+	Pending       bool
+}
+
+func (m *EnrollmentRegistry) List(ctx context.Context, actor string) ([]EnrollmentView, error) {
+	if m == nil || ctx == nil || ctx.Err() != nil || !validActor(actor) {
+		return nil, ErrEnrollmentDenied
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prune(m.now())
+	if m.closed {
+		return nil, ErrEnrollmentDenied
+	}
+	rows := make([]EnrollmentView, 0, len(m.records)+len(m.pending))
+	for _, r := range m.records {
+		if m.consent(ctx, EnrollmentViewAction, actor, r.remote, func() error { return nil }) == nil {
+			rows = append(rows, EnrollmentView{Record: r.record})
+		}
+	}
+	for _, p := range m.pending {
+		if m.consent(ctx, EnrollmentViewAction, actor, p.entry.remote, func() error { return nil }) == nil {
+			rows = append(rows, EnrollmentView{p.entry.record, p.expires, true})
+		}
+	}
+	return rows, nil
+}
+
+// RevokeID resolves the exact already-pinned record, not a browser supplied
+// endpoint/certificate; current admin authority may revoke after peer loss.
+func (m *EnrollmentRegistry) RevokeID(ctx context.Context, actor, id string) error {
+	if m == nil || ctx == nil || ctx.Err() != nil || !validActor(id) {
+		return ErrEnrollmentDenied
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.prune(m.now())
+	if m.closed {
+		return ErrEnrollmentDenied
+	}
+	var candidate Enrollment
+	if r, ok := m.records[id]; ok {
+		candidate = r.remote
+	}
+	for _, p := range m.pending {
+		if p.entry.remote.Peer.ID == id {
+			candidate = p.entry.remote
+		}
+	}
+	if candidate.Peer.ID != id {
+		return ErrEnrollmentDenied
+	}
+	return m.consent(ctx, EnrollmentRevoke, actor, candidate, func() error {
+		delete(m.records, id)
+		for h, p := range m.pending {
+			if p.entry.remote.Peer.ID == id {
+				delete(m.pending, h)
+			}
+		}
+		return nil
+	})
 }
