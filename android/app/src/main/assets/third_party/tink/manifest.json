@@ -204,5 +204,298 @@
     "mode": "offline Gradle dependency resolution",
     "scope": "Observed Tink dependency subtree and selected versions; not an actual APK inventory",
     "result": "Tink Android 1.24.0 selected, no duplicate Java Tink artifact. JetBrains annotations 23.0.0, Kotlin stdlib-jdk7/jdk8 1.9.10, common 1.9.22 metadata/constraint selected."
+  },
+  "repositoryIntegrityEvidence": {
+    "scope": "Nine observed binary JARs in selected Tink dependency subtree only; offline resolution snapshot 889c225562ec41598f6deced9ef3c6a57e386ebd",
+    "verification": "All nine observed local JAR SHA256 match official HTTPS repository evidence (4 sidecars, 4 bounded direct small JAR bytes, 1 publisher Gradle module variant digest).",
+    "limits": [
+      "Repository-over-HTTPS integrity evidence, not independent publisher PGP signature verification or build reproducibility.",
+      "SHA1 used only as corroboration of publisher sidecar where SHA256 sidecar absent; not sole strong checksum proof.",
+      "No raw local metadata match asserted for uncached older POM/module files. Missing module sidecars do not establish artifact absence.",
+      "No full app graph or signed APK inventory checked; status remains NOT_RELEASE_COMPLETE.",
+      "No large binary or APK downloaded; four tiny JARs and small metadata were read in memory with 64 KiB per-response cap."
+    ],
+    "records": [
+      {
+        "gav": "com.google.crypto.tink:tink-android:1.24.0",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/com/google/crypto/tink/tink-android/1.24.0/tink-android-1.24.0.jar",
+          "sha256": "86ff5d879d4ac5e827ae3974c90fce1a25e7c2698538af833ed824efbfe4c06e",
+          "localCacheMatch": true,
+          "sha256Evidence": "official HTTPS .sha256 sidecar",
+          "sha256SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/crypto/tink/tink-android/1.24.0/tink-android-1.24.0.jar.sha256"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/crypto/tink/tink-android/1.24.0/tink-android-1.24.0.pom",
+            "sha256": "ccaabd3e92984057efbe19ed02db93affbfa2770111a36b82eb9893b72093546",
+            "localCacheMatch": true,
+            "sha256Evidence": "official HTTPS .sha256 sidecar matched local cache",
+            "sha256SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/crypto/tink/tink-android/1.24.0/tink-android-1.24.0.pom.sha256"
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/crypto/tink/tink-android/1.24.0/tink-android-1.24.0.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      },
+      {
+        "gav": "com.google.code.gson:gson:2.13.2",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar",
+          "sha256": "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0",
+          "localCacheMatch": true,
+          "sha256Evidence": "official HTTPS .sha256 sidecar",
+          "sha256SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.jar.sha256"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.pom",
+            "sha256": "3aa06aa7c0f9af092961a42d09578e4324be146348a0ee6ed47857f7c2677b76",
+            "localCacheMatch": true,
+            "sha256Evidence": "official HTTPS .sha256 sidecar matched local cache",
+            "sha256SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.pom.sha256"
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/code/gson/gson/2.13.2/gson-2.13.2.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      },
+      {
+        "gav": "androidx.annotation:annotation-jvm:1.8.2",
+        "jar": {
+          "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2.jar",
+          "sha256": "9aab326d9492800991854360ac248f493ce7f7c3183519309b78ace9e240f6f6",
+          "localCacheMatch": true,
+          "sha256Evidence": "official HTTPS .sha256 sidecar",
+          "sha256SidecarUrl": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2.jar.sha256"
+        },
+        "metadata": [
+          {
+            "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2.pom",
+            "sha256": "7d3b2860ea36511153a9713559dab60d77f72167fadc9c1c3198c23035fbc480",
+            "localCacheMatch": true,
+            "sha256Evidence": "official HTTPS .sha256 sidecar matched local cache",
+            "sha256SidecarUrl": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2.pom.sha256"
+          },
+          {
+            "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2.module",
+            "sha256": "d004657cf28982ae8da8317c0c1fec663c627d0d0c54330f0baa92cbc360cdc1",
+            "sha256Evidence": "official HTTPS .sha256 sidecar matched local cache",
+            "sha256SidecarUrl": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation-jvm/1.8.2/annotation-jvm-1.8.2.module.sha256",
+            "localCacheMatch": true
+          }
+        ]
+      },
+      {
+        "gav": "com.google.code.findbugs:jsr305:3.0.2",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar",
+          "sha256": "766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7",
+          "localCacheMatch": true,
+          "sha256SidecarStatus": 404,
+          "sha1Evidence": "official HTTPS .sha1 sidecar matched local cache",
+          "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.jar.sha1",
+          "sha1": "25ea2e8b0c338a877313bd4672d3fe056ea78f0d",
+          "bytes": 19936,
+          "sha256Evidence": "computed from bounded direct official HTTPS artifact bytes in memory, matched local cache; no published SHA256 sidecar"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.pom",
+            "sha256": "19889dbdf1b254b2601a5ee645b8147a974644882297684c798afe5d63d78dfe",
+            "localCacheMatch": null,
+            "sha256Evidence": "computed from bounded direct official HTTPS metadata bytes; no raw local cached POM available for comparison",
+            "sha256SidecarStatus": 404,
+            "sha1": "8d93cdf4d84d7e1de736df607945c6df0730a10f",
+            "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.pom.sha1",
+            "sha1SidecarMatchDownloadedBytes": true,
+            "bytes": 4286
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/code/findbugs/jsr305/3.0.2/jsr305-3.0.2.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      },
+      {
+        "gav": "com.google.errorprone:error_prone_annotations:2.41.0",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.jar",
+          "sha256": "a56e782b5b50811ac204073a355a21d915a2107fce13ec711331ad036f660fcc",
+          "localCacheMatch": true,
+          "sha256Evidence": "official HTTPS .sha256 sidecar",
+          "sha256SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.jar.sha256"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.pom",
+            "sha256": "a151df1e2e0b48618d8b06a180748a29b3abb39b1b2396f6a1c879a727488c6e",
+            "localCacheMatch": true,
+            "sha256Evidence": "official HTTPS .sha256 sidecar matched local cache",
+            "sha256SidecarUrl": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.pom.sha256"
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      },
+      {
+        "gav": "org.jetbrains.kotlin:kotlin-stdlib:1.9.22",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.jar",
+          "sha256": "6abe146c27864138b874ccccfe5f534e3eb923c99a1b7b5d45494ee5694f3e0a",
+          "localCacheMatch": true,
+          "sha256SidecarStatus": 404,
+          "sha1Evidence": "official HTTPS .sha1 sidecar matched local cache",
+          "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.jar.sha1",
+          "sha1": "d6c44cd08d8f3f9bece8101216dbe6553365c6e3",
+          "bytes": 1718956,
+          "sha256Evidence": "official HTTPS Gradle .module variant file SHA256, matched local cache; module SHA1 sidecar matched downloaded metadata; no binary download",
+          "sha256MetadataUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.module",
+          "sha512MetadataDigest": "c4ba900639a20a98bc4596c81ac8d70319e5891c28c6cfb2ddcfa841517b32d6e46f7b948fcf04c4270911e0d79888fbff43e9815900b359d286be2ec09e3d3a"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.pom",
+            "sha256": "cce2f15285ec8078a37746b57308a054042dd5cc25420c43f73b7857c2468f03",
+            "localCacheMatch": null,
+            "sha256Evidence": "computed from bounded direct official HTTPS metadata bytes; no raw local cached POM available for comparison",
+            "sha256SidecarStatus": 404,
+            "sha1": "08b57899b44d8973fe6b5bac305a1cbe947b9027",
+            "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.pom.sha1",
+            "sha1SidecarMatchDownloadedBytes": true,
+            "bytes": 2847
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.module",
+            "sha256": "f482314b5079c1455f6fb0d4257a745d101c6124ce961522ba86f9dc90901e47",
+            "sha256Evidence": "computed from bounded official HTTPS module bytes; no raw local cached module available",
+            "sha256SidecarStatus": 404,
+            "sha1": "f2f3c4f5a132ab35b6c45bb7ba3ba1556fe226e6",
+            "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.9.22/kotlin-stdlib-1.9.22.module.sha1",
+            "sha1SidecarMatchDownloadedBytes": true,
+            "bytes": 14078,
+            "localCacheMatch": null
+          }
+        ]
+      },
+      {
+        "gav": "org.jetbrains:annotations:23.0.0",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar",
+          "sha256": "7b0f19724082cbfcbc66e5abea2b9bc92cf08a1ea11e191933ed43801eb3cd05",
+          "localCacheMatch": true,
+          "sha256SidecarStatus": 404,
+          "sha1Evidence": "official HTTPS .sha1 sidecar matched local cache",
+          "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.jar.sha1",
+          "sha1": "8cc20c07506ec18e0834947b84a864bfc094484e",
+          "bytes": 29371,
+          "sha256Evidence": "computed from bounded direct official HTTPS artifact bytes in memory, matched local cache; no published SHA256 sidecar"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.pom",
+            "sha256": "c9490f655132328df2cfbcfdf743f53fc3916d6c1d10437175a6ca6e3a67771c",
+            "localCacheMatch": null,
+            "sha256Evidence": "computed from bounded direct official HTTPS metadata bytes; no raw local cached POM available for comparison",
+            "sha256SidecarStatus": 404,
+            "sha1": "deb853be3c9e05ed99fbbf83e49d349d08a6d10e",
+            "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.pom.sha1",
+            "sha1SidecarMatchDownloadedBytes": true,
+            "bytes": 1354
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/23.0.0/annotations-23.0.0.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      },
+      {
+        "gav": "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.9.10",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.10/kotlin-stdlib-jdk7-1.9.10.jar",
+          "sha256": "ac6361bf9ad1ed382c2103d9712c47cdec166232b4903ed596e8876b0681c9b7",
+          "localCacheMatch": true,
+          "sha256SidecarStatus": 404,
+          "sha1Evidence": "official HTTPS .sha1 sidecar matched local cache",
+          "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.10/kotlin-stdlib-jdk7-1.9.10.jar.sha1",
+          "sha1": "bc5bfc2690338defd5195b05c57562f2194eeb10",
+          "bytes": 959,
+          "sha256Evidence": "computed from bounded direct official HTTPS artifact bytes in memory, matched local cache; no published SHA256 sidecar"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.10/kotlin-stdlib-jdk7-1.9.10.pom",
+            "sha256": "c7fa67c7961320b89d85a3ca59a2e18c2c65850845595dcae4b46af6945edcd5",
+            "localCacheMatch": null,
+            "sha256Evidence": "computed from bounded direct official HTTPS metadata bytes; no raw local cached POM available for comparison",
+            "sha256SidecarStatus": 404,
+            "sha1": "f950735eef8882220e8e37de420ac683e7f0ad20",
+            "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.10/kotlin-stdlib-jdk7-1.9.10.pom.sha1",
+            "sha1SidecarMatchDownloadedBytes": true,
+            "bytes": 1389
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk7/1.9.10/kotlin-stdlib-jdk7-1.9.10.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      },
+      {
+        "gav": "org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.10",
+        "jar": {
+          "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.10/kotlin-stdlib-jdk8-1.9.10.jar",
+          "sha256": "a4c74d94d64ce1abe53760fe0389dd941f6fc558d0dab35e47c085a11ec80f28",
+          "localCacheMatch": true,
+          "sha256SidecarStatus": 404,
+          "sha1Evidence": "official HTTPS .sha1 sidecar matched local cache",
+          "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.10/kotlin-stdlib-jdk8-1.9.10.jar.sha1",
+          "sha1": "c7510d64a83411a649c76f2778304ddf71d7437b",
+          "bytes": 965,
+          "sha256Evidence": "computed from bounded direct official HTTPS artifact bytes in memory, matched local cache; no published SHA256 sidecar"
+        },
+        "metadata": [
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.10/kotlin-stdlib-jdk8-1.9.10.pom",
+            "sha256": "5f4b94dd3065a7764c37fa15de2ad6d81f40d59f8cb33f17d181c6384fb7a72e",
+            "localCacheMatch": null,
+            "sha256Evidence": "computed from bounded direct official HTTPS metadata bytes; no raw local cached POM available for comparison",
+            "sha256SidecarStatus": 404,
+            "sha1": "47f81bffe293f0a88443df19c5b55eb673770e99",
+            "sha1SidecarUrl": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.10/kotlin-stdlib-jdk8-1.9.10.pom.sha1",
+            "sha1SidecarMatchDownloadedBytes": true,
+            "bytes": 1581
+          },
+          {
+            "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-jdk8/1.9.10/kotlin-stdlib-jdk8-1.9.10.module",
+            "sha256SidecarStatus": 404,
+            "sha1SidecarStatus": 404,
+            "localCacheMatch": null,
+            "notes": "No raw local module or publisher checksum sidecar found; no metadata match asserted."
+          }
+        ]
+      }
+    ]
   }
 }
