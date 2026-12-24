@@ -68,6 +68,16 @@ android {
     }
 }
 
+// Hosted CI supplies a verified preinstrumented SDK directory explicitly.
+// Local builds and ordinary test invocations keep Robolectric defaults.
+providers.gradleProperty("mounvixRobolectricSdkDir").orNull?.let { sdkDir ->
+    val sdkDirectory = file(sdkDir)
+    require(sdkDirectory.isDirectory) { "Verified Robolectric SDK directory is unavailable" }
+    tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+        systemProperty("robolectric.dependency.dir", sdkDirectory.absolutePath)
+    }
+}
+
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.02.01"))
     implementation("androidx.compose.ui:ui")

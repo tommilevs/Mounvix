@@ -75,9 +75,46 @@ jobs:
             android/**/*.gradle*
             android/gradle/wrapper/gradle-wrapper.properties
 
+      # setup-java's Gradle cache does not contain Robolectric's separately
+      # resolved runtime SDKs. Restore only the exact pinned SDK directory.
+      - name: Cache pinned Robolectric runtime SDKs
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mounvix-robolectric-sdk-4.11.1
+          key: ${{ runner.os }}-${{ runner.arch }}-mounvix-robolectric-4.11.1-v1-${{ hashFiles('android/ci/robolectric-sdk-4.11.1.tsv', 'android/ci/prepare-robolectric-sdk.sh') }}
+
+      - name: Prepare and verify pinned Robolectric runtime SDKs
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 8
+        shell: bash
+        env:
+          MOUNVIX_ROBOLECTRIC_SDK_DIR: ${{ runner.temp }}/mounvix-robolectric-sdk-4.11.1
+        run: |
+          bash android/ci/test-prepare-robolectric-sdk.sh
+          bash android/ci/prepare-robolectric-sdk.sh prepare "$MOUNVIX_ROBOLECTRIC_SDK_DIR"
+
       - name: Run Android unit tests, lint, and debug build
         working-directory: android
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug --no-daemon
+        shell: bash
+        env:
+          MOUNVIX_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          MOUNVIX_ROBOLECTRIC_SDK_DIR: ${{ runner.temp }}/mounvix-robolectric-sdk-4.11.1
+        run: |
+          sdk_args=()
+          if [[ "$MOUNVIX_RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            sdk_args+=("-PmounvixRobolectricSdkDir=$MOUNVIX_ROBOLECTRIC_SDK_DIR")
+          fi
+          ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease :app:assembleDebug --no-daemon "${sdk_args[@]}"
+
+      - name: Preserve failed Android unit test XML
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: android/app/build/test-results/testDebugUnitTest/TEST-*.xml
+          if-no-files-found: warn
+          retention-days: 7
 
   packaging:
     name: Cross-build and validate release packages
