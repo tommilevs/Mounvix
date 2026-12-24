@@ -2,6 +2,7 @@ package com.mounvix.app.ui
 import com.mounvix.app.data.folderpair.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.Instant
 
 class FolderPairDemoPresentationTest {
     private val key = "a".repeat(64)
@@ -37,6 +38,31 @@ class FolderPairDemoPresentationTest {
         assertTrue(demoTransferEstimate(p.summary.copy(counts = mapOf(PreviewCategory.TRANSFER_CANDIDATE to -1))).contains("недоступна"))
         assertTrue(demoPreviewFailureText(DemoPreviewFailure.INVENTORY_BLOCKED).contains("недоступен"))
     }
+    @Test fun dateGroupingShowsSyntheticProvenanceAndBlockedRowsWithoutRenamePromise() {
+        val c = FolderPairDemoConfig.create(key, "Local demo", "Remote demo", PairDirection.BIDIRECTIONAL)
+        val at = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli()
+        val p = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, at,
+            grouping = PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH_DAY) as DemoPreviewResult.Ready
+        fun explain(kind: String) = demoDateGroupingExplanation(p.dateRows.single { it.originalPath == "local-photo-$kind.jpg" })
+        assertTrue(explain("exif").contains("EXIF"))
+        assertTrue(explain("mtime").contains("mtime UTC"))
+        assertTrue(explain("mtime").contains("не дата съёмки"))
+        assertTrue(explain("mtime").contains("2024/06/03/local-photo-mtime.jpg"))
+        assertTrue(explain("mtime").contains("не переименовывает"))
+        assertTrue(explain("collision").contains("конфликт"))
+        assertTrue(explain("unknown").contains("не подтверждён"))
+        for (mode in PairDateGrouping.values()) {
+            assertFalse(demoDateGroupingLabel(mode).contains(mode.name))
+        }
+        val trace = p.dateRows.first()
+        for (status in DateGroupingStatus.values()) {
+            val text = demoDateGroupingExplanation(trace.copy(status = status))
+            assertFalse(text.contains(status.name))
+        }
+        assertFalse(demoDateGroupingExplanation(trace.copy(status = DateGroupingStatus.PROPOSED,
+            proposedPath = "unverified.jpg", dateSource = null)).contains("unverified.jpg"))
+    }
+
     @Test fun everyTypedReasonActionAndIssueHasDisplay() {
         val row = preview(PairDirection.BIDIRECTIONAL).rows.first()
         for (reason in PairReason.values()) assertFalse(demoRowExplanation(row.copy(reason = reason)).contains(reason.name))

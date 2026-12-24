@@ -1,5 +1,9 @@
 package com.mounvix.app.ui
 
+import com.mounvix.app.data.folderpair.DateGroupingDateSource
+import com.mounvix.app.data.folderpair.DateGroupingRow
+import com.mounvix.app.data.folderpair.DateGroupingStatus
+import com.mounvix.app.data.folderpair.PairDateGrouping
 import com.mounvix.app.data.folderpair.DemoPreviewFailure
 import com.mounvix.app.data.folderpair.InventoryIssue
 import com.mounvix.app.data.folderpair.PairAction
@@ -75,4 +79,36 @@ internal fun demoPreviewFailureText(failure: DemoPreviewFailure): String = when 
     DemoPreviewFailure.CONFIG_CHANGED -> "Пробный просмотр остановлен: настройки пары изменились."
     DemoPreviewFailure.CANCELLED -> "Пробный просмотр отменён."
     DemoPreviewFailure.INVENTORY_BLOCKED -> "Пробный план недоступен: проверка списка не завершена полностью."
+    DemoPreviewFailure.GROUPING_BLOCKED -> "Демонстрационная группировка недоступна: проверка не завершена полностью."
+}
+
+internal fun demoDateGroupingLabel(grouping: PairDateGrouping): String = when (grouping) {
+    PairDateGrouping.NONE -> "Без группировки"
+    PairDateGrouping.EXIF_YEAR_MONTH -> "EXIF: год/месяц"
+    PairDateGrouping.EXIF_YEAR_MONTH_DAY -> "EXIF: год/месяц/день"
+    PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH -> "EXIF, иначе mtime UTC: год/месяц"
+    PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH_DAY -> "EXIF, иначе mtime UTC: год/месяц/день"
+}
+
+/** Display actual synthetic planner traces, never an executable destination. */
+internal fun demoDateGroupingExplanation(row: DateGroupingRow): String {
+    val source = when (row.dateSource) {
+        DateGroupingDateSource.EXIF_ORIGINAL -> "EXIF, дата съёмки"
+        DateGroupingDateSource.MTIME_UTC -> "mtime UTC, не дата съёмки"
+        null -> null
+    }
+    return when (row.status) {
+        DateGroupingStatus.DISABLED -> "ДЕМО: группировка выключена."
+        DateGroupingStatus.NOT_CREATE_CANDIDATE -> "ДЕМО: для выбранного направления или операции группировка не предлагается."
+        DateGroupingStatus.NOT_PHOTO -> "ДЕМО: это не фото."
+        DateGroupingStatus.ORIGINAL_LAYOUT -> if (source != null) "ДЕМО: исходный путь уже соответствует дате ($source)."
+            else "ДЕМО: источник даты не подтверждён."
+        DateGroupingStatus.UNSAFE_NAME -> "ДЕМО: имя или путь не прошли проверку."
+        DateGroupingStatus.METADATA_UNKNOWN -> "ДЕМО: дата или отсутствие EXIF не подтверждены; предложение заблокировано."
+        DateGroupingStatus.DESTINATION_UNKNOWN -> "ДЕМО: целевой путь или его родитель не подтверждён; предложение заблокировано."
+        DateGroupingStatus.DESTINATION_CONFLICT -> "ДЕМО: конфликт целевого пути; сохраняем исходный план без предложения группировки."
+        DateGroupingStatus.PROPOSED -> if (row.proposedPath != null && source != null)
+            "ДЕМО: предложенный путь ${row.proposedPath} ($source). Только просмотр, не переименовывает файлы."
+            else "ДЕМО: предложение пути не подтверждено."
+    }
 }

@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import java.time.Instant
 
 class FolderPairDemoPreviewWorkerTest {
     @get:Rule val temp = TemporaryFolder()
@@ -16,6 +17,8 @@ class FolderPairDemoPreviewWorkerTest {
         val r = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, 1000)
             as DemoPreviewResult.Ready
         assertEquals(5, r.rows.size)
+        assertEquals(PairDateGrouping.NONE, r.grouping)
+        assertTrue(r.dateRows.isEmpty())
         assertEquals(2, r.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
         assertEquals(1, r.summary.count(PreviewCategory.CONFLICT))
         assertEquals(1, r.summary.count(PreviewCategory.BLOCKED))
@@ -29,6 +32,67 @@ class FolderPairDemoPreviewWorkerTest {
             as DemoPreviewResult.Ready
         assertEquals(1, left.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
         assertEquals(0, left.summary.count(PreviewCategory.TRASH_CANDIDATE))
+    }
+
+    @Test fun optInDemoUsesActualDateGroupingProofsAndKeepsOriginalPlan() {
+        val c = config()
+        val at = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli()
+        val strict = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, at,
+            grouping = PairDateGrouping.EXIF_YEAR_MONTH_DAY) as DemoPreviewResult.Ready
+        val fallback = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, at,
+            grouping = PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH_DAY) as DemoPreviewResult.Ready
+        assertEquals(13, fallback.rows.size)
+        assertEquals(strict.rows, fallback.rows)
+        assertEquals(strict.summary, fallback.summary)
+        assertEquals(8, fallback.dateRows.size)
+        assertEquals(PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH_DAY, fallback.grouping)
+        for (prefix in listOf("local", "remote")) {
+            fun row(kind: String) = fallback.dateRows.single { it.originalPath == "$prefix-photo-$kind.jpg" }
+            val exif = row("exif")
+            assertEquals(DateGroupingStatus.PROPOSED, exif.status)
+            assertEquals(DateGroupingDateSource.EXIF_ORIGINAL, exif.dateSource)
+            assertEquals("2024/06/02/$prefix-photo-exif.jpg", exif.proposedPath)
+            val mtime = row("mtime")
+            assertEquals(DateGroupingStatus.PROPOSED, mtime.status)
+            assertEquals(DateGroupingDateSource.MTIME_UTC, mtime.dateSource)
+            assertEquals("2024/06/03/$prefix-photo-mtime.jpg", mtime.proposedPath)
+            assertEquals(DateGroupingStatus.METADATA_UNKNOWN,
+                strict.dateRows.single { it.originalPath == mtime.originalPath }.status)
+            assertEquals(DateGroupingStatus.DESTINATION_CONFLICT, row("collision").status)
+            assertEquals(DateGroupingStatus.DESTINATION_UNKNOWN, row("unknown").status)
+            for (kind in listOf("collision", "unknown")) {
+                assertNull(row(kind).proposedPath)
+                assertNull(row(kind).dateSource)
+            }
+        }
+        assertEquals(0, fallback.summary.count(PreviewCategory.TRASH_CANDIDATE))
+        assertEquals(10, fallback.summary.count(PreviewCategory.TRANSFER_CANDIDATE))
+    }
+
+    @Test fun groupingDirectionMonthAndStaleResultsStayBounded() {
+        val c = config(PairDirection.RIGHT_TO_LEFT)
+        val at = Instant.parse("2025-01-01T00:00:00Z").toEpochMilli()
+        val mode = PairDateGrouping.EXIF_OR_MTIME_YEAR_MONTH
+        val ready = FolderPairDemoPreviewWorker.run(c, { key }, { DemoConfigRead.Saved(c) }, at,
+            grouping = mode) as DemoPreviewResult.Ready
+        assertEquals(8, ready.dateRows.size)
+        assertEquals("2024/06/remote-photo-mtime.jpg",
+            ready.dateRows.single { it.originalPath == "remote-photo-mtime.jpg" }.proposedPath)
+        assertTrue(ready.dateRows.filter { it.originalPath.startsWith("local-") }.all {
+            it.status == DateGroupingStatus.NOT_CREATE_CANDIDATE && it.proposedPath == null
+        })
+        var reads = 0
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CONFIG_CHANGED),
+            FolderPairDemoPreviewWorker.run(c, { key },
+                { if (++reads <= 2) DemoConfigRead.Saved(c) else DemoConfigRead.Missing }, at,
+                grouping = mode))
+        reads = 0
+        var cancelled = false
+        assertEquals(DemoPreviewResult.Blocked(DemoPreviewFailure.CANCELLED),
+            FolderPairDemoPreviewWorker.run(c, { key }, {
+                if (++reads == 2) cancelled = true
+                DemoConfigRead.Saved(c)
+            }, at, InventoryCancellation { cancelled }, grouping = mode))
     }
 
     @Test fun disabledProfileChangedConfigChangedAndCancelledFailClosed() {

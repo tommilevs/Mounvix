@@ -28,6 +28,7 @@ import com.mounvix.app.data.folderpair.FolderPairDemoConfigStore
 import com.mounvix.app.data.folderpair.FolderPairDemoPreviewWorker
 import com.mounvix.app.data.folderpair.InventoryCancellation
 import com.mounvix.app.data.folderpair.PairDirection
+import com.mounvix.app.data.folderpair.PairDateGrouping
 import com.mounvix.app.data.folderpair.PreviewCategory
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -53,6 +54,7 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
     var leftLabel by remember { mutableStateOf("Локальная папка (демо)") }
     var rightLabel by remember { mutableStateOf("Серверная папка (демо)") }
     var direction by remember { mutableStateOf(PairDirection.BIDIRECTIONAL) }
+    var grouping by remember(profileRevision) { mutableStateOf(PairDateGrouping.NONE) }
     var busy by remember { mutableStateOf(false) }
     var ready by remember { mutableStateOf<DemoPreviewResult.Ready?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -70,6 +72,7 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
         leftLabel = existing?.leftLabel ?: "Локальная папка (демо)"
         rightLabel = existing?.rightLabel ?: "Серверная папка (демо)"
         direction = existing?.direction ?: PairDirection.BIDIRECTIONAL
+        grouping = PairDateGrouping.NONE
         ready = null
     }
 
@@ -154,13 +157,21 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
                 }
             }) { Text("Выключить демо") }
         }
+        Text("Группировка фото только в демо: " + demoDateGroupingLabel(grouping))
+        Text("Условные примеры EXIF и mtime UTC, конфликтов и неизвестных данных. Выбор не сохраняется и не относится к реальным папкам.",
+            style = MaterialTheme.typography.bodySmall)
+        for (option in PairDateGrouping.values()) {
+            OutlinedButton(onClick = { grouping = option; ready = null }, enabled = editable && grouping != option,
+                modifier = Modifier.fillMaxWidth()) { Text(demoDateGroupingLabel(option)) }
+        }
         Button(enabled = editable && existing?.enabled == true && unchanged, modifier = Modifier.fillMaxWidth(), onClick = {
             val config = existing ?: return@Button
+            val selectedGrouping = grouping
             launchAction {
                 val job = currentCoroutineContext()[Job]
                 val result = withContext(Dispatchers.IO) {
                     FolderPairDemoPreviewWorker.run(config, ::profileKey, { store.load(config.profileKey) },
-                        System.currentTimeMillis(), InventoryCancellation { job?.isActive == false })
+                        System.currentTimeMillis(), InventoryCancellation { job?.isActive == false }, grouping = selectedGrouping)
                 }
                 when (result) {
                     is DemoPreviewResult.Ready -> ready = result
@@ -177,7 +188,7 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
         ready?.let { demo ->
             // The worker has checked current config before/after; do not show
             // results associated with another active profile or edited draft.
-            if (demo.config == existing && unchanged && activeKey == demo.config.profileKey) {
+            if (demo.config == existing && unchanged && activeKey == demo.config.profileKey && demo.grouping == grouping) {
                 Text("ДЕМО: " + demo.config.leftLabel + " ↔ " + demo.config.rightLabel,
                     style = MaterialTheme.typography.titleSmall)
                 for (category in PreviewCategory.values()) {
@@ -189,6 +200,9 @@ internal fun FolderPairDemoSection(profileRevision: Int) {
                     Text(row.relativePath + ": " + categoryLabel(row.category),
                         style = MaterialTheme.typography.bodySmall)
                     Text(demoRowExplanation(row), style = MaterialTheme.typography.bodySmall)
+                    demo.dateRows.firstOrNull { it.originalPath == row.relativePath }?.let { trace ->
+                        Text(demoDateGroupingExplanation(trace), style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 Text("Конфликт сохраняет обе версии; неизвестное состояние блокирует действие. Это не разрешение на выполнение.",
                     style = MaterialTheme.typography.bodySmall)
