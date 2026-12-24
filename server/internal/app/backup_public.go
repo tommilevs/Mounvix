@@ -36,13 +36,11 @@ func backupPublicURL(raw string) (string, bool) {
 	if err != nil || u.Host == "" || u.Opaque != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return "", true
 	}
-	hidden := u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != ""
-	u.User = nil
-	u.RawQuery = ""
-	u.ForceQuery = false
-	u.Fragment = ""
-	u.RawFragment = ""
-	return u.String(), hidden
+	// WebDAV paths can themselves carry bearer-style credentials. The public
+	// origin is display metadata only; never return Path or RawPath.
+	hidden := u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" ||
+		(u.Path != "" && u.Path != "/") || u.RawPath != ""
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host}).String(), hidden
 }
 func publicBackupJob(j *backup.Job) backupPublicJob {
 	if j == nil {

@@ -789,11 +789,11 @@ const panelHTML = `{{define "themeControl.html"}}<label class="theme-control" fo
 <div class="table-wrap"><table><tr><th>Задание</th><th>Источник</th><th>Цели</th><th>Расписание</th><th>Последний запуск</th><th></th></tr>
 {{range .Jobs}}<tr>
 <td>{{.Name}}</td><td class="muted">{{.Source}}</td>
-<td>{{range .Targets}}{{.Type}}: {{if eq .Type "local"}}{{.Path}}{{else}}{{.URL}}{{if .URLRedacted}} <span class="muted">(скрыты параметры)</span>{{end}}{{if .PasswordSet}} <span class="muted">(пароль задан)</span>{{end}}{{end}}<br>{{end}}</td>
+<td>{{range .Targets}}{{.Type}}: {{if eq .Type "local"}}{{.Path}}{{else}}{{.URL}}{{if .URLRedacted}} <span class="muted">(скрыты путь и параметры)</span>{{end}}{{if .PasswordSet}} <span class="muted">(пароль задан)</span>{{end}}{{end}}<br>{{end}}</td>
 <td>{{if .IntervalHours}}каждые {{.IntervalHours}} ч{{else}}вручную{{end}}</td>
 <td>{{if .LastRun.IsZero}}—{{else}}{{fmtTime .LastRun}}{{end}}
-{{with index $.Reports .ID}}<br><span class="muted">{{if eq .Outcome "incomplete"}}Неполный запуск{{else}}Запуск без зарегистрированных ошибок (покрытие не проверено){{end}}; файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{.ErrorCount}}</span>{{end}}
-{{with index $.RestoreReports .ID}}<br><span class="muted">{{if eq .Outcome "incomplete"}}Неполное восстановление{{else}}Восстановление без зарегистрированных ошибок (покрытие не проверено){{end}}; файлов: {{.Files}}, ошибок: {{.ErrorCount}}</span>{{end}}</td>
+{{with index $.Reports .ID}}<br><span class="muted">{{if eq .Outcome "failed"}}Запуск завершился ошибкой{{else if eq .Outcome "incomplete"}}Неполный запуск{{else if eq .Outcome "completed_unverified"}}Запуск без зарегистрированных ошибок (покрытие не проверено){{else}}Статус запуска неизвестен{{end}}; файлов: {{.Files}}, байт: {{.Bytes}}, пропущено: {{.Skipped}}, ошибок: {{.ErrorCount}}</span>{{end}}
+{{with index $.RestoreReports .ID}}<br><span class="muted">{{if eq .Outcome "failed"}}Восстановление завершилось ошибкой{{else if eq .Outcome "incomplete"}}Неполное восстановление{{else if eq .Outcome "completed_unverified"}}Восстановление без зарегистрированных ошибок (покрытие не проверено){{else}}Статус восстановления неизвестен{{end}}; файлов: {{.Files}}, ошибок: {{.ErrorCount}}</span>{{end}}</td>
 <td>
 <form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="run"><input type="hidden" name="id" value="{{.ID}}"><button>Запустить</button></form>
 <form method="post" action="{{route "/backup"}}" style="display:inline"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{.ID}}"><button>Удалить</button></form>

@@ -16,7 +16,8 @@ import (
 
 const backupFixturePassword = "synthetic-only-backup-password"
 const backupFixtureURLSecret = "synthetic-only-url-secret"
-const backupFixtureURL = "https://demo:" + backupFixturePassword + "@example.invalid/folder?token=" + backupFixtureURLSecret + "#private"
+const backupFixtureURLPathSecret = "synthetic-only-url-path-secret"
+const backupFixtureURL = "https://demo:" + backupFixturePassword + "@example.invalid/" + backupFixtureURLPathSecret + "?token=" + backupFixtureURLSecret + "#private"
 
 func backupFixtureResponse(t *testing.T, c *http.Client, method, u, body string) (int, string) {
 	t.Helper()
@@ -40,7 +41,7 @@ func backupFixtureResponse(t *testing.T, c *http.Client, method, u, body string)
 }
 func assertBackupPublic(t *testing.T, body string) {
 	t.Helper()
-	for _, secret := range []string{backupFixturePassword, backupFixtureURLSecret} {
+	for _, secret := range []string{backupFixturePassword, backupFixtureURLSecret, backupFixtureURLPathSecret} {
 		if strings.Contains(body, secret) {
 			t.Fatal("synthetic credential exposed")
 		}
@@ -73,7 +74,7 @@ func TestBackupPublicJobWriteOnlyCredential(t *testing.T) {
 	if _, present := target["password"]; present {
 		t.Fatal("password response key")
 	}
-	if target["password_set"] != true || target["url"] != "https://example.invalid/folder" || target["user"] != "fixture-user" {
+	if target["password_set"] != true || target["url"] != "https://example.invalid" || target["user"] != "fixture-user" {
 		t.Fatal("redacted target response shape")
 	}
 	if actual := a.backups.Get(out.Job.ID); actual == nil || actual.Targets[0].Password != backupFixturePassword || actual.Targets[0].URL != backupFixtureURL {
@@ -240,4 +241,47 @@ func TestBackupPublicReportBound(t *testing.T) {
 		t.Fatal("unbounded redacted report")
 	}
 	assertBackupPublic(t, string(b))
+}
+
+func TestBackupPublicURLOriginOnly(t *testing.T) {
+	for _, tc := range []struct {
+		raw, expected string
+		hidden        bool
+	}{
+		{"https://example.invalid", "https://example.invalid", false},
+		{"https://example.invalid/", "https://example.invalid", false},
+		{"https://example.invalid/" + backupFixtureURLPathSecret, "https://example.invalid", true},
+		{"https://example.invalid/%73ynthetic-only-url-path-secret", "https://example.invalid", true},
+		{backupFixtureURL, "https://example.invalid", true},
+		{"file:///synthetic-only-url-path-secret", "", true},
+	} {
+		got, hidden := backupPublicURL(tc.raw)
+		if got != tc.expected || hidden != tc.hidden {
+			t.Fatal("origin-only redaction mismatch")
+		}
+		assertBackupPublic(t, got)
+	}
+}
+func TestBackupPublicFailedLabel(t *testing.T) {
+	a, _ := newTestApp(t)
+	req := httptest.NewRequest(http.MethodGet, "http://example.test/backup", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: a.store.CreateSession("admin")})
+	u, ok := a.cookieUser(req)
+	if !ok {
+		t.Fatal("fixture admin unavailable")
+	}
+	cfg := a.configSnapshot()
+	var body strings.Builder
+	v := backupView{Title: "Бэкап", Lang: cfg.Lang, User: u, Cfg: cfg,
+		Jobs:           []backupPublicJob{{ID: "fixture", Name: "fixture"}},
+		Reports:        map[string]backupPublicReport{"fixture": {Outcome: "failed"}},
+		RestoreReports: map[string]backupPublicReport{"fixture": {Outcome: "failed"}}}
+	if e := a.tmpl.ExecuteTemplate(&body, "backup.html", v); e != nil {
+		t.Fatal(e)
+	}
+	if !strings.Contains(body.String(), "Запуск завершился ошибкой") ||
+		!strings.Contains(body.String(), "Восстановление завершилось ошибкой") ||
+		strings.Contains(body.String(), "без зарегистрированных ошибок") {
+		t.Fatal("failed attempt rendered as success")
+	}
 }

@@ -7,8 +7,10 @@ JSON, trailing values and over-1-MiB input are rejected. The password remains
 write-only input and is stored unchanged by the existing manager. GET/POST
 responses and the HTML view use an explicit public DTO, not backup.Job/Target
 serialization. password_set reports only whether the separate password field
-is populated. URL userinfo, query and fragment are removed (invalid/non-HTTP URL
-hidden), with url_redacted flag. Display URLs are not a credential export.
+is populated. Only the HTTP(S) scheme and host origin are displayed; URL paths can contain
+bearer-style credentials and are never returned, even encoded. Userinfo, query
+and fragment are omitted (invalid/non-HTTP URL hidden), with url_redacted flag.
+Display origins are not a credential export.
 No new update, clear, provider or guarded-storage route is introduced.
 
 Report responses retain the existing terminal attempt fields and a redacted
