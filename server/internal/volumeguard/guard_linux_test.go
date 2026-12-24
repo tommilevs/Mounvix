@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"errors"
+	"golang.org/x/sys/unix"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -131,5 +132,80 @@ func TestExt4UUIDReadOnlyParser(t *testing.T) {
 	defer f.Close()
 	if got, err := ext4UUID(f); err != nil || got != expected {
 		t.Fatalf("real ext4 image UUID=%q err=%v", got, err)
+	}
+}
+
+func TestMountInfoAndFDInfoIdentity(t *testing.T) {
+	if !matchesDevice(unix.Mkdev(8, 2), "8:2") || matchesDevice(unix.Mkdev(8, 3), "8:2") {
+		t.Fatal("device numbers not compared")
+	}
+	for _, bad := range []string{"", "x:2", "8:-1", "8:2:1", "08:2", "8:4294967296"} {
+		if _, _, err := deviceNumbers(bad); err == nil {
+			t.Fatalf("invalid device accepted %q", bad)
+		}
+	}
+	if got, err := parseFDInfo(strings.NewReader("pos:\t0\nmnt_id:\t42\nino:\t1\n")); err != nil || got != 42 {
+		t.Fatalf("fdinfo = %d, %v", got, err)
+	}
+	for _, bad := range []string{"", "mnt_id: 0", "mnt_id: 42\nmnt_id: 43", "mnt_id: -1", "mnt_id: 42\n" + strings.Repeat("x", 4096)} {
+		if _, err := parseFDInfo(strings.NewReader(bad)); err == nil {
+			t.Fatalf("invalid fdinfo accepted")
+		}
+	}
+	dir, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if _, err = fdMountID(dir); err != nil {
+		t.Fatalf("local real descriptor mnt_id: %v", err)
+	}
+}
+
+func TestPinnedMarkerSwapAndSymlinkParent(t *testing.T) {
+	base := t.TempDir()
+	if err := os.WriteFile(filepath.Join(base, MarkerName), []byte(validMarker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := PinDirectory(dir, validMarker)
+	if err != nil {
+		dir.Close()
+		t.Fatal(err)
+	}
+	defer p.Close()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(base, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := p.OpenFile("link/canary", os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+		f.Close()
+		t.Fatal("symlink prefix accepted")
+	}
+	if err = p.Mkdir("link/newdir", 0700); err == nil {
+		t.Fatal("symlink mkdir accepted")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil || len(entries) != 0 {
+		t.Fatal("outside changed")
+	}
+	if err = os.Rename(filepath.Join(base, MarkerName), filepath.Join(base, "old-marker")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(base, MarkerName), []byte(validMarker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.VerifyMarker(); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("same-value replaced marker accepted: %v", err)
+	}
+	if f, err := p.OpenFile("unexpected", os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+		f.Close()
+		t.Fatal("mutation after marker replacement succeeded")
+	}
+	if _, err = os.Stat(filepath.Join(base, "unexpected")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("mutation after replaced marker")
 	}
 }

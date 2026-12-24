@@ -110,3 +110,26 @@ func TestGuardedRootUnmountedHTTPReturnsUnavailableWithoutMutation(t *testing.T)
 		t.Fatal("fallback volume changed")
 	}
 }
+
+func TestGuardedStateSameFilesystemAliasDenied(t *testing.T) {
+	cfg, p, volume := guardedFixtureConfig(t)
+	if err := os.WriteFile(filepath.Join(volume, volumeguard.MarkerName), []byte(cfg.Roots[0].VolumeGuard.Marker), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(volume)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := volumeguard.PinDirectory(dir, cfg.Roots[0].VolumeGuard.Marker)
+	if err != nil {
+		dir.Close()
+		t.Fatal(err)
+	}
+	defer pinned.Close()
+	if guardedStateIsolated(cfg, p, pinned) {
+		t.Fatal("lexically separate state on same filesystem accepted")
+	}
+}

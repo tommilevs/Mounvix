@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -58,4 +60,36 @@ func validateVolumeGuardConfig(cfg Config, cfgPath string) error {
 		}
 	}
 	return nil
+}
+
+// Recheck actual filesystem identity after the volume is pinned. Lexical
+// validation cannot see application state exposed via a bind mount elsewhere.
+func guardedStateIsolated(cfg Config, cfgPath string, pinned *volumeguard.PinnedRoot) bool {
+	if pinned == nil {
+		return false
+	}
+	for _, raw := range []string{cfg.DataDir, cfgPath, pluginDirForConfig(cfg, cfgPath, cfg.DataDir)} {
+		absolute, err := filepath.Abs(raw)
+		if err != nil || strings.TrimSpace(raw) == "" {
+			return false
+		}
+		for {
+			info, err := os.Stat(absolute)
+			if err == nil {
+				if pinned.SharesFilesystem(info) {
+					return false
+				}
+				break
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				return false
+			}
+			next := filepath.Dir(absolute)
+			if next == absolute {
+				return false
+			}
+			absolute = next
+		}
+	}
+	return true
 }

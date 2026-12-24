@@ -269,6 +269,26 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	if status, body := request("GET", "docs/a", ""); status != http.StatusOK || body != "disk content" {
 		t.Fatalf("mounted GET=%d", status)
 	}
+	// Real handler refuses unbounded depths and COPY before traversal.
+	for _, tc := range []struct{ method, depth string }{{"PROPFIND", "infinity"}, {"PROPFIND", ""}, {"COPY", "0"}} {
+		req, err := http.NewRequest(tc.method, server.URL+"/dav/share/docs", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth("admin", testAdminPassword)
+		if tc.depth != "" {
+			req.Header.Set("Depth", tc.depth)
+		}
+		req.Header.Set("Destination", server.URL+"/dav/share/copied-dir")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("unbounded %s depth %q accepted: %d", tc.method, tc.depth, resp.StatusCode)
+		}
+	}
 
 	if mappingDir != "" {
 		mapping := filepath.Join(mappingDir, identity.UUID)
@@ -295,9 +315,53 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	if err := os.Mkdir(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
+	admitted, err := volumeguard.Open(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admitted.Close()
+	admittedFS, err := newGuardedWebDAVFS(admitted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A lexically unrelated application state path can alias the volume
+	// through a bind mount; check actual device identity, not prefixes.
+	aliasState := t.TempDir()
+	aliasUnmount := mountFixture(t, []string{"--bind", filepath.Join(volume, "docs")}, aliasState)
+	aliasCfg := cfg
+	aliasCfg.PluginDir = aliasState
+	if guardedStateIsolated(aliasCfg, cfgPath, admitted) {
+		t.Fatal("bind-mounted state alias accepted")
+	}
+	aliasUnmount(false)
 	nestedUnmount := mountFixture(t, []string{"--bind", filepath.Join(volume, "docs")}, nested)
 	assertUnavailable()
+	// The mount was attached after admission. The pinned parent walk must
+	// still reject the same-filesystem bind mount before any mutation.
+	if f, err := admittedFS.OpenFile(context.Background(), "nested/canary", os.O_CREATE|os.O_WRONLY, 0600); err == nil {
+		f.Close()
+		t.Fatal("late bind create accepted")
+	}
+	if err := admittedFS.Mkdir(context.Background(), "nested/newdir", 0700); err == nil {
+		t.Fatal("late bind mkdir accepted")
+	}
+	if err := admittedFS.RemoveAll(context.Background(), "nested/a"); err == nil {
+		t.Fatal("late bind remove accepted")
+	}
+	if err := admittedFS.Rename(context.Background(), "nested/a", "late-bind-moved"); err == nil {
+		t.Fatal("late bind rename accepted")
+	}
+	if _, err := admittedFS.Stat(context.Background(), "nested/a"); err == nil {
+		t.Fatal("late bind stat accepted")
+	}
 	nestedUnmount(false)
+	if err := admitted.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(volume, "docs")); err != nil || len(entries) != 1 || entries[0].Name() != "a" {
+		t.Fatal("late bind alias mutation escaped")
+	}
+
 	if status, _ := request("GET", "docs/a", ""); status != http.StatusOK {
 		t.Fatalf("GET after nested unmount=%d", status)
 	}
@@ -331,6 +395,18 @@ func TestGuardedRealMountLifecycle(t *testing.T) {
 	wrongUnmount := mountFixture(t, []string{"-t", "ext4", "-o", "nodev,nosuid,noexec", "--source", wrongLoop}, volume)
 	writeMarker(identity.Marker)
 	assertUnavailable()
+	// A stale/forged matching symlink to the actually mounted wrong device
+	// must not override its raw ext4 UUID.
+	if mappingDir != "" {
+		mapping := filepath.Join(mappingDir, identity.UUID)
+		if err := os.Symlink(wrongLoop, mapping); err != nil {
+			t.Fatal(err)
+		}
+		assertUnavailable()
+		if err := os.Remove(mapping); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := os.Stat(filepath.Join(volume, "fallback-created")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("wrong UUID volume changed")
 	}

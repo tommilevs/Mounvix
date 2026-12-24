@@ -30,8 +30,13 @@ func TestGuardedWebDAVAnchorsOperationsAndProtectsMarker(t *testing.T) {
 	if err := os.Symlink(volumeguard.MarkerName, filepath.Join(original, "symlink")); err != nil {
 		t.Fatal(err)
 	}
-	root, err := os.OpenRoot(original)
+	dirPin, err := os.Open(original)
 	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := volumeguard.PinDirectory(dirPin, "test-marker")
+	if err != nil {
+		dirPin.Close()
 		t.Fatal(err)
 	}
 	defer root.Close()
@@ -121,5 +126,61 @@ func TestGuardedWebDAVAnchorsOperationsAndProtectsMarker(t *testing.T) {
 	entries, err := os.ReadDir(original)
 	if err != nil || len(entries) != 0 {
 		t.Fatal("fallback mount path modified")
+	}
+}
+
+func TestGuardedDAVRejectsRecursiveMethods(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		depths []string
+		want   bool
+	}{
+		{"PROPFIND", nil, false}, {"PROPFIND", []string{"infinity"}, false},
+		{"PROPFIND", []string{"0"}, true}, {"PROPFIND", []string{"1"}, true},
+		{"PROPFIND", []string{"0", "1"}, false}, {"COPY", []string{"0"}, false},
+		{"MOVE", nil, true}, {"PUT", nil, true},
+	} {
+		r := httptest.NewRequest(tc.method, "/dav/test", nil)
+		for _, d := range tc.depths {
+			r.Header.Add("Depth", d)
+		}
+		if got := guardedDAVMethodAllowed(r); got != tc.want {
+			t.Fatalf("%s %v=%v", tc.method, tc.depths, got)
+		}
+	}
+}
+func TestGuardedDAVDirectoryLimit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, volumeguard.MarkerName), []byte("marker"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rootFile, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := volumeguard.PinDirectory(rootFile, "marker")
+	if err != nil {
+		rootFile.Close()
+		t.Fatal(err)
+	}
+	defer root.Close()
+	fs, err := newGuardedWebDAVFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := fs.OpenFile(context.Background(), "/", os.O_RDONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err = f.Readdir(maxGuardedDirEntries + 1); err != errGuardedDirLimit {
+		t.Fatalf("unbounded positive request accepted: %v", err)
+	}
+	// Simulate a listing already having consumed the exact maximum (the
+	// real batch scan reads at most 64 names; marker alone triggers overflow).
+	gf := f.(*guardedWebDAVFile)
+	gf.scanned = maxGuardedDirEntries
+	if _, err = f.Readdir(0); err != errGuardedDirLimit {
+		t.Fatalf("unbounded listing accepted: %v", err)
 	}
 }

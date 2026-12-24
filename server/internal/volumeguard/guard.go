@@ -1,6 +1,6 @@
 // Package volumeguard provides an opt-in, read-only identity check for local
-// ext4 volumes. A successful Open pins the verified directory; callers must
-// operate through the returned os.Root rather than reopen the path.
+// ext4 volumes. Open returns a pinned volume whose operations use verified
+// directory descriptors rather than reopen an ambient pathname.
 package volumeguard
 
 import (
@@ -37,9 +37,42 @@ func (id Identity) Validate() error {
 
 // Open never creates a directory, marker or mount. On systems without the
 // required trustworthy UUID mapping or verified ext4 superblock, it fails closed.
-func Open(id Identity) (*os.Root, error) {
+func Open(id Identity) (*PinnedRoot, error) {
 	if !id.valid() {
 		return nil, ErrUnavailable
 	}
 	return openVolume(id)
+}
+
+// PinnedRoot owns the verified directory and marker descriptors. It is
+// request-scoped: callers must close it after all returned files are closed.
+// No operation uses the ambient mount path.
+type PinnedRoot struct {
+	dir, marker      *os.File
+	base, markerInfo os.FileInfo
+	mountID          uint64
+	markerValue      string
+}
+
+func (p *PinnedRoot) Close() error {
+	if p == nil {
+		return nil
+	}
+	var errs []error
+	if p.marker != nil {
+		errs = append(errs, p.marker.Close())
+		p.marker = nil
+	}
+	if p.dir != nil {
+		errs = append(errs, p.dir.Close())
+		p.dir = nil
+	}
+	return errors.Join(errs...)
+}
+
+// SharesFilesystem reports whether application state resides on the guarded
+// filesystem, including through a bind mount alias. A matching device is
+// conservatively rejected even when the path is lexically distinct.
+func (p *PinnedRoot) SharesFilesystem(info os.FileInfo) bool {
+	return p != nil && SameFilesystem(p.base, info)
 }

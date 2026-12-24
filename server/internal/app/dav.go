@@ -49,10 +49,16 @@ func (a *App) handleDAV(w http.ResponseWriter, r *http.Request) {
 		}
 		defer pinned.Close()
 		guarded, err := newGuardedWebDAVFS(pinned)
-		if err != nil {
+		if err != nil || !guardedStateIsolated(a.configSnapshot(), a.cfgPath, pinned) {
 			w.Header().Set("Retry-After", "30")
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "storage volume unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		// A same-origin authorized client still must not start unbounded
+		// recursive operations on a guarded router volume.
+		if !guardedDAVMethodAllowed(r) {
+			http.Error(w, "guarded recursive operation unavailable", http.StatusForbidden)
 			return
 		}
 		files = guarded
@@ -196,4 +202,17 @@ func (w *davStatusWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.ResponseWriter.Write(data)
+}
+
+func guardedDAVMethodAllowed(r *http.Request) bool {
+	switch r.Method {
+	case "COPY":
+		// Until a pinned, bounded copy implementation is available, even a
+		// prechecked file could be replaced by a directory during WebDAV COPY.
+		return false
+	case "PROPFIND":
+		depth := r.Header.Values("Depth")
+		return len(depth) == 1 && (depth[0] == "0" || depth[0] == "1")
+	}
+	return true
 }
