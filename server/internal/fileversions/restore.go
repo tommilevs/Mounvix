@@ -28,6 +28,8 @@ type RestoreRequest struct {
 	Confirmed                 Receipt
 }
 type RestoreResult struct {
+	Metadata FileMetadata `json:",omitzero"`
+
 	ID, Owner, VersionID, Target, SHA256 string
 	Size                                 int64
 }
@@ -39,6 +41,11 @@ type RestoreOptions struct {
 	// + WRITE(target) ACL; hold both scopes through intent, rename and receipt.
 	// It must not invoke Provider/Index recursively or release while executing.
 	ConfirmGrant func(context.Context, RestoreRequest) (Receipt, func(), error)
+	// Pure current target metadata policy while the stable exact grant is held.
+	// Must NOT recursively acquire ACL/config locks. Known metadata is denied
+	// unless explicitly permitted; unknown legacy remains private 0400.
+	PermitMetadata func(context.Context, RestoreRequest, FileMetadata) error
+
 	MaxReceipts  int
 	ReserveBytes uint64
 	WorkTimeout  time.Duration
@@ -175,7 +182,7 @@ func (r *restoreExecutor) readReceipt(name string) (restoreReceipt, error) {
 		return v, ErrCorrupt
 	}
 	canonical, e := json.Marshal(v)
-	if e != nil || !bytes.Equal(raw, canonical) || v.Version != 1 || v.SourceHash != identityHash(r.targetID) || v.StorageHash != identityHash(r.storageID) || !validHex(v.RequestHash, 32) || name != v.Result.ID || name != hashText("restore\x00" + identityHash(r.targetID) + "\x00" + v.RequestHash)[:32] || !validReceipt(v.Confirmed) || v.Result.Owner != v.Confirmed.Owner || v.Result.VersionID != v.Confirmed.ID || !safePath(v.Result.Target) || v.Result.SHA256 != v.Confirmed.SHA256 || v.Result.Size != v.Confirmed.Size || v.TargetStamp.Size != v.Result.Size || v.TargetStamp.Inode == 0 || v.TargetStamp.Mode != 0400 || v.TargetStamp.Links != 1 {
+	if e != nil || !bytes.Equal(raw, canonical) || v.Version != 1 || v.SourceHash != identityHash(r.targetID) || v.StorageHash != identityHash(r.storageID) || !validHex(v.RequestHash, 32) || name != v.Result.ID || name != hashText("restore\x00" + identityHash(r.targetID) + "\x00" + v.RequestHash)[:32] || !validReceipt(v.Confirmed) || v.Result.Owner != v.Confirmed.Owner || v.Result.VersionID != v.Confirmed.ID || !safePath(v.Result.Target) || v.Result.SHA256 != v.Confirmed.SHA256 || v.Result.Size != v.Confirmed.Size || v.TargetStamp.Size != v.Result.Size || v.TargetStamp.Inode == 0 || v.Result.Metadata != v.Confirmed.Metadata || !v.Result.Metadata.matches(v.TargetStamp) || !v.Result.Metadata.Known && v.TargetStamp.Mode != 0400 || v.Result.Metadata.Known && v.TargetStamp.Mode&0400 == 0 || v.TargetStamp.Links != 1 {
 		return v, ErrCorrupt
 	}
 	return v, nil
@@ -258,8 +265,14 @@ func (r *restoreExecutor) Restore(ctx context.Context, q RestoreRequest) (out Re
 		r.uncertain = true
 		return out, ErrProviderCleanupUncertain
 	}
-	if e != nil || snap.Owner != confirmed.Owner || snap.Path != confirmed.Path || snap.SHA256 != confirmed.SHA256 || snap.Size != confirmed.Size {
+	if e != nil || snap.Owner != confirmed.Owner || snap.Path != confirmed.Path || snap.SHA256 != confirmed.SHA256 || snap.Size != confirmed.Size || confirmed.Metadata.Known && snap.Metadata != confirmed.Metadata {
 		return out, ErrCorrupt
+	}
+	// An older index receipt remains explicitly unknown even if the storage
+	// has metadata. No opportunistic upgrade or client-supplied mode/time.
+	metadata := confirmed.Metadata
+	if metadata.Known && (metadata.Mode&0400 == 0 || r.opts.PermitMetadata == nil || r.opts.PermitMetadata(c, q, metadata) != nil) {
+		return out, ErrForbidden
 	}
 	if r.stage == nil {
 		r.stage, e = volumeguard.OpenVersionObjects(r.target, r.verify)
@@ -408,7 +421,23 @@ func (r *restoreExecutor) Restore(ctx context.Context, q RestoreRequest) (out Re
 	if e = checkSource(); e != nil {
 		return out, e
 	}
-	v := restoreReceipt{Version: 1, SourceHash: identityHash(r.targetID), StorageHash: identityHash(r.storageID), RequestHash: key, Confirmed: confirmed, Result: RestoreResult{id, q.Owner, confirmed.ID, q.Target, digest, snap.Size}, TargetStamp: ds}
+	// Set safe mode and exact mtime on the private, already-digest-verified
+	// descriptor only. Recheck exact metadata before writing durable intent.
+	if metadata.Known {
+		if e = applyVersionMetadata(dst, metadata); e != nil {
+			return out, e
+		}
+		after, e := dst.Stat()
+		if e != nil {
+			return out, e
+		}
+		applied, e := fileStamp(after)
+		if e != nil || !os.SameFile(di, after) || applied.Inode != ds.Inode || applied.Links != 1 || applied.Size != ds.Size || applied.UID != ds.UID || applied.GID != ds.GID || !metadata.matches(applied) || after.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+			return out, ErrCorrupt
+		}
+		ds = applied
+	}
+	v := restoreReceipt{Version: 1, SourceHash: identityHash(r.targetID), StorageHash: identityHash(r.storageID), RequestHash: key, Confirmed: confirmed, Result: RestoreResult{Metadata: metadata, ID: id, Owner: q.Owner, VersionID: confirmed.ID, Target: q.Target, SHA256: digest, Size: snap.Size}, TargetStamp: ds}
 	raw, e := json.Marshal(v)
 	if e != nil || len(raw) > maxObjectReceipt {
 		return out, ErrCorrupt
@@ -440,7 +469,7 @@ func (r *restoreExecutor) Restore(ctx context.Context, q RestoreRequest) (out Re
 	if e = checkSource(); e != nil {
 		return out, e
 	}
-	if e = r.stage.PublishRestore(id, q.Target, dst); e != nil {
+	if e = r.stage.PublishRestore(id, q.Target, dst, os.FileMode(ds.Mode), ds.MtimeNS); e != nil {
 		if errors.Is(e, os.ErrExist) {
 			return out, ErrCollision
 		}

@@ -60,11 +60,15 @@ const (
 )
 
 type Access struct {
+	Metadata FileMetadata
+
 	Operation                                        Operation
 	Owner, Path, VersionID, ObjectID, SHA256, Target string
 	Size                                             int64
 }
 type Receipt struct {
+	Metadata FileMetadata `json:",omitzero"`
+
 	ID, Owner, Path, ObjectID, SHA256 string
 	Size                              int64
 	CreatedAt                         time.Time
@@ -87,6 +91,8 @@ type ObjectRequest struct {
 // and immutability against external writers. This index does not establish
 // those facts from a client assertion or create any object itself.
 type ObjectProof struct {
+	Metadata FileMetadata
+
 	ObjectRequest
 	IndependentCopy, Immutable bool
 	Links                      uint64
@@ -183,10 +189,10 @@ func identityHash(id volumeguard.Identity) string {
 	return hashText(id.MountPoint + "\x00" + id.UUID + "\x00" + id.Marker)
 }
 func (r Receipt) access(op Operation, target string) Access {
-	return Access{Operation: op, Owner: r.Owner, Path: r.Path, VersionID: r.ID, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size, Target: target}
+	return Access{Metadata: r.Metadata, Operation: op, Owner: r.Owner, Path: r.Path, VersionID: r.ID, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size, Target: target}
 }
 func validReceipt(r Receipt) bool {
-	return validHex(r.ID, 16) && textOK(r.Owner, 128) && safePath(r.Path) && opaque(r.ObjectID, 64) && validHex(r.SHA256, 32) && r.Size >= 0 && !r.CreatedAt.IsZero()
+	return validHex(r.ID, 16) && textOK(r.Owner, 128) && safePath(r.Path) && opaque(r.ObjectID, 64) && validHex(r.SHA256, 32) && r.Size >= 0 && !r.CreatedAt.IsZero() && r.Metadata.valid()
 }
 func validOptions(o Options) bool {
 	return validLimits(o.Limits) && o.Isolated != nil && o.Authorize != nil && o.RecordGrant != nil && o.VerifyObject != nil && o.ProofTimeout > 0 && o.ProofTimeout <= 10*time.Second
@@ -435,20 +441,24 @@ func (i *Index) save(ds diskState) error {
 	return nil
 }
 func (i *Index) verifyObject(ctx context.Context, r Receipt) error {
+	_, e := i.objectMetadata(ctx, r)
+	return e
+}
+func (i *Index) objectMetadata(ctx context.Context, r Receipt) (FileMetadata, error) {
 	if i.verify() != nil {
-		return ErrUnavailable
+		return FileMetadata{}, ErrUnavailable
 	}
 	q := ObjectRequest{Identity: i.identity, Owner: r.Owner, Path: r.Path, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size}
 	c, cancel := context.WithTimeout(ctx, i.opts.ProofTimeout)
 	defer cancel()
 	proof, e := i.opts.VerifyObject(c, q)
-	if e != nil || c.Err() != nil || proof.ObjectRequest != q || !proof.Immutable || !proof.IndependentCopy || proof.Links != 1 {
-		return ErrUnavailable
+	if e != nil || c.Err() != nil || proof.ObjectRequest != q || !proof.Immutable || !proof.IndependentCopy || proof.Links != 1 || !proof.Metadata.valid() || r.Metadata.Known && r.Metadata != proof.Metadata {
+		return FileMetadata{}, ErrUnavailable
 	}
 	if i.verify() != nil {
-		return ErrUnavailable
+		return FileMetadata{}, ErrUnavailable
 	}
-	return nil
+	return proof.Metadata, nil
 }
 
 // Record registers only a proved immutable version receipt. Unique object IDs
@@ -517,7 +527,8 @@ func (i *Index) Record(ctx context.Context, r Request) (Receipt, error) {
 			return Receipt{}, ErrConflict
 		}
 	}
-	if e = i.verifyObject(ctx, v); e != nil {
+	v.Metadata, e = i.objectMetadata(ctx, v)
+	if e != nil {
 		return Receipt{}, e
 	}
 	if e = i.guard(ctx, v.access(OpRecord, "")); e != nil {

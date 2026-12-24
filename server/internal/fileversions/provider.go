@@ -32,6 +32,8 @@ const (
 )
 
 type CopyAccess struct {
+	Metadata FileMetadata
+
 	Operation                     CopyOperation
 	Owner, Path, ObjectID, SHA256 string
 	Size                          int64
@@ -64,6 +66,8 @@ type ProviderOptions struct {
 }
 type SnapshotRequest struct{ Owner, Path, RequestKey, ExpectedSHA256 string }
 type SnapshotResult struct {
+	Metadata FileMetadata
+
 	Owner, Path, ObjectID, SHA256 string
 	Size                          int64
 	CreatedAt                     time.Time
@@ -85,6 +89,8 @@ type objectStamp struct {
 	Size, MtimeNS, CtimeNS int64
 }
 type snapshotReceipt struct {
+	Metadata FileMetadata `json:",omitzero"`
+
 	Version                                       int
 	SourceHash, StorageHash, RequestHash          string
 	Owner, Path, ObjectID, SHA256, ExpectedSHA256 string
@@ -94,10 +100,10 @@ type snapshotReceipt struct {
 }
 
 func (r snapshotReceipt) result() SnapshotResult {
-	return SnapshotResult{Owner: r.Owner, Path: r.Path, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size, CreatedAt: r.CreatedAt, keyHash: r.RequestHash}
+	return SnapshotResult{Metadata: r.Metadata, Owner: r.Owner, Path: r.Path, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size, CreatedAt: r.CreatedAt, keyHash: r.RequestHash}
 }
 func (r snapshotReceipt) access(op CopyOperation) CopyAccess {
-	return CopyAccess{Operation: op, Owner: r.Owner, Path: r.Path, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size}
+	return CopyAccess{Metadata: r.Metadata, Operation: op, Owner: r.Owner, Path: r.Path, ObjectID: r.ObjectID, SHA256: r.SHA256, Size: r.Size}
 }
 
 type Provider struct {
@@ -314,7 +320,7 @@ func (p *Provider) readReceipt(name string) (snapshotReceipt, error) {
 	}
 	if r.Version != 1 || r.SourceHash != identityHash(p.sourceID) || r.StorageHash != identityHash(p.storageID) || !validHex(r.RequestHash, 32) || objectID(p.sourceID, r.RequestHash) != r.ObjectID ||
 		name != r.ObjectID || !textOK(r.Owner, 128) || !safePath(r.Path) || !validHex(r.SHA256, 32) || (r.ExpectedSHA256 != "" && r.ExpectedSHA256 != r.SHA256) || r.Size < 0 || r.Size > maxVersionCopy || r.CreatedAt.IsZero() ||
-		r.Source.Size != r.Size || r.Blob.Size != r.Size || r.Source.Links != 1 || r.Blob.Links != 1 || r.Source.Inode == 0 || r.Blob.Inode == 0 || r.Blob.Mode != 0400 {
+		!r.Metadata.matches(r.Source) || r.Source.Size != r.Size || r.Blob.Size != r.Size || r.Source.Links != 1 || r.Blob.Links != 1 || r.Source.Inode == 0 || r.Blob.Inode == 0 || r.Blob.Mode != 0400 {
 		return r, ErrCorrupt
 	}
 	return r, nil
@@ -524,6 +530,10 @@ func (p *Provider) Snapshot(ctx context.Context, q SnapshotRequest) (out Snapsho
 		return out, e
 	}
 	a.Size = stamp.Size
+	a.Metadata, e = captureMetadata(info, stamp)
+	if e != nil {
+		return out, e
+	}
 	release, e := p.grant(c, a)
 	if e != nil {
 		return out, e
@@ -596,7 +606,7 @@ func (p *Provider) Snapshot(ctx context.Context, q SnapshotRequest) (out Snapsho
 	if e = sourceUnchanged(p, q.Path, src, stamp); e != nil {
 		return out, e
 	}
-	r := snapshotReceipt{Version: 1, SourceHash: identityHash(p.sourceID), StorageHash: identityHash(p.storageID), RequestHash: key, Owner: q.Owner, Path: q.Path, ObjectID: id, SHA256: digest, ExpectedSHA256: q.ExpectedSHA256, Size: stamp.Size, CreatedAt: p.opts.Now().UTC(), Source: stamp, Blob: bs}
+	r := snapshotReceipt{Metadata: a.Metadata, Version: 1, SourceHash: identityHash(p.sourceID), StorageHash: identityHash(p.storageID), RequestHash: key, Owner: q.Owner, Path: q.Path, ObjectID: id, SHA256: digest, ExpectedSHA256: q.ExpectedSHA256, Size: stamp.Size, CreatedAt: p.opts.Now().UTC(), Source: stamp, Blob: bs}
 	raw, e := json.Marshal(r)
 	if e != nil || len(raw) > maxObjectReceipt {
 		return out, ErrCorrupt
@@ -673,6 +683,7 @@ func (p *Provider) VerifyObject(ctx context.Context, q ObjectRequest) (proof Obj
 	if r.Owner != q.Owner || r.Path != q.Path || r.SHA256 != q.SHA256 || r.Size != q.Size {
 		return proof, ErrForbidden
 	}
+	a.Metadata = r.Metadata
 	release, e := p.grant(c, a)
 	if e != nil {
 		return proof, e
@@ -683,5 +694,5 @@ func (p *Provider) VerifyObject(ctx context.Context, q ObjectRequest) (proof Obj
 	}
 	// This proof relies on the explicitly injected trusted immutable-storage
 	// authority; chmod alone is NOT claimed to be a hardware immutability seal.
-	return ObjectProof{ObjectRequest: q, IndependentCopy: true, Immutable: true, Links: 1}, nil
+	return ObjectProof{Metadata: r.Metadata, ObjectRequest: q, IndependentCopy: true, Immutable: true, Links: 1}, nil
 }

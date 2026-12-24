@@ -64,16 +64,26 @@ type restoredFixture struct {
 	q           RestoreRequest
 	confirmed   Receipt
 	allow, held bool
+	permit      bool
 }
 
 func newRestoreFixture(t *testing.T) *restoredFixture {
 	return newRestoreFixtureContent(t, "hello", 64, nil)
 }
 func newRestoreFixtureContent(t *testing.T, contents string, maxFile int64, observe func() func()) *restoredFixture {
+	return newRestoreFixtureWithOptions(t, contents, maxFile, observe, nil, nil)
+}
+func newRestoreFixtureMetadata(t *testing.T, before func(string), after func(*providerFixture, SnapshotRequest, SnapshotResult)) *restoredFixture {
+	return newRestoreFixtureWithOptions(t, "hello", 64, nil, before, after)
+}
+func newRestoreFixtureWithOptions(t *testing.T, contents string, maxFile int64, observe func() func(), before func(string), after func(*providerFixture, SnapshotRequest, SnapshotResult)) *restoredFixture {
 	t.Helper()
 	c := context.Background()
 	f := newProviderFixtureLimits(t, maxFile, maxFile*2)
 	q := fixtureSource(t, f, "folder/file.txt", contents)
+	if before != nil {
+		before(filepath.Join(f.sourceDir, q.Path))
+	}
 	done := func() {}
 	if observe != nil {
 		done = observe()
@@ -82,6 +92,9 @@ func newRestoreFixtureContent(t *testing.T, contents string, maxFile int64, obse
 	done()
 	if e != nil {
 		t.Fatal(e)
+	}
+	if after != nil {
+		after(f, q, snap)
 	}
 	stateDir := t.TempDir()
 	if e = os.Chmod(stateDir, 0700); e != nil {
@@ -119,7 +132,7 @@ func newRestoreFixtureContent(t *testing.T, contents string, maxFile int64, obse
 	s := pinProviderFixture(t, f.sourceDir, markerFixture)
 	d := pinProviderFixture(t, f.dstDir, storageFixtureMarker)
 	a := &restoreAuthorityFixture{source: f.sourceID, storage: f.dstID, allow: true}
-	x := &restoredFixture{f: f, authority: a, confirmed: v, allow: true, q: RestoreRequest{Owner: "alice", RequestKey: "restore-unique", Target: plan.Target, Confirmed: v}}
+	x := &restoredFixture{f: f, authority: a, confirmed: v, allow: true, permit: true, q: RestoreRequest{Owner: "alice", RequestKey: "restore-unique", Target: plan.Target, Confirmed: v}}
 	r, e := newRestorePinned(s, d, f.sourceID, f.dstID, func() error {
 		if s.VerifyMarker() != nil || d.VerifyMarker() != nil {
 			return ErrUnavailable
@@ -131,6 +144,11 @@ func newRestoreFixtureContent(t *testing.T, contents string, maxFile int64, obse
 		}
 		x.held = true
 		return x.confirmed, func() { x.held = false }, nil
+	}, PermitMetadata: func(_ context.Context, q RestoreRequest, m FileMetadata) error {
+		if !x.held || !x.permit || m != x.confirmed.Metadata || q.Confirmed != x.confirmed {
+			return ErrForbidden
+		}
+		return nil
 	}, MaxReceipts: 4, ReserveBytes: 4096, WorkTimeout: time.Second * 5})
 	if e != nil {
 		t.Fatal(e)

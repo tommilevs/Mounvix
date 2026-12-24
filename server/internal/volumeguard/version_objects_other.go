@@ -31,6 +31,8 @@ func (*VersionObjectRoot) Publish(string) error                        { return 
 func OpenExistingVersionObjects(*PinnedRoot, func() error) (*VersionObjectRoot, error) {
 	return nil, ErrUnavailable
 }
-func (*VersionObjectRoot) PublishRestore(string, string, *os.File) error { return ErrUnavailable }
-func (*VersionObjectRoot) CompleteRestore(string) error                  { return ErrUnavailable }
-func (*VersionObjectRoot) CheckRestoreReceipt(string) error              { return ErrUnavailable }
+func (*VersionObjectRoot) PublishRestore(string, string, *os.File, os.FileMode, int64) error {
+	return ErrUnavailable
+}
+func (*VersionObjectRoot) CompleteRestore(string) error     { return ErrUnavailable }
+func (*VersionObjectRoot) CheckRestoreReceipt(string) error { return ErrUnavailable }
