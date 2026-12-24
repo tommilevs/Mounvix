@@ -52,7 +52,7 @@ type DurableEnrollmentRegistry struct {
 // durable witness, and both authorities must use a current independent trust
 // source. No dial/listener, default route, credential generation or auto-restore.
 func NewDurableEnrollmentRegistry(ctx context.Context, root *os.Root, o DurableEnrollmentOptions) (*DurableEnrollmentRegistry, error) {
-	if ctx == nil || ctx.Err() != nil || !o.Enabled || !o.Enrollment.Enabled || o.Authority == nil || o.Witness == nil || root == nil {
+	if ctx == nil || ctx.Err() != nil || !o.Enabled || !o.Enrollment.Enabled || o.Authority == nil || o.Witness == nil || root == nil || !witnessMatchesRegistry(o.Witness, root) {
 		return nil, ErrDurableTrustUncertain
 	}
 	core, e := NewEnrollmentRegistry(o.Enrollment)

@@ -36,6 +36,22 @@ type TrustWitness interface {
 	Verify(context.Context, TrustStamp) error
 	Advance(context.Context, TrustStamp, TrustStamp) error
 }
+
+// RegistryBoundTrustWitness optionally enforces the actual pinned registry
+// root in addition to the generic externally scoped witness contract.
+// FileTrustWitness always implements this check.
+type RegistryBoundTrustWitness interface {
+	TrustWitness
+	VerifyRegistryRoot(*os.Root) error
+}
+
+func witnessMatchesRegistry(w TrustWitness, root *os.Root) bool {
+	if bound, ok := w.(RegistryBoundTrustWitness); ok {
+		return bound.VerifyRegistryRoot(root) == nil
+	}
+	return true
+}
+
 type DurableConsentReceipt struct {
 	ID, Digest string // public nonsecret receipt ID and SHA256 proof digest
 	AcceptedAt time.Time
@@ -165,7 +181,7 @@ func (s *durableTrustStore) read() (TrustStamp, []DurableTrustRecord, error) {
 	return TrustStamp{env.Payload.Generation, digest}, env.Payload.Records, nil
 }
 func (s *durableTrustStore) check(ctx context.Context) error {
-	if ctx == nil || ctx.Err() != nil {
+	if ctx == nil || ctx.Err() != nil || !witnessMatchesRegistry(s.witness, s.root) {
 		return ErrDurableTrustUncertain
 	}
 	stamp, _, e := s.read()

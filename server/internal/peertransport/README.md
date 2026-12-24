@@ -107,3 +107,47 @@ closed. Tests use disposable state directories, ephemeral certificates and a
 synthetic independent witness retained across reopen/rollback simulations;
 production durable witness and actual endpoint/key-possession proof are
 mandatory integration gates, not supplied by these fixtures.
+
+### External-anchored file witness
+
+FileTrustWitness implements the existing TrustWitness contract only when
+explicitly enabled with two separately pinned private roots, distinct observed
+kernel devices/inodes, different attested administrative/rollback domains,
+current WitnessAuthority, and an independent durable monotonic WitnessAnchor.
+ObserveWitnessBinding reports local kernel observations for external
+provisioning; it does not prove physical device identity or independent
+rollback protection. The authority must independently attest that. An
+external anchor outside BOTH rollback domains is mandatory: two local
+partitions or files on one host alone do not protect against joint rollback.
+No external service, default provider, local-only fallback or networking is
+implemented here.
+
+Explicit genesis provisioning requires an independently issued verified zero
+receipt and fresh provisioning authorization. Ordinary open never creates
+state, resets a missing file or auto-recovers a pending update. The Linux
+adapter locks the private witness directory itself, validates owner/mode and
+nofollow single-link files, and binds exact registry and witness identities.
+The durable registry checks RegistryBoundTrustWitness against its actual
+pinned root, preventing accidental cross-root use.
+
+Each exact generation+1 CAS writes and fsyncs a bounded planned pending record
+before external anchor Advance. The returned receipt binds exact stamp,
+binding digest and hash of the complete prior receipt, plus a nonsecret
+proof digest and fresh ID. The adapter verifies the current external receipt,
+writes only the exclusive owned pending handle, syncs, then atomically renames
+and syncs the directory after the authority grant succeeds. Canonical schema,
+checksum, exact root and receipt verification reject stale/corrupt/missing
+state. Any pending/uncertain write, grant, anchor or publication is fail-closed;
+no reset, deletion, automatic redrive or same-root substitution. Close holds
+the witness lock on uncertainty. Non-Linux runtime is fail-closed.
+
+Tests use disposable tmpfs and separate local filesystem roots and a synthetic
+independent in-memory anchor held across restart simulations. They verify
+exact root/domain rejection, fresh-only genesis, concurrent single-winner CAS,
+restart without hidden state writes, corruption/pending/missing state, no
+reset, uncertain external advance/grant, and joint rollback of both valid
+local registry and witness files rejected against the unchanged external
+anchor. This proves the adapter contract and local state mechanics, NOT a
+production independent authority or physical host-wide rollback protection.
+Real separately managed anchor, currently authorized storage-device/domain
+proof, enrollment and deployment remain integration gates.
