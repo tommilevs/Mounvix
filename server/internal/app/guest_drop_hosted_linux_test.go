@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,12 +22,40 @@ import (
 )
 
 func TestGuardedRealMountGuestDrop(t *testing.T) {
-	a, volume, id, unmount := newHostedRouteVolume(t)
+	requireHostedMountFixture(t)
+	t.Run("reserve-negative-32MiB", func(t *testing.T) { runHostedGuestDrop(t, 32<<20, false) })
+	t.Run("sufficient-space-128MiB", func(t *testing.T) { runHostedGuestDrop(t, 128<<20, true) })
+}
+
+func runHostedGuestDrop(t *testing.T, imageBytes int64, expectUpload bool) {
+	t.Helper()
+	a, volume, id, unmount := newHostedRouteVolumeSized(t, imageBytes)
 	a.cfg.PublicScheme = "https"
 	a.cfg.PublicBasePath = "/mounvix"
 	a.store.SetACL("other", map[string]string{"share": "r"})
 	if e := os.Mkdir(filepath.Join(volume, "drop"), 0700); e != nil {
 		t.Fatal(e)
+	}
+	// Use the actual destination directory FD, same Bavail*Bsize as Manager.
+	// The unchanged minimum production reserve is 64MiB, not 32MiB.
+	dir, e := os.Open(filepath.Join(volume, "drop"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var fs syscall.Statfs_t
+	e = syscall.Fstatfs(int(dir.Fd()), &fs)
+	ce := dir.Close()
+	if e != nil || ce != nil || fs.Bsize <= 0 || uint64(fs.Bavail) > ^uint64(0)/uint64(fs.Bsize) {
+		t.Fatal("fixture capacity unknown", e, ce)
+	}
+	available := uint64(fs.Bavail) * uint64(fs.Bsize)
+	const reserve uint64 = 64 << 20
+	t.Logf("disposable guest image bytes=%d available=%d minimum reserve=%d", imageBytes, available, reserve)
+	if expectUpload && available < reserve+16 {
+		t.Fatal("positive fixture below unchanged guest reserve+maximum body")
+	}
+	if !expectUpload && available >= reserve {
+		t.Fatal("negative fixture does not exercise reserve rejection")
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	defer srv.Close()
@@ -129,6 +158,26 @@ func TestGuardedRealMountGuestDrop(t *testing.T) {
 	call("GET", base+"/guestdrop/download", "", "", "", "", auth, "", 404)
 	call("GET", upload, "", "", "", "", auth, "", 405)
 	call("POST", upload, "abc", owner, "", opt.Origin, auth, "ordinary.bin", 403)
+	if !expectUpload {
+		// Valid invite and correct no-cookie guest request must still be denied
+		// when actual destination capacity cannot maintain the minimum reserve.
+		call("POST", upload, "abc", "", "", opt.Origin, auth, "ordinary.bin", 403)
+		items, e := os.ReadDir(filepath.Join(volume, "drop"))
+		if e != nil || len(items) != 0 {
+			t.Fatal("reserve denial published a file", e)
+		}
+		call("POST", revoke, "{\"id\":\""+inviteID+"\"}", owner, sessionCSRFToken(owner), opt.Origin, "", "", 204)
+		srv.Close()
+		if e = route.Close(); e != nil {
+			t.Fatal(e)
+		}
+		if e = lease.Release(); e != nil {
+			t.Fatal(e)
+		}
+		unmount(false)
+		t.Log("R4_HOSTED_REAL_EXT4_RESERVE_DENIED_OK unchanged 64MiB reserve")
+		return
+	}
 	call("POST", upload, "abc", "", "", opt.Origin, auth, "ordinary.bin", 201)
 	call("POST", upload, "overwrite", "", "", opt.Origin, auth, "ordinary.bin", 403)
 	a.store.SetACL("owner", map[string]string{"share": "r"})

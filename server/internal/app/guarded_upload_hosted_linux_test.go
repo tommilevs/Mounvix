@@ -31,11 +31,16 @@ import (
 // the TEST-ONLY synthetic writer fence used by the coordinator.
 func newHostedRouteVolume(t *testing.T) (*App, string, volumeguard.Identity, func(bool)) {
 	t.Helper()
+	return newHostedRouteVolumeSized(t, 32<<20)
+}
+
+func newHostedRouteVolumeSized(t *testing.T, size int64) (*App, string, volumeguard.Identity, func(bool)) {
+	t.Helper()
 	requireHostedMountFixture(t)
 	cfg, cfgPath, volume := guardedFixtureConfig(t)
 	cfg.Roots[0].VolumeGuard.UUID = mountFixtureUUID(t)
 	id := *cfg.Roots[0].VolumeGuard
-	loop := newMountFixtureLoop(t, id.UUID)
+	loop := newMountFixtureLoopSized(t, id.UUID, size)
 	// Exercise the same no-udev path as the existing hosted DAV proof.
 	if st, e := os.Stat("/dev/disk/by-uuid"); e == nil && st.IsDir() {
 		mountFixture(t, []string{"--bind", t.TempDir()}, "/dev/disk/by-uuid")

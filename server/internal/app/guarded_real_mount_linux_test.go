@@ -95,12 +95,23 @@ var fixtureLoopName = regexp.MustCompile("^/dev/loop[0-9]+$")
 // match at detachment. Never accepts arbitrary devices from env or config.
 func newMountFixtureLoop(t *testing.T, uuid string) string {
 	t.Helper()
+	return newMountFixtureLoopSized(t, uuid, 32<<20)
+}
+
+// Only the explicitly sized R4 fixture may use the larger test image.
+// No environment-supplied size or device path is accepted.
+func newMountFixtureLoopSized(t *testing.T, uuid string, size int64) string {
+	t.Helper()
+	requireHostedMountFixture(t)
+	if size != 32<<20 && size != 128<<20 {
+		t.Fatal("unexpected disposable image size")
+	}
 	image := filepath.Join(t.TempDir(), "disposable.ext4")
 	f, err := os.OpenFile(image, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Truncate(32 << 20); err != nil {
+	if err = f.Truncate(size); err != nil {
 		f.Close()
 		t.Fatal(err)
 	}
