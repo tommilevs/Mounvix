@@ -29,7 +29,7 @@ type GuardedHandler struct {
 // staging. No path-based fallback. Must be retained as a single handler per root
 // and closed only after all HTTP calls drain. No route is enabled automatically.
 func OpenGuarded(id volumeguard.Identity, o GuardedOptions) (*GuardedHandler, error) {
-	if o.Isolated == nil || o.HTTP.Owner == nil || o.HTTP.Authorize == nil || o.ReserveBytes == 0 {
+	if o.Isolated == nil || o.HTTP.Owner == nil || o.HTTP.Authorize == nil || o.HTTP.PublishGrant == nil || o.ReserveBytes == 0 {
 		return nil, ErrInvalid
 	}
 	p, e := volumeguard.Open(id)
@@ -44,7 +44,7 @@ func OpenGuarded(id volumeguard.Identity, o GuardedOptions) (*GuardedHandler, er
 	return h, nil
 }
 func openGuardedPinned(p *volumeguard.PinnedRoot, check func() error, o GuardedOptions) (*GuardedHandler, error) {
-	if p == nil || check == nil || o.Isolated == nil || o.ReserveBytes == 0 || o.HTTP.Owner == nil || o.HTTP.Authorize == nil {
+	if p == nil || check == nil || o.Isolated == nil || o.ReserveBytes == 0 || o.HTTP.Owner == nil || o.HTTP.Authorize == nil || o.HTTP.PublishGrant == nil {
 		return nil, ErrInvalid
 	}
 	gate := func() error {
@@ -87,6 +87,13 @@ func openGuardedPinned(p *volumeguard.PinnedRoot, check func() error, o GuardedO
 			return e
 		}
 		return acl(r, a)
+	}
+	grant := opts.PublishGrant
+	opts.PublishGrant = func(r *http.Request, a Access) (func(), error) {
+		if e := gate(); e != nil {
+			return nil, e
+		}
+		return grant(r, a)
 	}
 	h, e := NewHTTPHandler(s, opts)
 	if e != nil {

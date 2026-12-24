@@ -3,6 +3,10 @@
 package resumable
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"github.com/tommilevs/Mounvix/server/internal/volumeguard"
 	"net/http"
@@ -48,6 +52,11 @@ func guardedFixture(t *testing.T) (string, *volumeguard.PinnedRoot, GuardedOptio
 			return ErrForbidden
 		}
 		return nil
+	}, PublishGrant: func(_ *http.Request, a Access) (func(), error) {
+		if !allowed.Load() || a.Name == "denied" {
+			return nil, ErrForbidden
+		}
+		return func() {}, nil
 	}}}
 	return d, p, o, allowed, isolated
 }
@@ -203,5 +212,128 @@ func TestGuardedPublishedOnlyExactHashedDescriptor(t *testing.T) {
 	}
 	if _, e = os.Stat(filepath.Join(d, "final.bin")); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("destination modified")
+	}
+}
+
+func TestGuardedLatePublishGrantAndIntentRecovery(t *testing.T) {
+	d, p, o, _, _ := guardedFixture(t)
+	grant := &atomic.Bool{}
+	o.HTTP.PublishGrant = func(_ *http.Request, a Access) (func(), error) {
+		if a.Operation != OpPublish || a.Offset != a.Length || !grant.Load() {
+			return nil, ErrForbidden
+		}
+		return func() {}, nil
+	}
+	h, e := openGuardedPinned(p, p.VerifyMarker, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer h.Close()
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	loc := createHTTP(t, srv, "alice", "late.bin", "4").h.Get("Location")
+	expect(t, patchHTTP(t, srv, loc, "alice", "0", "data", nil), 403)
+	if _, e = os.Stat(filepath.Join(d, "late.bin")); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("late grant denial published")
+	}
+	id := strings.TrimPrefix(loc, "/files/")
+	raw, e := os.ReadFile(filepath.Join(d, meta(id)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var st State
+	if e = json.Unmarshal(raw, &st); e != nil || st.Offset != 4 || st.PublishIntentSHA256 != "" {
+		t.Fatal("denied grant persisted publish intent", e)
+	}
+	grant.Store(true)
+	expect(t, patchHTTP(t, srv, loc, "alice", "4", "", nil), 204)
+	raw, e = os.ReadFile(filepath.Join(d, meta(id)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = json.Unmarshal(raw, &st); e != nil || !st.Published || st.PublishIntentSHA256 != st.SHA256 || st.SHA256 == "" {
+		t.Fatal("missing durable grant intent receipt", e)
+	}
+	b, e := os.ReadFile(filepath.Join(d, "late.bin"))
+	if e != nil || string(b) != "data" {
+		t.Fatal("retry readback failed", e)
+	}
+}
+func TestGuardedHardlinkProvenanceAndExplicitIntent(t *testing.T) {
+	d, p, o, _, _ := guardedFixture(t)
+	u, e := volumeguard.OpenUploadRoot(p, p.VerifyMarker)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer u.Close()
+	s, e := openFS(u, o.Limits, nil, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	a, e := s.Create("alice", "untrusted.bin", 4, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	a, e = s.Append("alice", a.ID, 0, 4, strings.NewReader("evil"), nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Link(filepath.Join(d, data(a.ID)), filepath.Join(d, a.Name)); e != nil {
+		t.Fatal(e)
+	}
+	allow := func(State) (func(), error) { return func() {}, nil }
+	if _, e = s.finish(context.Background(), "alice", a.ID, allow); e == nil {
+		t.Fatal("untrusted prior link accepted as recovery")
+	}
+	raw, e := os.ReadFile(filepath.Join(d, meta(a.ID)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var st State
+	if e = json.Unmarshal(raw, &st); e != nil || st.Published || st.PublishIntentSHA256 != "" {
+		t.Fatal("unexpected durable receipt")
+	}
+	if e = os.Remove(filepath.Join(d, a.Name)); e != nil {
+		t.Fatal(e)
+	}
+	// Actual interrupted publication: persist completed digest, make exact link,
+	// then retry under another current grant to finalize the durable receipt.
+	if _, e = s.Finish(context.Background(), "alice", a.ID); !errors.Is(e, ErrForbidden) {
+		t.Fatal("guarded finish without grant accepted", e)
+	}
+	b, e := s.Create("alice", "trusted.bin", 4, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e = s.Append("alice", b.ID, 0, 4, strings.NewReader("good"), nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	sum := sha256.Sum256([]byte("good"))
+	b.PublishIntentSHA256 = hex.EncodeToString(sum[:])
+	if e = s.save(b); e != nil {
+		t.Fatal(e)
+	}
+	f, e := u.Open(data(b.ID))
+	if e != nil {
+		t.Fatal(e)
+	}
+	e = u.LinkVerified(data(b.ID), b.Name, f)
+	f.Close()
+	if e != nil {
+		t.Fatal(e)
+	}
+	b, e = s.finish(context.Background(), "alice", b.ID, allow)
+	if e != nil || !b.Published || b.SHA256 != b.PublishIntentSHA256 {
+		t.Fatal("valid intent recovery failed", e)
+	}
+	if _, e = os.Stat(filepath.Join(d, data(b.ID))); !errors.Is(e, os.ErrNotExist) {
+		t.Fatal("private alias not cleaned")
+	}
+	if e = os.Link(filepath.Join(d, meta(a.ID)), filepath.Join(d, "meta-alias")); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.peek("alice", a.ID); e == nil {
+		t.Fatal("hardlinked metadata accepted")
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -62,6 +63,10 @@ type HTTPOptions struct {
 	PublishTimeout time.Duration
 	Owner          func(*http.Request) (string, error)
 	Authorize      func(*http.Request, Access) error
+	// PublishGrant must establish the current exact principal/ACL after content
+	// hashing and return a nonnil release function. Guarded stores require it;
+	// it is held across publication/receipt and must not consult stale snapshots.
+	PublishGrant func(*http.Request, Access) (func(), error)
 }
 
 // HTTPHandler is an opt-in protocol adapter, not production router wiring.
@@ -81,6 +86,13 @@ type HTTPHandler struct {
 }
 
 func NewHTTPHandler(store *Store, opts HTTPOptions) (*HTTPHandler, error) {
+	if store != nil {
+		if _, ok := store.root.(interface {
+			LinkVerified(string, string, *os.File) error
+		}); ok && opts.PublishGrant == nil {
+			return nil, ErrInvalid
+		}
+	}
 	b := opts.BasePath
 	if store == nil || opts.Owner == nil || opts.Authorize == nil || len(b) < 2 || len(b) > 256 ||
 		!strings.HasPrefix(b, "/") || strings.HasSuffix(b, "/") || path.Clean(b) != b ||
@@ -340,7 +352,17 @@ func (h *HTTPHandler) finish(w http.ResponseWriter, r *http.Request, st State) (
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), h.opts.PublishTimeout)
 	defer cancel()
-	st, e := h.store.Finish(ctx, st.Owner, st.ID)
+	st, e := h.store.finish(ctx, st.Owner, st.ID, func(current State) (func(), error) {
+		a := access(current, OpPublish, 0)
+		if h.opts.PublishGrant != nil {
+			return h.opts.PublishGrant(r, a)
+		}
+		// Legacy standalone fixture only; no stable guarded grant is inferred.
+		if err := h.opts.Authorize(r, a); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
+	})
 	if e != nil {
 		writeStoreError(w, r, e)
 		return State{}, false

@@ -211,3 +211,57 @@ func TestUploadAppPolicyRealSessionACLOriginAndEffectiveMethod(t *testing.T) {
 	a.store.ToggleUser("alice")
 	call("HEAD", loc, alice, "", nil, 401)
 }
+
+func TestUploadPublishGrantHoldsCurrentAccountAndConfig(t *testing.T) {
+	cfg, p, _ := guardedFixtureConfig(t)
+	seedTestAdmin(t, cfg.DataDir)
+	a, e := New(cfg, p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer a.Close()
+	if e = a.store.AddUser("writer", "fixture-writer-pass", "user"); e != nil {
+		t.Fatal(e)
+	}
+	a.store.SetACL("writer", map[string]string{"share": "rw"})
+	tok := a.store.CreateBrowserSession("writer")
+	policy, e := a.uploadPolicy("share")
+	if e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequest("PATCH", "http://example.test"+policy.base+"/fixture", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
+	req.Header.Set("X-CSRF-Token", sessionCSRFToken(tok))
+	ac := resumable.Access{Operation: resumable.OpPublish, Owner: "writer", Name: "fixture.bin", Offset: 4, Length: 4}
+	opts := policy.options(time.Second, time.Second)
+	rel, e := opts.PublishGrant(req, ac)
+	if e != nil || rel == nil {
+		t.Fatal("grant rejected", e)
+	}
+	heldStore := !a.store.mu.TryLock()
+	if !heldStore {
+		a.store.mu.Unlock()
+	}
+	heldCfg := !a.cfgMu.TryLock()
+	if !heldCfg {
+		a.cfgMu.Unlock()
+	}
+	if !heldStore || !heldCfg {
+		rel()
+		t.Fatal("grant does not hold current ACL/config")
+	}
+	done := make(chan struct{})
+	go func() { a.store.SetACL("writer", map[string]string{"share": "r"}); close(done) }()
+	rel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("grant release blocked revocation")
+	}
+	if r, e := opts.PublishGrant(req, ac); r != nil || !errors.Is(e, resumable.ErrForbidden) {
+		if r != nil {
+			r()
+		}
+		t.Fatal("revocation not observed", e)
+	}
+}

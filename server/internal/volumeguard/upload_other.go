@@ -19,3 +19,5 @@ func (*UploadRoot) Remove(string) error                                 { return
 func (*UploadRoot) Rename(string, string) error                         { return ErrUnavailable }
 func (*UploadRoot) Link(string, string) error                           { return ErrUnavailable }
 func (*UploadRoot) LinkVerified(string, string, *os.File) error         { return ErrUnavailable }
+
+func (*UploadRoot) ValidateDataLink(string, string, string, bool, bool) error { return ErrUnavailable }

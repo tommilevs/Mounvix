@@ -50,16 +50,17 @@ type Limits struct {
 }
 
 type State struct {
-	ID             string
-	Owner          string
-	Name           string
-	Length         int64
-	Offset         int64
-	Expires        time.Time
-	ExpectedSHA256 string
-	Metadata       string `json:",omitempty"`
-	Published      bool
-	SHA256         string
+	ID                  string
+	Owner               string
+	Name                string
+	Length              int64
+	Offset              int64
+	Expires             time.Time
+	ExpectedSHA256      string
+	Metadata            string `json:",omitempty"`
+	Published           bool
+	PublishIntentSHA256 string `json:",omitempty"`
+	SHA256              string
 }
 
 type Checksum struct {
@@ -214,6 +215,7 @@ func (s *Store) readState(id string, repair bool) (State, error) {
 		!validOwner(st.Owner) || !validName(st.Name) || !validDigest(st.ExpectedSHA256) || !validMetadataHeader(st.Metadata) ||
 		st.Length < 0 || st.Length > s.limits.MaxFileBytes || st.Offset < 0 || st.Offset > st.Length ||
 		st.Expires.IsZero() || (!st.Published && st.SHA256 != "") ||
+		(st.PublishIntentSHA256 != "" && (st.Offset != st.Length || !validDigest(st.PublishIntentSHA256) || (st.ExpectedSHA256 != "" && st.ExpectedSHA256 != st.PublishIntentSHA256) || (st.Published && st.SHA256 != st.PublishIntentSHA256))) ||
 		(st.Published && (st.Offset != st.Length || st.SHA256 == "" || !validDigest(st.SHA256))) {
 		return State{}, ErrCorrupt
 	}
@@ -231,6 +233,15 @@ func (s *Store) readState(id string, repair bool) (State, error) {
 		return State{}, e
 	}
 	info, e := s.regular(data(id))
+	if e == nil {
+		if g, ok := s.root.(interface {
+			ValidateDataLink(string, string, string, bool, bool) error
+		}); ok {
+			if ge := g.ValidateDataLink(data(id), st.Name, st.PublishIntentSHA256, st.Offset == st.Length, st.Published); ge != nil {
+				return State{}, ErrCorrupt
+			}
+		}
+	}
 	if st.Published {
 		if e == nil && repair {
 			if e = s.root.Remove(data(id)); e != nil {
@@ -268,6 +279,11 @@ func (s *Store) readState(id string, repair bool) (State, error) {
 }
 
 func (s *Store) save(st State) error {
+	if s.reserve != nil {
+		if e := s.reserve(0); e != nil {
+			return e
+		}
+	}
 	b, e := json.Marshal(st)
 	if e != nil || len(b) > maxMetadata {
 		return ErrInvalid
@@ -378,8 +394,8 @@ func (s *Store) lock() error {
 	}
 	return nil
 }
-func (s *Store) authorized(owner, id string) (State, error) {
-	st, e := s.load(id)
+func (s *Store) ownedRead(owner, id string) (State, error) {
+	st, e := s.readState(id, false)
 	if e != nil {
 		return State{}, e
 	}
@@ -390,6 +406,20 @@ func (s *Store) authorized(owner, id string) (State, error) {
 		return State{}, ErrExpired
 	}
 	return st, nil
+}
+func (s *Store) authorized(owner, id string) (State, error) {
+	st, e := s.ownedRead(owner, id)
+	if e != nil {
+		return State{}, e
+	}
+	after, e := s.load(id)
+	if e != nil {
+		return State{}, e
+	}
+	if st != after {
+		return State{}, ErrCorrupt
+	}
+	return after, nil
 }
 
 // Create reserves length (including empty files) until completion or expiry.
@@ -621,6 +651,18 @@ func (s *Store) Append(owner, id string, offset, length int64, r io.Reader, chec
 // Length bytes have been committed, and the final leaf must not be modified
 // externally while Finish is pending. A context can cancel hash verification.
 func (s *Store) Finish(ctx context.Context, owner, id string) (State, error) {
+	return s.finish(ctx, owner, id, nil)
+}
+
+// finish obtains current publication authorization only after hashing. For a
+// guarded backend, an explicit stable grant is mandatory. The caller must
+// hold it through the link, durable receipt, and staging alias reconciliation.
+func (s *Store) finish(ctx context.Context, owner, id string, acquire func(State) (func(), error)) (State, error) {
+	if _, ok := s.root.(interface {
+		LinkVerified(string, string, *os.File) error
+	}); ok && acquire == nil {
+		return State{}, ErrForbidden
+	}
 	if ctx == nil {
 		return State{}, ErrInvalid
 	}
@@ -628,7 +670,7 @@ func (s *Store) Finish(ctx context.Context, owner, id string) (State, error) {
 		return State{}, e
 	}
 	defer s.mu.Unlock()
-	st, e := s.authorized(owner, id)
+	st, e := s.ownedRead(owner, id)
 	if e != nil {
 		return State{}, e
 	}
@@ -674,6 +716,45 @@ func (s *Store) Finish(ctx context.Context, owner, id string) (State, error) {
 	}
 	if !s.now().Before(st.Expires) {
 		return State{}, ErrExpired
+	}
+	if e = ctx.Err(); e != nil {
+		return st, e
+	}
+	if st.PublishIntentSHA256 != "" && st.PublishIntentSHA256 != digest {
+		return st, ErrCorrupt
+	}
+	if acquire != nil {
+		release, err := acquire(st)
+		if err != nil {
+			return st, err
+		}
+		if release == nil {
+			return st, ErrForbidden
+		}
+		defer release()
+	}
+	if ctx.Err() != nil {
+		return st, ctx.Err()
+	}
+	if !s.now().Before(st.Expires) {
+		return State{}, ErrExpired
+	}
+	// Only an authorized mutation may discard an interrupted private metadata
+	// temp. Recheck that the committed record still matches the hashed state.
+	fresh, err := s.authorized(owner, id)
+	if err != nil {
+		return st, err
+	}
+	if fresh != st {
+		return State{}, ErrCorrupt
+	}
+	// Persist the exact completed hash BEFORE linking. An unexpected extra hard
+	// link without this durable intent is not a trusted recovery receipt.
+	if st.PublishIntentSHA256 == "" {
+		st.PublishIntentSHA256 = digest
+		if e = s.save(st); e != nil {
+			return st, e
+		}
 	}
 	if e = ctx.Err(); e != nil {
 		return st, e

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // UploadRoot is a narrow private capability. The stage directory is pinned
@@ -57,7 +58,7 @@ func OpenUploadRoot(p *PinnedRoot, verify func() error) (*UploadRoot, error) {
 		return nil, ErrUnavailable
 	}
 	st, e := p.acceptable(f)
-	if e != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !st.IsDir() || !stageEntryOK(st, ".") {
 		f.Close()
 		return nil, ErrUnavailable
 	}
@@ -81,6 +82,32 @@ func OpenUploadRoot(p *PinnedRoot, verify func() error) (*UploadRoot, error) {
 	}
 	return u, nil
 }
+func stageEntryOK(info os.FileInfo, leaf string) bool {
+	if info == nil || info.Mode().Perm()&0077 != 0 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || uint32(os.Geteuid()) != st.Uid {
+		return false
+	}
+	if info.IsDir() {
+		return true
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	return st.Nlink == 1 || (leaf == "data" && st.Nlink == 2)
+}
+func stageLinks(info os.FileInfo) uint64 {
+	if info == nil {
+		return 0
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0
+	}
+	return uint64(st.Nlink)
+}
 func (u *UploadRoot) Close() error {
 	if u == nil || u.stage == nil {
 		return nil
@@ -97,7 +124,7 @@ func (u *UploadRoot) Verify() error {
 		return ErrUnavailable
 	}
 	st, e := u.volume.acceptable(u.stage)
-	if e != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 || !os.SameFile(st, u.stageInfo) {
+	if e != nil || !st.IsDir() || !stageEntryOK(st, ".") || !os.SameFile(st, u.stageInfo) {
 		return ErrUnavailable
 	}
 	now, e := openPathAt(u.volume.dir, UploadStageName)
@@ -187,7 +214,7 @@ func (u *UploadRoot) privateParent(name string) (*os.File, string, error) {
 	if e != nil {
 		return nil, "", e
 	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if !st.IsDir() || !stageEntryOK(st, ".") {
 		d.Close()
 		return nil, "", ErrUnavailable
 	}
@@ -210,7 +237,7 @@ func (u *UploadRoot) Lstat(name string) (os.FileInfo, error) {
 		return nil, e
 	}
 	f.Close()
-	if st.Mode().Perm()&0077 != 0 {
+	if !stageEntryOK(st, l) {
 		return nil, ErrUnavailable
 	}
 	return st, nil
@@ -238,7 +265,7 @@ func (u *UploadRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.Fil
 	}
 	if f, st, err := u.volume.inspect(p, l); err == nil {
 		f.Close()
-		if st.Mode().Perm()&0077 != 0 {
+		if !stageEntryOK(st, l) || (flags&(os.O_WRONLY|os.O_RDWR|os.O_TRUNC) != 0 && st.Mode().IsRegular() && stageLinks(st) != 1) {
 			return nil, ErrUnavailable
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -249,7 +276,7 @@ func (u *UploadRoot) OpenFile(name string, flags int, perm os.FileMode) (*os.Fil
 		return nil, e
 	}
 	st, e := u.volume.acceptable(f)
-	if e != nil || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !stageEntryOK(st, l) {
 		f.Close()
 		return nil, ErrUnavailable
 	}
@@ -288,7 +315,7 @@ func (u *UploadRoot) Remove(name string) error {
 		return e
 	}
 	defer f.Close()
-	if st.Mode().Perm()&0077 != 0 {
+	if !stageEntryOK(st, l) {
 		return ErrUnavailable
 	}
 	flags := 0
@@ -324,7 +351,7 @@ func (u *UploadRoot) Rename(oldName, newName string) error {
 		return e
 	}
 	defer f.Close()
-	if st.Mode().Perm()&0077 != 0 {
+	if !stageEntryOK(st, l) {
 		return ErrUnavailable
 	}
 	if len(a) == 2 {
@@ -333,7 +360,7 @@ func (u *UploadRoot) Rename(oldName, newName string) error {
 	g, ds, e := u.volume.inspect(q, m)
 	if e == nil {
 		g.Close()
-		if !ds.Mode().IsRegular() || ds.Mode().Perm()&0077 != 0 {
+		if !ds.Mode().IsRegular() || !stageEntryOK(ds, m) {
 			return ErrUnavailable
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
@@ -361,15 +388,63 @@ func (u *UploadRoot) LinkVerified(oldName, newName string, f *os.File) error {
 	}
 	defer pin.Close()
 	info, e := u.volume.acceptable(f)
-	if e != nil || !info.Mode().IsRegular() || !os.SameFile(st, info) || st.Mode().Perm()&0077 != 0 {
+	if e != nil || !info.Mode().IsRegular() || !os.SameFile(st, info) || !stageEntryOK(st, l) {
 		return ErrUnavailable
 	}
 	if e = u.Verify(); e != nil {
 		return e
+	}
+	if stageLinks(st) != 1 {
+		// A previously linked exact leaf can only be reconciled, never linked
+		// to a second independent name. The store separately validates intent.
+		if stageLinks(st) == 2 {
+			if dest, e := u.volume.Stat(newName); e == nil && os.SameFile(st, dest) {
+				return os.ErrExist
+			}
+		}
+		return ErrUnavailable
 	}
 	// Kernel resolves the exact already-open source descriptor. The target is a
 	// single leaf under the verified volume FD; linkat never replaces a leaf.
 	e = unix.Linkat(unix.AT_FDCWD, fmt.Sprintf("/proc/self/fd/%d", f.Fd()), int(u.volume.dir.Fd()), newName, unix.AT_SYMLINK_FOLLOW)
 	runtime.KeepAlive(f)
 	return e
+}
+
+// ValidateDataLink rejects unexpected pre-existing hardlinks. Stage metadata
+// is owner-private and single-link; data may have exactly two names only
+// after a durable full-file publication intent and only the recorded leaf.
+func (u *UploadRoot) ValidateDataLink(name, dest, intent string, full, published bool) error {
+	p, l, e := u.privateParent(name)
+	if e != nil || l != "data" || !publicLeaf(dest) {
+		if p != nil {
+			p.Close()
+		}
+		return ErrUnavailable
+	}
+	defer p.Close()
+	f, st, e := u.volume.inspect(p, l)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	if !stageEntryOK(st, l) {
+		return ErrUnavailable
+	}
+	if stageLinks(st) == 1 && !published {
+		return nil
+	}
+	if stageLinks(st) != 2 || !full || len(intent) != 64 {
+		return ErrUnavailable
+	}
+	for _, c := range intent {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return ErrUnavailable
+		}
+	}
+	now, e := u.volume.Stat(dest)
+	if e != nil || !os.SameFile(st, now) {
+		return ErrUnavailable
+	}
+	return nil
 }

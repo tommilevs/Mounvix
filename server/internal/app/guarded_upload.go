@@ -33,6 +33,7 @@ type appUploadPolicy struct {
 	identity      volumeguard.Identity
 	base, logical string
 	publicBase    string
+	publicScheme  string
 }
 
 func validUploadRootName(name string) bool {
@@ -93,15 +94,17 @@ func (a *App) uploadPolicy(name string) (*appUploadPolicy, error) {
 		return nil, resumable.ErrUnavailable
 	}
 	logical := "/api/v1/uploads/" + name
-	return &appUploadPolicy{app: a, root: name, identity: *root.VolumeGuard, base: cfg.PublicBasePath + logical, logical: logical, publicBase: cfg.PublicBasePath}, nil
+	return &appUploadPolicy{app: a, root: name, identity: *root.VolumeGuard, base: cfg.PublicBasePath + logical, logical: logical, publicBase: cfg.PublicBasePath, publicScheme: cfg.PublicScheme}, nil
 }
 
 func (p *appUploadPolicy) currentRoot() (Root, error) {
-	cfg := p.app.configSnapshot()
+	return p.currentRootFrom(p.app.configSnapshot())
+}
+func (p *appUploadPolicy) currentRootFrom(cfg Config) (Root, error) {
 	if !authStoreMatchesUploadConfig(p.app, cfg) {
 		return Root{}, resumable.ErrUnavailable
 	}
-	if cfg.PublicBasePath != p.publicBase || len(cfg.Roots) != 1 || validateVolumeGuardConfig(cfg, p.app.cfgPath) != nil {
+	if cfg.PublicBasePath != p.publicBase || cfg.PublicScheme != p.publicScheme || len(cfg.Roots) != 1 || validateVolumeGuardConfig(cfg, p.app.cfgPath) != nil {
 		return Root{}, resumable.ErrUnavailable
 	}
 	r := cfg.Roots[0]
@@ -202,8 +205,76 @@ func (p *appUploadPolicy) permit(r *http.Request, op resumable.Operation) (*User
 	}
 	return u, nil
 }
+
+// PublishGrant establishes a stable, current config + account grant AFTER the
+// expensive file hash. No lock is held during upload/body read/hashing.
+// Nonblocking acquisition bounds contention, and no caller may infer a
+// grant from the earlier HTTP ACL snapshot. The locks remain held through the
+// no-replace link and durable receipt. This is safe only in the dedicated
+// upload-only lifecycle, whose stage isolation uses a nonblocking nested
+// config read (fails closed if a config writer is queued).
+func (p *appUploadPolicy) publishGrant(r *http.Request, ac resumable.Access) (func(), error) {
+	if ac.Operation != resumable.OpPublish {
+		return nil, resumable.ErrForbidden
+	}
+	u, e := p.permit(r, ac.Operation)
+	if e != nil {
+		return nil, e
+	}
+	if u.Name != ac.Owner {
+		return nil, resumable.ErrForbidden
+	}
+	cookie, e := r.Cookie(cookieName)
+	if e != nil {
+		return nil, resumable.ErrUnauthenticated
+	}
+	a := p.app
+	if !a.cfgMu.TryRLock() {
+		return nil, resumable.ErrBusy
+	}
+	if !a.store.mu.TryLock() {
+		a.cfgMu.RUnlock()
+		return nil, resumable.ErrBusy
+	}
+	ok := false
+	release := func() { a.store.mu.Unlock(); a.cfgMu.RUnlock() }
+	defer func() {
+		if !ok {
+			release()
+		}
+	}()
+	root, e := p.currentRootFrom(a.cfg)
+	if e != nil {
+		return nil, e
+	}
+	sess, exists := a.store.sessions[cookie.Value]
+	if !exists || !time.Now().Before(sess.Exp) || sess.User != ac.Owner {
+		return nil, resumable.ErrUnauthenticated
+	}
+	var current *User
+	for _, candidate := range a.store.users {
+		if candidate.Name == sess.User {
+			current = candidate
+			break
+		}
+	}
+	if current == nil || current.Disabled {
+		return nil, resumable.ErrUnauthenticated
+	}
+	if a.userPerm(current, root.Name) != "rw" || root.ReadOnly {
+		return nil, resumable.ErrForbidden
+	}
+	if sess.Browser {
+		v := r.Header.Values("X-CSRF-Token")
+		if len(v) != 1 || !hmac.Equal([]byte(v[0]), []byte(sessionCSRFToken(cookie.Value))) {
+			return nil, resumable.ErrForbidden
+		}
+	}
+	ok = true
+	return release, nil
+}
 func (p *appUploadPolicy) options(body, publish time.Duration) resumable.HTTPOptions {
-	return resumable.HTTPOptions{BasePath: p.base, BodyTimeout: body, PublishTimeout: publish,
+	return resumable.HTTPOptions{BasePath: p.base, BodyTimeout: body, PublishTimeout: publish, PublishGrant: p.publishGrant,
 		Owner: func(r *http.Request) (string, error) {
 			u, e := p.permit(r, "")
 			if e != nil {
@@ -290,8 +361,15 @@ func (a *App) newGuardedUploadRoute(name string, limits resumable.Limits, reserv
 	}()
 	h, e := resumable.OpenGuarded(p.identity, resumable.GuardedOptions{Limits: limits, ReserveBytes: reserve, HTTP: p.options(body, publish),
 		Isolated: func(pin *volumeguard.PinnedRoot) bool {
-			_, e := p.currentRoot()
-			return e == nil && a.uploadOnlyLifecycle() && lease.VerifyExclusive(p.identity) == nil && guardedStateIsolated(a.configSnapshot(), a.cfgPath, pin)
+			// During publication a stable cfg read grant already exists.
+			// TryRLock avoids recursive-reader deadlock if any writer is queued.
+			if !a.cfgMu.TryRLock() {
+				return false
+			}
+			defer a.cfgMu.RUnlock()
+			cfg := a.cfg
+			_, e := p.currentRootFrom(cfg)
+			return e == nil && a.uploadOnlyLifecycle() && lease.VerifyExclusive(p.identity) == nil && guardedStateIsolated(cfg, a.cfgPath, pin)
 		}})
 	if e != nil {
 		return nil, e
