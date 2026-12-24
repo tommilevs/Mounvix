@@ -51,6 +51,24 @@ PROOF = g.Preflight(OWNER, VIEWS, CONTENT, True, True, True, True, True, True, 1
 CAPTURE = Capture(OWNER, LEADER, CREDS, ENDPOINT, VOLUMES, CONTENT)
 
 
+def fixture_observer(proof=PROOF):
+    # Explicit fake independent evidence, inert actual reader; never runs
+    # guest metadata or kernel operations in these launcher unit tests.
+    from guest_capture import HeldBaseline, CapturePolicy
+    from guest_controller import WatchdogWindow
+    from guest_blocked_readonly import BlockedReadSpec, LinuxBlockedReader, BlockedVolumeWitness
+    from guest_observer_binding import BlockedObserverBinding
+    from fence import HoldWitness
+    now=1_000_000_000; stop=now+50_000_000_000; hold="9"*64
+    baseline=HeldBaseline(PLAN,OWNER,hold,EXEC_PROOF,VIEWS,CONTENT,100,200)
+    reader=LinuxBlockedReader(BlockedReadSpec(PLAN,OWNER,proof,baseline,stop),clock=lambda:now)
+    policy=lambda:CapturePolicy(PLAN,OWNER,hold,now,*([True]*11))
+    watchdog=lambda:WatchdogWindow(PLAN.nonce,PLAN.digest,PLAN.dmi_uuid,OWNER,stop,now)
+    volumes=lambda:BlockedVolumeWitness(PLAN,OWNER,hold,now,VIEWS,EXEC_PROOF)
+    witness=lambda gen:HoldWitness(gen,now,now+250_000_000,gen.baseline_started_ns,True,True,True,True)
+    return BlockedObserverBinding(reader=reader,policy=policy,watchdog=watchdog,volumes=volumes,hold_witness=witness)
+
+
 class AdmissionTests(unittest.TestCase):
     def test_exact_plan_and_manifest_go_shape(self):
         self.assertTrue(g.admit(PLAN, LOCAL, PROOF, now_ns=1_000_000_000))
@@ -183,14 +201,75 @@ class AdmissionTests(unittest.TestCase):
             with patch.object(g,"_guest_strings",return_value=actual), \
                  patch.object(g.os,"open") as op,patch.object(g.os,"fork") as fork:
                 with self.assertRaises(g.Refused):
-                    g.LinuxGuest(nonce=NONCE,expected_plan_sha=PLAN.digest,proof=proof)
+                    g.LinuxGuest(nonce=NONCE,expected_plan_sha=PLAN.digest,proof=proof,observer=fixture_observer())
                 op.assert_not_called(); fork.assert_not_called()
+
+    def test_missing_actual_observer_before_identity_gate(self):
+        with patch.object(g,"_guest_strings") as read,patch.object(g.os,"open") as op:
+            with self.assertRaises(g.Refused):
+                g.LinuxGuest(nonce=NONCE,expected_plan_sha=PLAN.digest,proof=PROOF,observer=None)
+            read.assert_not_called(); op.assert_not_called()
+
+    def test_no_go_without_exact_accepted_blocked_observer(self):
+        backend=object.__new__(g.LinuxGuest)
+        backend.phase="dropped"; backend.owner=OWNER; backend.leader=LEADER
+        backend.endpoint=ENDPOINT; backend.proof=PROOF; backend.plan=PLAN
+        backend.execfd=7; backend.gate_w=8; backend.deadline=2_000_000_000
+        backend.observer=fixture_observer()
+        with patch.object(backend,"revalidate"),patch.object(g,"_verify_executable") as verify, \
+             patch.object(g,"_write_byte") as release:
+            with self.assertRaises(g.Refused): backend.exec_after_capture(CAPTURE)
+            verify.assert_called_once(); release.assert_not_called()
+        self.assertTrue(backend.poisoned)
+        self.assertEqual(backend.observer.state,"quarantined")
+
+    def test_original_observer_failure_before_listener_subreaper_or_fork(self):
+        backend=object.__new__(g.LinuxGuest)
+        backend.phase="admitted"; backend.pid=None; backend.owner=OWNER; backend.plan=PLAN; backend.proof=PROOF
+        backend.cgfd=10; backend.cert=b"cert"; backend.private_key=b"key"; backend._fds=[]; backend._sockets=[]
+        backend.observer=fixture_observer()
+        peer=SimpleNamespace(setsockopt=lambda *_:None,getsockopt=lambda *_:1)
+        child=object()
+        with patch.object(backend,"revalidate"),patch.object(backend,"_local",return_value=LOCAL), \
+             patch.object(g,"admit",return_value=True),patch.object(g,"_cgroup_read",side_effect=(b"",b"populated 0\nfrozen 0\n")), \
+             patch.object(g.os,"pipe2",side_effect=((1,2),(3,4),(5,6))),patch.object(g.os,"getpid",return_value=PARENT.pid), \
+             patch.object(g.socket,"socketpair",return_value=(peer,child)),patch.object(g.socket,"socket") as listener, \
+             patch.object(g.os,"fork") as fork,patch.object(g,"_prctl") as prctl, \
+             patch.object(backend.observer,"observe_origin",side_effect=g.Refused("no proof")),patch.object(backend,"close_owned") as close:
+            with self.assertRaises(g.Refused): backend.launch_blocked()
+            listener.assert_not_called(); prctl.assert_not_called(); fork.assert_not_called(); close.assert_called_once()
+        self.assertTrue(backend.poisoned); self.assertEqual(backend.observer.state,"quarantined")
+
+    def test_mismatched_original_pair_never_forks(self):
+        from guest_blocked_readonly import SocketOriginWitness
+        from guest_capture import LeaseEvidence
+        backend=object.__new__(g.LinuxGuest)
+        backend.phase="admitted"; backend.pid=None; backend.owner=OWNER; backend.plan=PLAN; backend.proof=PROOF
+        backend.cgfd=10; backend.cert=b"cert"; backend.private_key=b"key"; backend._fds=[]; backend._sockets=[]
+        backend.observer=fixture_observer()
+        peer=SimpleNamespace(fileno=lambda:12,setsockopt=lambda *_:None,getsockopt=lambda *_:1)
+        child=SimpleNamespace(fileno=lambda:4,getsockopt=lambda *_:0)
+        origin=SocketOriginWitness(PLAN,OWNER,backend.observer.baseline.hold_id,1_000_000_000,
+            LeaseEvidence(777,502,12,g.socket.AF_UNIX,g.socket.SOCK_SEQPACKET,PARENT.pid,0,0,True))
+        def witnessed(*args):
+            backend.observer.origin=origin
+            return origin
+        with patch.object(backend,"revalidate"),patch.object(backend,"_local",return_value=LOCAL), \
+             patch.object(g,"admit",return_value=True),patch.object(g,"_cgroup_read",side_effect=(b"",b"populated 0\nfrozen 0\n")), \
+             patch.object(g.os,"pipe2",side_effect=((1,2),(3,4),(5,6))),patch.object(g.os,"getpid",return_value=PARENT.pid), \
+             patch.object(g.os,"fstat",side_effect=lambda fd:SimpleNamespace(st_ino=502 if fd==12 else ENDPOINT.child_lease_inode)), \
+             patch.object(g.socket,"socketpair",return_value=(peer,child)),patch.object(g.socket,"socket") as listener, \
+             patch.object(g.os,"fork") as fork,patch.object(g,"_prctl") as prctl, \
+             patch.object(backend.observer,"observe_origin",side_effect=witnessed),patch.object(backend,"close_owned") as close:
+            with self.assertRaises(g.Refused): backend.launch_blocked()
+            listener.assert_not_called(); prctl.assert_not_called(); fork.assert_not_called(); close.assert_called_once()
+        self.assertTrue(backend.poisoned); self.assertEqual(backend.observer.state,"quarantined")
 
     def test_no_actual_guest_predicate_no_mutation(self):
         with patch.object(g,"_guest_strings",side_effect=g.Refused("not guest")), \
              patch.object(g.os,"open") as op, patch.object(g.os,"fork") as fork:
             with self.assertRaises(g.Refused):
-                g.LinuxGuest(nonce=NONCE,expected_plan_sha=PLAN.digest,proof=PROOF)
+                g.LinuxGuest(nonce=NONCE,expected_plan_sha=PLAN.digest,proof=PROOF,observer=fixture_observer())
             op.assert_not_called(); fork.assert_not_called()
 
 

@@ -247,6 +247,9 @@ class CaptureAdapter:
     def prepare(self):
         need(self.state=="idle")
         try:
+            from guest_observer_binding import BlockedObserverBinding
+            if type(self.read_blocked) is BlockedObserverBinding:
+                need(self.read_blocked.matches_adapter(self) and self.read_blocked.state=="idle")
             b,p=self.baseline,self.preflight
             now=self._fresh_hold()
             need((b.plan,b.owner,b.executable,b.views,b.receipts)==(self.plan,self.owner,p.executable,p.volumes,p.content)
@@ -270,6 +273,7 @@ class CaptureAdapter:
             return True
         except Exception:
             self.state="quarantined"
+            if type(self.read_blocked) is BlockedObserverBinding: self.read_blocked.hold()
             raise Refused("prelaunch independent evidence unavailable") from None
 
     def __call__(self, leader, endpoint):
@@ -343,9 +347,14 @@ class CaptureAdapter:
             self.capture=Capture(self.owner,leader,EXPECTED_CREDS,endpoint,
                                  tuple(v.volume for v in self.baseline.views),self.baseline.receipts).checked()
             self.state="captured"
+            from guest_observer_binding import BlockedObserverBinding
+            if type(self.read_blocked) is BlockedObserverBinding:
+                need(self.read_blocked.accept_capture(self,s,self.capture) is True)
             return self.capture
         except Exception:
-            self.state="quarantined"
+            self.state="quarantined"; self.capture=None
+            from guest_observer_binding import BlockedObserverBinding
+            if type(self.read_blocked) is BlockedObserverBinding: self.read_blocked.hold()
             raise Refused("blocked capture independent proof unavailable") from None
 
 

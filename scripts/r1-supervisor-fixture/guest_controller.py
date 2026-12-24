@@ -141,6 +141,7 @@ class GuestController:
         self.historical_started=None
         self.held_baseline=self.collect_capture.baseline
         self.hold_generation=self._generation()
+        self._actual_observer()
         self.last_hold_observed=-1
         self.last_sample_witness=None
         self.historical=None
@@ -151,6 +152,17 @@ class GuestController:
         self.sequence = 0
         self.tracked = ()
         self.reaped = ()
+
+    def _actual_observer(self):
+        from guest_launch import LinuxGuest
+        if isinstance(self.life.backend,LinuxGuest):
+            from guest_observer_binding import BlockedObserverBinding
+            b=self.life.backend.observer
+            need(type(self.life.backend) is LinuxGuest and type(b) is BlockedObserverBinding
+                 and b.matches_adapter(self.collect_capture) and b.hold_witness is self.hold_witness
+                 and b.watchdog is self.watchdog and b.generation==self.hold_generation)
+        # Non-LinuxGuest backends are pure fixture contracts; no LinuxGuest
+        # constructor/GO path can use their fake read_blocked callback.
 
     def _generation(self):
         # Only immutable identity + original digest times are derived here.
@@ -301,6 +313,7 @@ class GuestController:
             need(self.life.backend.plan==self.plan and self.life.backend.owner==self.owner
                  and self.collect_capture.plan==self.plan and self.collect_capture.owner==self.owner
                  and self.collect_capture.preflight==self.life.backend.proof)
+            self._actual_observer()
             self._watchdog()  # before any child launch
             need(self.collect_capture.prepare() is True and self.collect_capture.stop_ns==self.hard_deadline)
             self._current_hold(new=True)  # independently retained baseline before fork

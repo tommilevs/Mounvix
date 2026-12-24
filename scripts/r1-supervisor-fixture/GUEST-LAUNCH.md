@@ -139,3 +139,36 @@ before runtime path opening or child launch. An arbitrary prior UUID in
 a JSON object is not proof: the actual host's retained first-bootstrap
 receipt and fresh distinct dedicated boot/NoCloud evidence are mandatory.
 No actual seed, VM, prior boot receipt or live transition is produced here.
+
+## Mandatory original/blocked observer wiring
+
+The exact actual LinuxGuest constructor now requires a BlockedObserverBinding
+with exact inert LinuxBlockedReader and explicit independently supplied
+policy, watchdog, current volume/exec and HoldWitness providers. Missing or
+mismatched type/plan/owner/preflight refuses before local identity/read gates.
+No live mock/legacy callback fallback. The actual GuestController and
+CaptureAdapter must share this exact binding and the same provider objects,
+original immutable baseline/held generation. Pure mocked backends remain
+fixture-only; they cannot obtain a LinuxGuest or its GO permission.
+
+The original socketpair witness is read on the exact new endpoints after
+parent PASSCRED and before listener creation, subreaper or fork. Failure
+closes owned local handles and refuses. After listener creation, the original
+witness remains the same object/timestamp; exact pair inodes, current
+external policy/hold/watchdog/volumes and fresh preflight are rechecked
+before fork. No extra privilege or child descriptor import is added.
+
+After drop, the same binding supplies the actual read-only BlockedSnapshot
+and complete FDOwners to CaptureAdapter. Only its full checked exact Capture
+object and exact accepted snapshot/origin can authorize one GO. The launcher
+rehashes the executable first, then demands independently current held proof,
+current volume/executable witness, same immutable origin and snapshot within
+250ms and original start/wire deadline immediately before the exact GO byte.
+A copied/unaccepted Capture, replaced snapshot/origin, missing or stale proof,
+or repeat attempt is HOLD, never a fallback or physical release. Fresh
+preflight can update only its observation timestamp before any origin; the
+inert reader spec tracks the same baseline/owner/plan unchanged.
+
+Actual external providers, whole guest keeper/watchdog/ownership policy and
+real isolated guest execution remain absent/unverified. All tests are mock
+metadata or the previously approved harmless local AF_UNIX fixture only.

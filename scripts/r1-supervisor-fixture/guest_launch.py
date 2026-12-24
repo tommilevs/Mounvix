@@ -588,7 +588,15 @@ class LinuxGuest:
     Requires reviewed collector/provisioner integration before invocation.
     The host owns the VM/physical fence; no method releases it.
     """
-    def __init__(self, *, nonce, expected_plan_sha, proof):
+    def __init__(self, *, nonce, expected_plan_sha, proof, observer):
+        from guest_observer_binding import BlockedObserverBinding
+        # Exact live lab reader binding is mandatory even before local gate.
+        # No mock callback/subclass/legacy fallback can create a LinuxGuest.
+        need(type(self) is LinuxGuest and type(observer) is BlockedObserverBinding
+             and observer.state=="idle" and type(proof) is Preflight
+             and observer.spec.plan.nonce==nonce and observer.spec.plan.digest==expected_plan_sha
+             and observer.binds(observer.spec.plan,proof.owner,proof))
+        self.observer=observer
         self._fds = []
         self._sockets = []
         self.pid = None
@@ -621,6 +629,7 @@ class LinuxGuest:
             self.cgfd = self._own(os.open(self.plan.cgroup, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC))
             self.proof = proof
             self.owner = _owner(self.plan, self.cgfd)
+            need(self.observer.binds(self.plan,self.owner,proof))
             admit(self.plan, self._local(), proof, now_ns=time.monotonic_ns())
             from linux_observation import parse_cgroup_procs, parse_cgroup_events
             need(parse_cgroup_procs(_cgroup_read(self.cgfd, "cgroup.procs")) == ())
@@ -646,6 +655,8 @@ class LinuxGuest:
 
     def close_owned(self):
         # Closing local handles is not physical fence release.
+        if hasattr(self,"observer"):
+            self.observer.hold()
         for sock in self._sockets:
             try: sock.close()
             except OSError: pass
@@ -668,7 +679,7 @@ class LinuxGuest:
                              os.listdir("/sys/class/net") == ["lo"], True)
 
     def revalidate(self):
-        need(not self.poisoned)
+        need(not self.poisoned and self.observer.binds(self.plan,self.owner,self.proof))
         local = self._local()
         need(local.owner == self.owner)
         _match_plan(self.plan, local, self.proof)
@@ -684,17 +695,17 @@ class LinuxGuest:
         admit(self.plan, self._local(), proof, now_ns=time.monotonic_ns())
         need(proof.owner == self.owner and proof.volumes == self.proof.volumes
              and proof.content == self.proof.content and proof.executable == self.proof.executable)
+        need(self.observer.refresh_preflight(proof) is True)
         self.proof = proof
 
     def launch_blocked(self):
         """Create trusted stub blocked before cgroup placement/drop/exec."""
-        need(self.pid is None and self.phase == "admitted")
+        need(self.pid is None and self.phase == "admitted" and self.observer.state=="idle")
         self.revalidate()
         admit(self.plan, self._local(), self.proof, now_ns=time.monotonic_ns())
         from linux_observation import parse_cgroup_procs, parse_cgroup_events
         need(parse_cgroup_procs(_cgroup_read(self.cgfd, "cgroup.procs")) == ()
              and parse_cgroup_events(_cgroup_read(self.cgfd, "cgroup.events")) == (False, False))
-        _prctl(36, 1)  # PR_SET_CHILD_SUBREAPER; standalone guest supervisor only
         parent = os.getpid()
         deadline = time.monotonic_ns() + START_NS
         self.key = secrets.token_bytes(32)
@@ -708,11 +719,43 @@ class LinuxGuest:
         # Enable before fork/any child lease packet; child's wire unchanged.
         peer.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         need(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED) == 1)
+        try:
+            origin=self.observer.observe_origin(peer,child_lease)
+            # Exact original witness must name this actual pair before fork.
+            need(origin is self.observer.origin and origin.lease.parent_fd==peer.fileno()
+                 and origin.lease.parent_inode==os.fstat(peer.fileno()).st_ino
+                 and origin.lease.child_inode==os.fstat(child_lease.fileno()).st_ino
+                 and origin.lease.parent_passcred is True
+                 and peer.getsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED)==1
+                 and child_lease.getsockopt(socket.SOL_SOCKET,socket.SO_PASSCRED)==0)
+            admit(self.plan,self._local(),self.proof,now_ns=time.monotonic_ns())
+            need(time.monotonic_ns()<min(deadline,self.observer.spec.wire_stop_ns))
+        except BaseException:
+            self.poisoned=True
+            self.observer.hold()
+            self.close_owned()
+            raise Refused("original observer gate unavailable before fork") from None
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sockets.append(listener)
         listener.bind(("127.0.0.1", 0)); listener.listen(8)
         self.endpoint = Endpoint(os.fstat(listener.fileno()).st_ino, listener.getsockname()[1],
                                  "127.0.0.1", self.owner.net_ns, os.fstat(child_lease.fileno()).st_ino).checked()
+        # Recheck the same original pair and independently current policy
+        # after listener creation. Never retimestamp the creator receipt.
+        try:
+            need(self.observer.origin is origin and self.observer.confirm_prefork(self.endpoint) is True
+                 and origin.lease.parent_fd==peer.fileno()
+                 and origin.lease.parent_inode==os.fstat(peer.fileno()).st_ino
+                 and origin.lease.child_inode==os.fstat(child_lease.fileno()).st_ino)
+            admit(self.plan,self._local(),self.proof,now_ns=time.monotonic_ns())
+            need(time.monotonic_ns()<min(deadline,self.observer.spec.wire_stop_ns))
+        except BaseException:
+            self.poisoned=True
+            self.observer.hold()
+            self.close_owned()
+            raise Refused("current observer gate unavailable before fork") from None
+        # No subreaper or fork before the exact original creator witness.
+        _prctl(36, 1)  # PR_SET_CHILD_SUBREAPER; standalone guest supervisor only
         pid = os.fork()
         if pid == 0:
             _child(parent, self.plan, self.proof.volumes, self.execfd, r, child_lease.fileno(), listener.fileno(), gr, rw, deadline, self.proof.executable)
@@ -753,6 +796,18 @@ class LinuxGuest:
              and capture.credentials == Credentials(UID, GID, (), (0, 0, 0, 0, 0), True))
         need(capture.volumes == tuple(v.volume for v in self.proof.volumes) and capture.content == self.proof.content)
         _verify_executable(self.execfd, self.plan, self.proof.executable, deadline=self.deadline)
+        try:
+            from guest_observer_binding import BlockedObserverBinding,MAX_AGE_NS
+            need(type(getattr(self,"observer",None)) is BlockedObserverBinding
+                 and self.observer.binds(self.plan,self.owner,self.proof)
+                 and self.observer.authorize_go(capture,self.leader,self.endpoint) is True)
+            now=time.monotonic_ns()
+            need(now<min(self.deadline,self.observer.spec.wire_stop_ns)
+                 and 0<=now-self.observer.sample.observed_ns<=MAX_AGE_NS)
+        except BaseException:
+            self.poisoned=True
+            if hasattr(self,"observer"): self.observer.hold()
+            raise Refused("mandatory current blocked observer refused GO") from None
         _write_byte(self.gate_w, b"G")
         self._close(self.gate_w)
         _write_manifest(self.manifest_w, self.manifest, min(self.deadline, time.monotonic_ns() + TRANSITION_NS))
