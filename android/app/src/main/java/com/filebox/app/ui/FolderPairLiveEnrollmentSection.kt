@@ -60,6 +60,7 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
     val facade = remember(context) { createAndroidLiveFolderPairPreview(context) }
     val scope = rememberCoroutineScope()
     var profile by remember { mutableStateOf<LiveProfileIdentity?>(null) }
+    var loadedRevision by remember(profileRevision) { mutableStateOf<Int?>(null) }
     var saved by remember { mutableStateOf<LiveConfigRead>(LiveConfigRead.Missing) }
     var draft by remember { mutableStateOf(LiveEnrollmentDraft()) }
     var busy by remember { mutableStateOf(false) }
@@ -94,6 +95,7 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
         saved = result.second
         draft = LiveEnrollmentDraft.from(result.second, result.third)
         health = pairHealth
+        loadedRevision = profileRevision
     }
 
     LaunchedEffect(profileRevision) {
@@ -158,6 +160,17 @@ internal fun FolderPairLiveEnrollmentSection(profileRevision: Int) {
         if (existing != null) {
             if (!busy && profile?.let(existing.config::matchesProfile) == true) {
                 health?.let { SavedPairPreviewHealth(it) }
+                val reviewProfile = profile
+                if (loadedRevision == profileRevision && reviewProfile != null && assessment.candidate == existing.config) {
+                    SavedPairPolicyReviewSection(profileRevision, reviewProfile, existing.config) {
+                        withContext(Dispatchers.IO) {
+                            val before = facade.currentProfileIdentity()
+                            val record = if (before == null) LiveConfigRead.Unavailable else facade.load()
+                            val after = facade.currentProfileIdentity()
+                            if (before != after) null to LiveConfigRead.Unavailable else after to record
+                        }
+                    }
+                }
             }
             Text("Конфигурация сохранена. Это не разрешение на подключение.")
             OutlinedButton(enabled = editable, modifier = Modifier.fillMaxWidth(),

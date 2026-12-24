@@ -1,0 +1,61 @@
+package com.mounvix.app.ui
+
+import com.mounvix.app.data.folderpair.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.util.Base64
+
+class FolderPairPolicyReviewPresentationTest {
+    private val profile = LiveProfileIdentity("a".repeat(64), "https://fixture.invalid/app/")
+    private val config = LiveFolderPairConfig.enroll(profile,
+        "content://com.android.externalstorage.documents/tree/primary%3AGranted",
+        "https://fixture.invalid/app/dav/share/", "fixture-root",
+        Base64.getEncoder().encodeToString(key.public.encoded), PairDirection.BIDIRECTIONAL)
+    private fun review(draft: PreviewPolicyDraft) = reviewPolicyDraft(profile, config, profile, LiveConfigRead.Saved(config), draft)
+
+    @Test fun summaryUsesRealValidatedSpecAndNeverRawSsidOrHash() {
+        val raw = " Exact fixture "
+        val result = review(PreviewPolicyDraft(optIn = true, requireCharging = true, restrictSsids = true,
+            ssidNames = policyReviewNames(raw + "\nSecond"), restrictUtcWindow = true,
+            utcDaysMask = 65, utcStart = "09:00", utcEnd = "24:00"))
+        assertEquals(PreviewPolicyDraftStatus.READY_FOR_REVIEW, result.status)
+        val lines = result.lines.joinToString("\n")
+        assertTrue(lines.contains("Пн, Вс 09:00–24:00"))
+        assertTrue(lines.contains("SSID: 2"))
+        assertTrue(lines.contains("не зарегистрирован"))
+        assertTrue(lines.contains("Зарядка: требуется"))
+        assertFalse(lines.contains(raw))
+        assertFalse(lines.contains(SsidFingerprint.fromExactBytes(raw.toByteArray()).sha256))
+        assertFalse(lines.contains(config.remoteRootUri))
+    }
+
+    @Test fun exactWhitespaceAndInvalidInputsNeverProduceSummary() {
+        assertEquals(listOf(" A ", "B", ""), policyReviewNames(" A \nB\n"))
+        assertEquals(emptyList<String>(), policyReviewNames(""))
+        val invalid = review(PreviewPolicyDraft(optIn = true, restrictSsids = true, ssidNames = policyReviewNames("A\n")))
+        assertEquals(PreviewPolicyDraftStatus.SSID_RESTRICTION_INVALID, invalid.status)
+        assertFalse(invalid.lines.joinToString().contains("Черновик проверен"))
+        assertEquals(PreviewPolicyDraftStatus.OPT_IN_REQUIRED, review(PreviewPolicyDraft()).status)
+        assertEquals(PreviewPolicyDraftStatus.UTC_WINDOW_INVALID,
+            review(PreviewPolicyDraft(optIn = true, restrictUtcWindow = true, utcDaysMask = 1,
+                utcStart = "22:00", utcEnd = "01:00")).status)
+    }
+
+    @Test fun staleExactProfileAndEnrollmentNeverReturnReviewedDisplay() {
+        val draft = PreviewPolicyDraft(optIn = true)
+        val changedProfile = profile.copy(key = "b".repeat(64))
+        assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
+            reviewPolicyDraft(profile, config, changedProfile, LiveConfigRead.Saved(config), draft).status)
+        val changedPair = config.copy(direction = PairDirection.LEFT_TO_RIGHT)
+        assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_CHANGED,
+            reviewPolicyDraft(profile, config, profile, LiveConfigRead.Saved(changedPair), draft).status)
+        assertEquals(PreviewPolicyDraftStatus.ENROLLMENT_UNAVAILABLE,
+            reviewPolicyDraft(profile, config, profile, LiveConfigRead.Unavailable, draft).status)
+        assertEquals(PreviewPolicyDraftStatus.PROFILE_REQUIRED,
+            reviewPolicyDraft(profile, config, null, LiveConfigRead.Missing, draft).status)
+    }
+    companion object {
+        private val key by lazy { KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair() }
+    }
+}
