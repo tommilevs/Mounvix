@@ -61,7 +61,7 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
     private val enrolled:TinkEnrolledKey,
     private val authority:TinkSelectedAuthority
 ):SelectedFileEncryptionProvider{
-    override val reviewedStandardId="Tink AES-GCM-HKDF Streaming AEAD 1.24.0/64KiB"
+    override val reviewedStandardId=REVIEWED_STANDARD_ID
     private val sealConsumed=AtomicBoolean(false)
     private fun admitted(i:SelectedFileEncryptionIntent,op:TinkSelectedOperation)=
         i==exactIntent&&i.explicitlySelected&&i.selection.owner.profileKey==enrolled.binding.profileKey&&
@@ -225,6 +225,7 @@ internal class TinkSelectedFileEncryptionProvider private constructor(
     }
 
     companion object{
+        internal const val REVIEWED_STANDARD_ID="Tink AES-GCM-HKDF Streaming AEAD 1.24.0/64KiB"
         private const val BUFFER_BYTES=64*1024
         private const val SEGMENT_BYTES=64*1024
         private const val TAG_BYTES=16
